@@ -3327,6 +3327,8 @@ def _filter_protocol_events_for_timeline(protocol: List[Dict[str, Any]]) -> List
         return []
 
     filtered: List[Dict[str, Any]] = []
+    # Nagrobki z origTime, które nie znalazły bramki PRZED sobą (patrz niżej).
+    pending: List[Tuple[str, Any, Any, Any]] = []
 
     for ev in protocol:
         if not isinstance(ev, dict):
@@ -3401,6 +3403,19 @@ def _filter_protocol_events_for_timeline(protocol: List[Dict[str, Any]]) -> List
                     if prev_time == ev.get("time"):
                         filtered.pop(i)
                         break
+            else:
+                if orig_time is not None:
+                    pending.append((wanted_type, team, player, orig_time))
+
+    # Nagrobek przed swoją bramką: w chwili cofania zegar stał niżej niż czas
+    # bramki (00:00, korekta w tył), a przebieg posortowano po czasie. origTime
+    # wskazuje bramkę jednoznacznie - ta sama reguła co `pairTombstones` w aplikacji.
+    for wanted_type, team, player, orig_time in pending:
+        for i, prev in enumerate(filtered):
+            if (prev.get("type") == wanted_type and prev.get("team") == team
+                    and str(prev.get("player")) == str(player) and prev.get("time") == orig_time):
+                filtered.pop(i)
+                break
 
     return filtered
 

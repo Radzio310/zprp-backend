@@ -113,3 +113,15 @@ def test_cofniecie_zabiera_ostatnia_pasujaca_bramke():
 def test_nagrobek_sam_nigdy_nie_trafia_do_przebiegu():
     out = filter_timeline([removed(90_000, 60_000)])
     assert out == []
+
+
+def test_nagrobek_przed_swoja_bramka_tez_ja_zabiera():
+    # Zegar w chwili cofania stal na 00:00 (albo cofniety korekta), a przebieg
+    # posortowano po czasie: nagrobek stoi PRZED bramka. Do 30.11.2026 zostawala.
+    out = filter_timeline([removed(0, 600_000), goal(600_000), goal(700_000)])
+    assert [e["time"] for e in out] == [700_000]
+
+
+def test_nagrobek_przed_bramka_nie_zabiera_innej_bramki():
+    out = filter_timeline([removed(0, 600_000), goal(650_000)])
+    assert [e["time"] for e in out] == [650_000]
