@@ -84,3 +84,10 @@ def test_odcisk_zmienia_sie_przy_zapisie():
     a = L.doc_token([("P/1", 3, "2026-10-20T15:00:00")])
     assert a == L.doc_token([("P/1", 3, "2026-10-20T15:00:00")])
     assert a != L.doc_token([("P/1", 4, "2026-10-20T15:00:00")])
+
+
+def test_drop_removed_nagrobek_przed_bramka():
+    goal = {"type": "goal", "team": "host", "player": 7, "time": 600_000, "half": 1}
+    tomb = {"type": "goalRemoved", "team": "host", "player": 7, "time": 0, "half": 1,
+            "extra": '{"origTime": 600000, "penalty": false}'}
+    assert L._drop_removed([tomb, goal]) == []
