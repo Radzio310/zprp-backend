@@ -304,6 +304,57 @@ def code_link(code: str) -> str:
     return f"https://www.bazapodreka.app/okreg/start#{code}"
 
 
+# ── Kod czytelny dla administratora (02.12.2026) ────────────────────────────
+#
+# Administrator widzi wydane kody stale (ekran za PIN-em admina). Serwer trzyma
+# kod zaszyfrowany AES-GCM kluczem serwera, a wejście dalej sprawdza po skrócie.
+# Wyciek samej bazy nie daje więc kodów; potrzebny jest jeszcze klucz z env.
+
+SEAL_CODE_AAD = b"district-onboarding-code:v1"
+SIGNERS_MAX = 12
+
+
+def code_key(secret: str) -> bytes:
+    """32 bajty klucza AES z sekretu serwera (env albo zapas z `SECRET_KEY`)."""
+    return hashlib.sha256(f"onboarding-code-seal:{secret}".encode("utf-8")).digest()
+
+
+def seal_code(code: str, key: bytes, nonce: Optional[bytes] = None) -> str:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    iv = nonce if nonce is not None else secrets.token_bytes(12)
+    return base64.b64encode(iv + AESGCM(key).encrypt(iv, code.encode("ascii"), SEAL_CODE_AAD)).decode("ascii")
+
+
+def open_code(sealed: Any, key: bytes) -> Optional[str]:
+    """Kod z szyfrogramu albo None (kod sprzed zmiany, inny klucz, uszkodzony wpis)."""
+    if not sealed:
+        return None
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        raw = base64.b64decode(str(sealed), validate=True)
+        code = AESGCM(key).decrypt(raw[:12], raw[12:], SEAL_CODE_AAD).decode("ascii")
+    except Exception:  # noqa: BLE001 - każdy błąd to „nie da się odczytać"
+        return None
+    return code if normalize_code(code) == code else None
+
+
+def clean_label(raw: Any) -> Optional[str]:
+    """„Dla kogo" z arkusza wydania: jedna linia, do 80 znaków, pusto = None."""
+    text = "".join(ch for ch in str(raw or "") if unicodedata.category(ch)[0] != "C")
+    text = " ".join(text.split())[:NAME_MAX]
+    return text or None
+
+
+def add_signer(signers: Any, name: str) -> List[str]:
+    """Podpis wchodzącego dopisany do listy kodu: bez powtórzeń, ostatni na końcu."""
+    names = [str(x) for x in (signers if isinstance(signers, list) else []) if str(x).strip()]
+    if name:
+        names = [x for x in names if x.lower() != name.lower()] + [name]
+    return names[-SIGNERS_MAX:]
+
+
 # ── Token sesji okręgu ──────────────────────────────────────────────────────
 
 TOKEN_TTL_SECONDS = 12 * 3600
@@ -317,12 +368,22 @@ def _unb64(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
-def sign_token(secret: str, *, province: str, code_version: int, name: str, now: Optional[float] = None) -> str:
+def sign_token(
+    secret: str,
+    *,
+    province: str,
+    code_version: int,
+    name: str,
+    code_id: Optional[int] = None,
+    now: Optional[float] = None,
+) -> str:
+    """`code_id` (od 02.12.2026) wiąże sesję z jednym kodem: jego wyłączenie kończy
+    tylko tę sesję, a wydanie kolejnego kodu nie rusza nikogo."""
     issued = int(now if now is not None else time.time())
-    body = _b64(json.dumps(
-        {"p": province, "v": int(code_version), "n": name, "exp": issued + TOKEN_TTL_SECONDS},
-        ensure_ascii=False, separators=(",", ":"),
-    ).encode("utf-8"))
+    claims: Dict[str, Any] = {"p": province, "v": int(code_version), "n": name, "exp": issued + TOKEN_TTL_SECONDS}
+    if code_id is not None:
+        claims["c"] = int(code_id)
+    body = _b64(json.dumps(claims, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     sig = _b64(hmac.new(secret.encode("utf-8"), body.encode("ascii"), hashlib.sha256).digest())
     return f"{body}.{sig}"
 
@@ -333,6 +394,8 @@ class TokenClaims:
     code_version: int
     name: str
     exp: int
+    #: Kod, którym weszła sesja. None = token sprzed 02.12.2026 (jeden kod okręgu).
+    code_id: Optional[int] = None
 
 
 def verify_token(secret: str, token: Any, now: Optional[float] = None) -> Optional[TokenClaims]:
@@ -346,7 +409,11 @@ def verify_token(secret: str, token: Any, now: Optional[float] = None) -> Option
         return None
     try:
         data = json.loads(_unb64(body).decode("utf-8"))
-        claims = TokenClaims(str(data["p"]), int(data["v"]), str(data.get("n") or ""), int(data["exp"]))
+        raw_code = data.get("c")
+        claims = TokenClaims(
+            str(data["p"]), int(data["v"]), str(data.get("n") or ""), int(data["exp"]),
+            int(raw_code) if raw_code is not None else None,
+        )
     except (ValueError, KeyError, TypeError):
         return None
     if claims.exp <= (now if now is not None else time.time()):

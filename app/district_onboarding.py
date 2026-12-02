@@ -12,12 +12,20 @@ Reguły (postęp, etap, kod, token, walidacja, treść powiadomień) mieszkają 
 
 Hasła ZPRP: serwer dostaje i oddaje WYŁĄCZNIE szyfrogram NaCl sealed box.
 Ani hasło, ani szyfrogram, ani kod nie trafiają do zdarzeń ani do logów.
+
+Kody (02.12.2026): okręg ma WIELE kodów naraz, każdy wydany dla jednej osoby
+(`district_onboarding_codes`). Nowy kod nie unieważnia starych; każdy wyłącza
+się osobno. Token sesji niesie id kodu (`c`), więc zdarzenia wiedzą, którym
+kodem je zrobiono. Kod sprzed zmiany (pole `code_hash` w `district_onboarding`)
+przechodzi do nowej tabeli jako `legacy` i działa dalej, a stare tokeny bez `c`
+sprawdza się jak dotąd (wersja kodu okręgu).
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -35,6 +43,7 @@ from app.db import (
     active_provinces,
     database,
     district_onboarding,
+    district_onboarding_codes,
     district_onboarding_events,
     district_onboarding_files,
     onboarding_sealing_keys,
@@ -80,6 +89,15 @@ def _token_secret() -> str:
     return os.getenv("ONBOARDING_TOKEN_SECRET", "").strip() or hashlib.sha256(
         f"onboarding-token:{_secret_key()}".encode("utf-8")
     ).hexdigest()
+
+
+def _code_key() -> bytes:
+    """Klucz AES kodów czytelnych dla admina. `ONBOARDING_CODE_KEY` albo zapas z `SECRET_KEY`.
+
+    Zmiana tego sekretu nie psuje wejścia (to idzie po skrócie), tylko kody
+    wydane wcześniej przestają być czytelne u administratora.
+    """
+    return R.code_key(os.getenv("ONBOARDING_CODE_KEY", "").strip() or _secret_key())
 
 
 # ── Pomocnicze ──────────────────────────────────────────────────────────────
@@ -150,10 +168,22 @@ async def _is_live(province: str) -> bool:
     return province in await _live_provinces()
 
 
-async def _event(province: str, by: str, key: Optional[str], action: str, payload: Optional[Dict[str, Any]] = None) -> None:
+async def _event(
+    province: str,
+    by: str,
+    key: Optional[str],
+    action: str,
+    payload: Optional[Dict[str, Any]] = None,
+    *,
+    code_id: Optional[int] = None,
+) -> None:
+    """`code_id` - kod, którym okręg wykonał czynność (oś czasu admina mówi „czyim kodem")."""
+    body = dict(payload or {})
+    if code_id is not None:
+        body["code_id"] = int(code_id)
     await database.execute(
         insert(district_onboarding_events).values(
-            province=province, at=_now(), by=(by or None), key=key, action=action, payload=R.scrub(payload or {})
+            province=province, at=_now(), by=(by or None), key=key, action=action, payload=R.scrub(body)
         )
     )
 
@@ -246,24 +276,29 @@ def _notify(province: str, change: Dict[str, Any]) -> None:
 # ── Odpowiedzi ──────────────────────────────────────────────────────────────
 
 
-async def _events(province: str, limit: int) -> List[Dict[str, Any]]:
-    rows = await database.fetch_all(
-        select(district_onboarding_events)
-        .where(district_onboarding_events.c.province == province)
-        .order_by(desc(district_onboarding_events.c.id))
-        .limit(limit)
-    )
-    return [
-        {
+#: Czynności administratora na kodach - widzi je tylko admin, nie stół okręgu.
+ADMIN_ONLY_ACTIONS = ("code_issued", "code_revoked")
+
+
+async def _events(province: str, limit: int, *, for_admin: bool = False) -> List[Dict[str, Any]]:
+    query = select(district_onboarding_events).where(district_onboarding_events.c.province == province)
+    if not for_admin:
+        query = query.where(district_onboarding_events.c.action.notin_(ADMIN_ONLY_ACTIONS))
+    rows = await database.fetch_all(query.order_by(desc(district_onboarding_events.c.id)).limit(limit))
+    out = []
+    for r in rows:
+        payload = R.scrub(_json(r["payload"], {}))
+        code_id = payload.get("code_id") if isinstance(payload, dict) else None
+        out.append({
             "id": r["id"],
             "at": _iso(r["at"]),
             "by": r["by"],
             "key": r["key"],
             "action": r["action"],
-            "payload": R.scrub(_json(r["payload"], {})),
-        }
-        for r in rows
-    ]
+            "payload": payload,
+            "code_id": code_id if isinstance(code_id, int) else None,
+        })
+    return out
 
 
 async def _files(province: str) -> List[Dict[str, Any]]:
@@ -374,15 +409,21 @@ async def enter(req: EnterRequest, request: Request):
 
     code = R.normalize_code(req.code)
     row = None
+    found = None
     if code:
+        await _migrate_legacy_codes()
+        hashed = R.code_hash(code, _pepper())
         found = await database.fetch_one(
-            select(district_onboarding).where(
+            select(district_onboarding_codes).where(
                 and_(
-                    district_onboarding.c.code_hash == R.code_hash(code, _pepper()),
-                    district_onboarding.c.code_revoked.is_(False),
+                    district_onboarding_codes.c.code_hash == hashed,
+                    district_onboarding_codes.c.revoked_at.is_(None),
                 )
             )
         )
+        # Indeks znalazł wiersz po skrócie; porównanie i tak stałoczasowe.
+        if found and not hmac.compare_digest(str(found["code_hash"]), hashed):
+            found = None
         row = await _row(found["province"]) if found else None
     _LIMITER.attempt(ip, ok=row is not None)
     if row is None:
@@ -397,11 +438,25 @@ async def enter(req: EnterRequest, request: Request):
         # Dobry kod, jeszcze bez podpisu - strona pyta „Jak się podpiszesz?".
         return {"need_name": True, "province": province, "label": R.province_label(province)}
 
-    token = R.sign_token(_token_secret(), province=province, code_version=row["code_version"], name=name)
+    code_id = int(found["id"])
+    token = R.sign_token(
+        _token_secret(), province=province, code_version=row["code_version"], name=name, code_id=code_id
+    )
     first = row.get("stage") == R.STAGE_WAITING
-    await _event(province, name, None, "opened", {})
+    now = _now()
+    await database.execute(
+        update(district_onboarding_codes)
+        .where(district_onboarding_codes.c.id == code_id)
+        .values(
+            first_entry_at=found["first_entry_at"] or now,
+            last_entry_at=now,
+            entries=int(found["entries"] or 0) + 1,
+            signers=R.add_signer(_json(found["signers"], []), name),
+        )
+    )
+    await _event(province, name, None, "opened", {}, code_id=code_id)
     await _store(province, row, entered=True)
-    _notify(province, {"key": None, "action": "opened", "by": name, "first": first})
+    # Bez powiadomienia: admin widzi to na osi czasu; push tylko o wgranych elementach (02.12.2026)
     return {"token": token, "province": province, "label": R.province_label(province), "name": name}
 
 
@@ -426,8 +481,25 @@ async def district_session(x_onboarding_token: Optional[str] = Header(None)) -> 
     if not claims:
         raise HTTPException(401, detail={"message": "Sesja wygasła. Wpisz kod jeszcze raz."})
     row = await _row(claims.province)
-    if not row or row.get("code_revoked") or int(row.get("code_version") or 0) != claims.code_version:
+    if not row:
+        raise HTTPException(401, detail={"message": "Sesja wygasła. Wpisz kod jeszcze raz."})
+    if claims.code_id is not None:
+        # Sesja jednego kodu: żyje, dopóki ten kod nie zostanie wyłączony.
+        code = await database.fetch_one(
+            select(district_onboarding_codes.c.id).where(
+                and_(
+                    district_onboarding_codes.c.id == claims.code_id,
+                    district_onboarding_codes.c.province == claims.province,
+                    district_onboarding_codes.c.revoked_at.is_(None),
+                )
+            )
+        )
+        if not code:
+            raise HTTPException(401, detail={"message": "Ten kod został wyłączony. Poproś administratora BAZY o nowy."})
+    elif row.get("code_revoked") or int(row.get("code_version") or 0) != claims.code_version:
+        # Token sprzed 02.12.2026: jeden kod okręgu i jego wersja, jak dotąd.
         raise HTTPException(401, detail={"message": "Ten kod został wymieniony. Poproś administratora BAZY o nowy."})
+    row["_code_id"] = claims.code_id
     return claims.province, claims.name, row
 
 
@@ -446,9 +518,9 @@ async def set_modules(req: ModulesRequest, session=Depends(district_session)):
     province, name, row = session
     modules = R.clean_modules(req.modules)
     if modules != row["modules"]:
-        await _event(province, name, None, "modules_changed", {"modules": modules})
+        await _event(province, name, None, "modules_changed", {"modules": modules}, code_id=row.get("_code_id"))
         await _store(province, row, modules=modules)
-        _notify(province, {"key": None, "action": "modules_changed"})
+        # Bez powiadomienia: admin widzi to na osi czasu; push tylko o wgranych elementach (02.12.2026)
     return _state(row, await _events(province, 50), await _files(province))
 
 
@@ -470,7 +542,7 @@ async def submit_secret(req: SecretRequest, session=Depends(district_session)):
 
     if req.key == "zprp_assign" and req.same_as_sync:
         _set_item(items, req.key, name, status=R.SUBMITTED, same_as_sync=True, sealed=False, login=None, note=None)
-        await _event(province, name, req.key, "submitted", {"same_as_sync": True})
+        await _event(province, name, req.key, "submitted", {"same_as_sync": True}, code_id=row.get("_code_id"))
     else:
         ciphertext = R.check_ciphertext(req.ciphertext)
         if not login or not ciphertext:
@@ -499,7 +571,7 @@ async def submit_secret(req: SecretRequest, session=Depends(district_session)):
             )
         )
         _set_item(items, req.key, name, status=R.SUBMITTED, sealed=True, same_as_sync=False, login=login, note=None)
-        await _event(province, name, req.key, "submitted", {"sealed": True})
+        await _event(province, name, req.key, "submitted", {"sealed": True}, code_id=row.get("_code_id"))
     await _store(province, row, items=items)
     _notify(province, {"key": req.key, "action": "submitted"})
     return _state(row, await _events(province, 50), await _files(province))
@@ -534,7 +606,7 @@ async def upload_file(key: str = Form(...), file: UploadFile = File(...), sessio
         files=int(entry.get("files") or 0) + 1,
         note=None,
     )
-    await _event(province, name, key, "submitted", {"via": "file", "filename": R.safe_filename(file.filename), "size": len(data)})
+    await _event(province, name, key, "submitted", {"via": "file", "filename": R.safe_filename(file.filename), "size": len(data)}, code_id=row.get("_code_id"))
     await _store(province, row, items=items)
     _notify(province, {"key": key, "action": "submitted", "via": "file"})
     return _state(row, await _events(province, 50), await _files(province))
@@ -555,7 +627,7 @@ async def save_draft(key: str, draft: Dict[str, Any], session=Depends(district_s
         status = R.SUBMITTED
     _set_item(items, key, name, draft=clean, draft_by_admin=False, status=status, **({"note": None} if complete else {}))
     if complete:
-        await _event(province, name, key, "submitted", {"via": "editor", "confirmed_admin_draft": was_admin_draft})
+        await _event(province, name, key, "submitted", {"via": "editor", "confirmed_admin_draft": was_admin_draft}, code_id=row.get("_code_id"))
     await _store(province, row, items=items)
     if complete:
         _notify(province, {"key": key, "action": "submitted", "via": "editor"})
@@ -575,7 +647,7 @@ async def save_people(key: str, payload: Dict[str, Any], session=Depends(distric
     items = dict(row["items"])
     _set_item(items, key, name, draft=people, status=R.SUBMITTED, note=None)
     count = R.people_count(people)
-    await _event(province, name, key, "submitted", {"count": count})
+    await _event(province, name, key, "submitted", {"count": count}, code_id=row.get("_code_id"))
     await _store(province, row, items=items)
     _notify(province, {"key": key, "action": "submitted", "count": count})
     return _state(row, await _events(province, 50), await _files(province))
@@ -596,9 +668,9 @@ async def skip_key(key: str, req: SkipRequest, session=Depends(district_session)
     if prev != R.SKIPPED:
         reason = " ".join(str(req.reason or "").split())[:200] or None
         _set_item(items, key, name, status=R.SKIPPED, skip_reason=reason, prev_status=prev)
-        await _event(province, name, key, "skipped", {"reason": reason})
+        await _event(province, name, key, "skipped", {"reason": reason}, code_id=row.get("_code_id"))
         await _store(province, row, items=items)
-        _notify(province, {"key": key, "action": "skipped"})
+        # Bez powiadomienia: admin widzi to na osi czasu; push tylko o wgranych elementach (02.12.2026)
     return _state(row, await _events(province, 50), await _files(province))
 
 
@@ -610,9 +682,9 @@ async def unskip_key(key: str, session=Depends(district_session)):
         prev = (items.get(key) or {}).get("prev_status")
         restored = prev if prev in R.STATUSES and prev != R.SKIPPED else R.MISSING
         _set_item(items, key, name, status=restored, skip_reason=None, prev_status=None)
-        await _event(province, name, key, "unskipped", {})
+        await _event(province, name, key, "unskipped", {}, code_id=row.get("_code_id"))
         await _store(province, row, items=items)
-        _notify(province, {"key": key, "action": "unskipped"})
+        # Bez powiadomienia: admin widzi to na osi czasu; push tylko o wgranych elementach (02.12.2026)
     return _state(row, await _events(province, 50), await _files(province))
 
 
@@ -639,7 +711,14 @@ async def district_judges(q: str = "", session=Depends(district_session)):
 
 @admin_router.get("", summary="Wdrożenia wszystkich okręgów")
 async def admin_list(_admin: dict = Depends(require_app_admin)):
+    await _migrate_legacy_codes()
     rows = {r["province"]: r for r in await database.fetch_all(select(district_onboarding))}
+    active_codes = await database.fetch_all(
+        select(district_onboarding_codes.c.province, func.count().label("n"))
+        .where(district_onboarding_codes.c.revoked_at.is_(None))
+        .group_by(district_onboarding_codes.c.province)
+    )
+    codes_by = {r["province"]: int(r["n"]) for r in active_codes}
     live = await _live_provinces()
     pending_secrets = await database.fetch_all(
         select(sealed_secrets.c.province, func.count().label("n"))
@@ -659,7 +738,8 @@ async def admin_list(_admin: dict = Depends(require_app_admin)):
             "stage": R.STAGE_LIVE if province in live else (row["stage"] if row else R.STAGE_WAITING),
             "progress": 100 if province in live else (int(row["progress"] or 0) if row else 0),
             "code_issued_at": _iso(row["code_issued_at"]) if row else None,
-            "code_active": bool(row and row["code_hash"] and not row["code_revoked"]),
+            "code_active": codes_by.get(province, 0) > 0,
+            "codes_active": codes_by.get(province, 0),
             "to_review": waiting,
             "sealed_waiting": secrets_by.get(province, 0),
             "updated_at": _iso(row["updated_at"]) if row else None,
@@ -690,14 +770,102 @@ async def _secrets(province: str) -> List[Dict[str, Any]]:
     return out
 
 
+def _code_out(r: Any, key: bytes) -> Dict[str, Any]:
+    """Kod dla administratora: jawny (z szyfrogramu) albo None dla kodu sprzed zmiany."""
+    plain = R.open_code(r["code_sealed"], key)
+    return {
+        "id": r["id"],
+        "code": plain,
+        "display": R.format_code(plain) if plain else None,
+        "link": R.code_link(plain) if plain else None,
+        "label": r["label"],
+        "legacy": bool(r["legacy"]),
+        "readable": plain is not None,
+        "active": r["revoked_at"] is None,
+        "issued_at": _iso(r["issued_at"]),
+        "revoked_at": _iso(r["revoked_at"]),
+        "first_entry_at": _iso(r["first_entry_at"]),
+        "last_entry_at": _iso(r["last_entry_at"]),
+        "entries": int(r["entries"] or 0),
+        "signers": [str(x) for x in _json(r["signers"], [])],
+    }
+
+
+async def _codes(province: str) -> List[Dict[str, Any]]:
+    rows = await database.fetch_all(
+        select(district_onboarding_codes)
+        .where(district_onboarding_codes.c.province == province)
+        .order_by(desc(district_onboarding_codes.c.id))
+    )
+    key = _code_key()
+    return [_code_out(r, key) for r in rows]
+
+
+_LEGACY_DONE = False
+
+
+async def _migrate_legacy_codes() -> None:
+    """Jednorazowo (na proces): kod sprzed zmiany wchodzi do tabeli kodów jako `legacy`.
+
+    Serwer zna tylko jego skrót, więc kod działa dalej, ale administrator go nie
+    podejrzy. Pierwsze i ostatnie wejście oraz podpisy odtwarzamy ze zdarzeń
+    `opened` od chwili wydania (wtedy działał tylko ten jeden kod).
+    """
+    global _LEGACY_DONE
+    if _LEGACY_DONE:
+        return
+    try:
+        rows = await database.fetch_all(
+            select(district_onboarding).where(
+                and_(district_onboarding.c.code_hash.isnot(None), district_onboarding.c.code_revoked.is_(False))
+            )
+        )
+        for r in rows:
+            exists = await database.fetch_one(
+                select(district_onboarding_codes.c.id).where(district_onboarding_codes.c.code_hash == r["code_hash"])
+            )
+            if exists:
+                continue
+            since = r["code_issued_at"]
+            query = select(district_onboarding_events.c.at, district_onboarding_events.c.by).where(
+                and_(
+                    district_onboarding_events.c.province == r["province"],
+                    district_onboarding_events.c.action == "opened",
+                )
+            )
+            if since is not None:
+                query = query.where(district_onboarding_events.c.at >= since)
+            opened = await database.fetch_all(query.order_by(district_onboarding_events.c.id))
+            signers: List[str] = []
+            for e in opened:
+                signers = R.add_signer(signers, str(e["by"] or ""))
+            await database.execute(
+                insert(district_onboarding_codes).values(
+                    province=r["province"], code_hash=r["code_hash"], code_sealed=None, label=None, legacy=True,
+                    issued_at=since or _now(), issued_by=ADMIN_BY,
+                    first_entry_at=opened[0]["at"] if opened else None,
+                    last_entry_at=opened[-1]["at"] if opened else None,
+                    entries=len(opened), signers=signers,
+                )
+            )
+        _LEGACY_DONE = True
+    except Exception:  # noqa: BLE001 - np. równoległy start drugiej instancji; spróbujemy przy następnym wołaniu
+        logger.warning("district_onboarding: przeniesienie kodu sprzed zmiany nie wyszło", exc_info=True)
+
+
 async def _admin_state(province: str) -> Dict[str, Any]:
+    await _migrate_legacy_codes()
     row = await _ensure_row(province)
-    state = _state(row, await _events(province, 100), await _files(province), for_admin=True)
+    state = _state(row, await _events(province, 100, for_admin=True), await _files(province), for_admin=True)
     state["secrets"] = await _secrets(province)
+    codes = await _codes(province)
+    state["codes"] = codes
+    active = [c for c in codes if c["active"]]
+    # Zgodność ze starą aplikacją: jedno pole „kod aktywny".
     state["code"] = {
         "version": int(row.get("code_version") or 0),
-        "issued_at": _iso(row.get("code_issued_at")),
-        "active": bool(row.get("code_hash") and not row.get("code_revoked")),
+        "issued_at": active[0]["issued_at"] if active else _iso(row.get("code_issued_at")),
+        "active": bool(active),
     }
     return state
 
@@ -770,42 +938,97 @@ async def admin_file(province: str, file_id: int, _admin: dict = Depends(require
     )
 
 
-@admin_router.post("/{province}/code", summary="Wydaje nowy kod (pokazany raz) i unieważnia stary")
-async def issue_code(province: str, _admin: dict = Depends(require_app_admin)):
+class IssueCodeRequest(BaseModel):
+    #: „Dla kogo" - opcjonalnie, z arkusza wydania.
+    label: str = ""
+
+
+@admin_router.post("/{province}/code", summary="Wydaje KOLEJNY kod okręgu (wcześniejsze działają dalej)")
+async def issue_code(province: str, req: Optional[IssueCodeRequest] = None, admin: dict = Depends(require_app_admin)):
     key = _province_or_404(province)
+    await _migrate_legacy_codes()
     row = await _ensure_row(key)
     for _ in range(5):
         code = R.generate_code()
         hashed = R.code_hash(code, _pepper())
         clash = await database.fetch_one(
+            select(district_onboarding_codes.c.id).where(district_onboarding_codes.c.code_hash == hashed)
+        ) or await database.fetch_one(
             select(district_onboarding.c.province).where(district_onboarding.c.code_hash == hashed)
         )
         if not clash:
             break
     else:  # pragma: no cover - 32^8 możliwości
         raise HTTPException(500, detail={"message": "Nie udało się wylosować kodu. Spróbuj jeszcze raz."})
-    version = int(row.get("code_version") or 0) + 1
-    await _store(key, row, extra={
-        "code_hash": hashed, "code_version": version, "code_issued_at": _now(), "code_revoked": False,
-    })
-    await _event(key, ADMIN_BY, None, "code_rotated", {"version": version})
+    label = R.clean_label(req.label if req else "")
+    now = _now()
+    code_id = await database.execute(
+        insert(district_onboarding_codes).values(
+            province=key, code_hash=hashed, code_sealed=R.seal_code(code, _code_key()), label=label,
+            legacy=False, issued_at=now, issued_by=str((admin or {}).get("judge_id") or "") or ADMIN_BY,
+            entries=0, signers=[],
+        )
+    )
+    # Stan okręgu: data ostatniego wydania (lista i stara aplikacja). Kodu sprzed
+    # zmiany NIE ruszamy - działa dalej jako jeden z kodów.
+    await _store(key, row, extra={"code_issued_at": now})
+    await _event(key, ADMIN_BY, None, "code_issued", {"code_id": int(code_id), "label": label})
+    fresh = await database.fetch_one(select(district_onboarding_codes).where(district_onboarding_codes.c.id == code_id))
     return {
         "province": key,
         "label": R.province_label(key),
+        "id": int(code_id),
         "code": code,
         "display": R.format_code(code),
         "link": R.code_link(code),
-        "version": version,
+        "version": int(row.get("code_version") or 0),
+        "item": _code_out(fresh, _code_key()),
     }
 
 
-@admin_router.post("/{province}/code/revoke", summary="Unieważnia kod bez wydawania nowego")
+async def _revoke(key: str, row: Dict[str, Any], code_row: Any) -> None:
+    await database.execute(
+        update(district_onboarding_codes).where(district_onboarding_codes.c.id == code_row["id"]).values(revoked_at=_now())
+    )
+    if code_row["legacy"]:
+        # Kod sprzed zmiany: gasną też stare tokeny bez id kodu (wersja okręgu w górę).
+        version = int(row.get("code_version") or 0) + 1
+        await _store(key, row, extra={"code_hash": None, "code_revoked": True, "code_version": version})
+    await _event(key, ADMIN_BY, None, "code_revoked", {"code_id": int(code_row["id"]), "label": code_row["label"]})
+
+
+@admin_router.post("/{province}/codes/{code_id}/revoke", summary="Wyłącza jeden kod (pozostałe działają)")
+async def revoke_one_code(province: str, code_id: int, _admin: dict = Depends(require_app_admin)):
+    key = _province_or_404(province)
+    await _migrate_legacy_codes()
+    row = await _ensure_row(key)
+    code_row = await database.fetch_one(
+        select(district_onboarding_codes).where(
+            and_(district_onboarding_codes.c.id == code_id, district_onboarding_codes.c.province == key)
+        )
+    )
+    if not code_row:
+        raise HTTPException(404, detail={"message": "Nie ma takiego kodu."})
+    if code_row["revoked_at"] is None:
+        await _revoke(key, row, code_row)
+    return await _admin_state(key)
+
+
+@admin_router.post("/{province}/code/revoke", summary="Wyłącza WSZYSTKIE kody okręgu (stara aplikacja)")
 async def revoke_code(province: str, _admin: dict = Depends(require_app_admin)):
     key = _province_or_404(province)
+    await _migrate_legacy_codes()
     row = await _ensure_row(key)
-    version = int(row.get("code_version") or 0) + 1
-    await _store(key, row, extra={"code_hash": None, "code_revoked": True, "code_version": version})
-    await _event(key, ADMIN_BY, None, "code_rotated", {"version": version, "revoked": True})
+    active = await database.fetch_all(
+        select(district_onboarding_codes).where(
+            and_(district_onboarding_codes.c.province == key, district_onboarding_codes.c.revoked_at.is_(None))
+        )
+    )
+    for code_row in active:
+        await _revoke(key, row, code_row)
+    if row.get("code_hash") and not row.get("code_revoked"):
+        version = int(row.get("code_version") or 0) + 1
+        await _store(key, row, extra={"code_hash": None, "code_revoked": True, "code_version": version})
     return await _admin_state(key)
 
 

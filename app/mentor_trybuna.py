@@ -93,6 +93,36 @@ def extras_of(row: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
+async def fill_crests(cards: List[Dict[str, Any]]) -> None:
+    """Herby drużyn meczów z Trybuny spiętych z ZPRP: po numerze klubu, jak w kanale (migawka z Bastionu ich nie niesie).
+
+    Tylko dokłada brakujące `logo_url`; błąd odczytu zostawia kartę bez herbu.
+    """
+    need = [c for c in cards if R.s(c.get("zprp_match_id")) and not ((c.get("home") or {}).get("logo_url") and (c.get("away") or {}).get("logo_url"))]
+    if not need:
+        return
+    try:
+        from app.mentor_trybuna_feed import club_logos
+
+        M = zprp_public_matches
+        ids = list({R.s(c.get("zprp_match_id")) for c in need})
+        rows = await C.rows(select(M.c.match_id, M.c.home_club_id, M.c.away_club_id).where(M.c.match_id.in_(ids)))
+        logos = await club_logos(rows)
+    except Exception:  # noqa: BLE001
+        logger.warning("trybuna: herby meczów z trybuny nieczytelne", exc_info=True)
+        return
+    by_id = {R.s(r["match_id"]): r for r in rows}
+    for card in need:
+        row = by_id.get(R.s(card.get("zprp_match_id")))
+        if not row:
+            continue
+        for side in ("home", "away"):
+            team = card.get(side)
+            logo = logos.get(R.s(row.get(f"{side}_club_id")))
+            if isinstance(team, dict) and logo and not team.get("logo_url"):
+                team["logo_url"] = logo
+
+
 async def watched_card(ctx: Dict[str, Any], match_id: str, *, required: bool = True) -> Optional[Dict[str, Any]]:
     """Karta meczu z Trybuny (wzbogacona jak karta meczu pary); wołana z `mentor_panel_core.match_card`."""
     row = await watched_row(ctx["pair_id"], match_id)
@@ -102,6 +132,7 @@ async def watched_card(ctx: Dict[str, Any], match_id: str, *, required: bool = T
         return None
     card = T.card_from_snapshot(row["match_id"], _snap(row), title=row.get("title"))
     card.update(extras_of(row))
+    await fill_crests([card])
     out = (await C.enrich_cards(ctx, [card]))[0]
     out["has_proel"] = bool(row.get("proel_key"))
     out["sheets"] = {"delegate": None, "mentor": None}
@@ -118,6 +149,7 @@ async def watched_cards(ctx: Dict[str, Any], *, ids: Optional[List[str]] = None)
         card = T.card_from_snapshot(row["match_id"], _snap(row), title=row.get("title"))
         card.update(extras_of(row))
         cards.append(card)
+    await fill_crests(cards)
     cards = await C.enrich_cards(ctx, cards)
     by_id = {r["match_id"]: r for r in found}
     for card in cards:

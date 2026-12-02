@@ -42,6 +42,28 @@ def test_code_hash_depends_on_pepper_and_never_equals_the_code():
     assert "WK7Q3MPX" not in h1 and len(h1) == 64
 
 
+def test_admin_code_is_sealed_with_server_key_and_reads_back():
+    key = R.code_key("sekret")
+    sealed = R.seal_code("WK7Q3MPX", key)
+    assert "WK7Q3MPX" not in sealed
+    assert R.open_code(sealed, key) == "WK7Q3MPX"
+    assert R.open_code(sealed, R.code_key("inny")) is None  # inny klucz: nieczytelny, nie wybucha
+    assert R.open_code(None, key) is None and R.open_code("śmieci", key) is None
+    assert R.seal_code("WK7Q3MPX", key) != sealed  # losowy nonce
+
+
+def test_code_label_and_signers():
+    assert R.clean_label("  dla  Jana\u0000 Kowalskiego ") == "dla Jana Kowalskiego"
+    assert R.clean_label("   ") is None
+    names = R.add_signer([], "Anna Nowak")
+    names = R.add_signer(names, "Jan Kos")
+    assert R.add_signer(names, "anna nowak") == ["Jan Kos", "anna nowak"]  # bez powtórzeń, ostatni na końcu
+    many = []
+    for i in range(20):
+        many = R.add_signer(many, f"Osoba Numer{i}")
+    assert len(many) == R.SIGNERS_MAX and many[-1] == "Osoba Numer19"
+
+
 # ── Token ───────────────────────────────────────────────────────────────────
 
 
@@ -49,6 +71,13 @@ def test_token_roundtrip_carries_province_version_and_name():
     token = R.sign_token("s", province="POMORSKIE", code_version=3, name="Anna Nowak", now=1000)
     claims = R.verify_token("s", token, now=1001)
     assert claims and claims.province == "POMORSKIE" and claims.code_version == 3 and claims.name == "Anna Nowak"
+
+
+def test_token_carries_code_id_and_old_tokens_have_none():
+    token = R.sign_token("s", province="POMORSKIE", code_version=0, name="Anna Nowak", code_id=7, now=1000)
+    assert R.verify_token("s", token, now=1001).code_id == 7
+    old = R.sign_token("s", province="POMORSKIE", code_version=2, name="Anna Nowak", now=1000)
+    assert R.verify_token("s", old, now=1001).code_id is None
 
 
 def test_token_expires_after_12_hours_and_rejects_tampering():
@@ -313,7 +342,7 @@ def api(monkeypatch):
     def clean():
         with engine.begin() as c:
             for table in ("district_onboarding_events", "district_onboarding_files", "sealed_secrets",
-                          "onboarding_sealing_keys", "district_onboarding"):
+                          "onboarding_sealing_keys", "district_onboarding_codes", "district_onboarding"):
                 c.execute(text(f"DELETE FROM {table}"))
             c.execute(text("DELETE FROM okreg_rates WHERE province = 'POMORSKIE'"))
             c.execute(text("DELETE FROM active_provinces WHERE province = 'POMORSKIE'"))
@@ -321,6 +350,7 @@ def api(monkeypatch):
     clean()
     sent: list = []
     monkeypatch.setattr(D, "_LIMITER", R.EnterLimiter())
+    monkeypatch.setattr(D, "_LEGACY_DONE", False)
     monkeypatch.setattr(D, "_notify", lambda province, change: sent.append((province, change)))
 
     @asynccontextmanager
@@ -346,26 +376,79 @@ def _enter(api, code, name="Anna Nowak"):
 
 
 @requires_pg
-def test_code_enter_and_rotation_kills_old_tokens(api):
-    issued = api.post(f"/admin/onboarding/{PROVINCE}/code").json()
-    assert issued["display"] == R.format_code(issued["code"])
-    assert api.post("/public/onboarding/enter", json={"code": issued["display"]}).json()["need_name"] is True
-    res = _enter(api, issued["display"].lower())
+def test_many_codes_per_person_each_revoked_alone(api):
+    from sqlalchemy import text
+
+    first = api.post(f"/admin/onboarding/{PROVINCE}/code", json={"label": "Jan Kos"}).json()
+    assert first["display"] == R.format_code(first["code"]) and first["item"]["label"] == "Jan Kos"
+    assert api.post("/public/onboarding/enter", json={"code": first["display"]}).json()["need_name"] is True
+    res = _enter(api, first["display"].lower())
     assert res.status_code == 200 and res.json()["label"] == "Okręg pomorski"
     token = res.json()["token"]
     state = api.get("/onboarding/state", headers={"X-Onboarding-Token": token}).json()
     assert state["stage"] == "in_progress" and state["events"][0]["by"] == "Anna Nowak"
+    assert all(e["action"] not in ("code_issued", "code_revoked") for e in state["events"])
+
+    # Kolejny kod (bez podpisu, stara aplikacja nie wysyła ciała) NIE unieważnia pierwszego.
+    second = api.post(f"/admin/onboarding/{PROVINCE}/code").json()
+    assert api.get("/onboarding/state", headers={"X-Onboarding-Token": token}).status_code == 200
+    other = _enter(api, second["code"], name="Ola Lis").json()["token"]
+    api.put("/onboarding/modules", json={"modules": ["obsada"]}, headers={"X-Onboarding-Token": other})
+
+    admin = api.get(f"/admin/onboarding/{PROVINCE}").json()
+    codes = {c["id"]: c for c in admin["codes"]}
+    assert codes[first["id"]]["code"] == first["code"] and codes[first["id"]]["signers"] == ["Anna Nowak"]
+    assert codes[first["id"]]["first_entry_at"] and codes[first["id"]]["entries"] == 1
+    assert codes[second["id"]]["label"] is None and codes[second["id"]]["signers"] == ["Ola Lis"]
+    changed = next(e for e in admin["events"] if e["action"] == "modules_changed")
+    assert changed["code_id"] == second["id"] and changed["by"] == "Ola Lis"
+    assert admin["code"]["active"] is True
+    listed = {r["province"]: r for r in api.get("/admin/onboarding").json()}
+    assert listed[PROVINCE]["codes_active"] == 2 and listed[PROVINCE]["code_active"] is True
 
     with api.engine.connect() as c:
-        from sqlalchemy import text
+        stored = " ".join(str(x) for row in c.execute(text("SELECT code_hash, code_sealed FROM district_onboarding_codes")) for x in row)
+    assert first["code"] not in stored and second["code"] not in stored
 
-        stored = c.execute(text("SELECT code_hash FROM district_onboarding")).scalar()
-    assert stored and issued["code"] not in stored
-
-    fresh = api.post(f"/admin/onboarding/{PROVINCE}/code").json()
+    # Wyłączenie pierwszego: gaśnie tylko jego sesja i jego kod.
+    after = api.post(f"/admin/onboarding/{PROVINCE}/codes/{first['id']}/revoke").json()
+    assert {c["id"]: c["active"] for c in after["codes"]} == {first["id"]: False, second["id"]: True}
     assert api.get("/onboarding/state", headers={"X-Onboarding-Token": token}).status_code == 401
-    assert _enter(api, issued["code"]).status_code == 401
-    assert _enter(api, fresh["code"]).status_code == 200
+    assert _enter(api, first["code"]).status_code == 401
+    assert api.get("/onboarding/state", headers={"X-Onboarding-Token": other}).status_code == 200
+    assert api.post(f"/admin/onboarding/{PROVINCE}/codes/999999/revoke").status_code == 404
+
+
+@requires_pg
+def test_code_from_before_the_change_keeps_working_as_legacy(api):
+    from sqlalchemy import text
+
+    from app import district_onboarding as D
+
+    old = "WK7Q3MPX"
+    with api.engine.begin() as c:
+        c.execute(
+            text("INSERT INTO district_onboarding (province, code_hash, code_version, code_issued_at, code_revoked) "
+                 "VALUES (:p, :h, 3, now(), false)"),
+            {"p": PROVINCE, "h": R.code_hash(old, D._pepper())},
+        )
+    legacy_token = R.sign_token(D._token_secret(), province=PROVINCE, code_version=3, name="Stara Sesja")
+    assert api.get("/onboarding/state", headers={"X-Onboarding-Token": legacy_token}).status_code == 200
+
+    entered = _enter(api, old)
+    assert entered.status_code == 200
+    admin = api.get(f"/admin/onboarding/{PROVINCE}").json()
+    (legacy,) = admin["codes"]
+    assert legacy["legacy"] is True and legacy["code"] is None and legacy["readable"] is False
+    assert legacy["signers"] == ["Anna Nowak"]
+
+    # Nowy kod nie rusza starego; wyłączenie starego gasi też tokeny sprzed zmiany.
+    api.post(f"/admin/onboarding/{PROVINCE}/code", json={"label": "Ola"})
+    assert api.get("/onboarding/state", headers={"X-Onboarding-Token": legacy_token}).status_code == 200
+    api.post(f"/admin/onboarding/{PROVINCE}/codes/{legacy['id']}/revoke")
+    assert api.get("/onboarding/state", headers={"X-Onboarding-Token": legacy_token}).status_code == 401
+    assert api.get("/onboarding/state", headers={"X-Onboarding-Token": entered.json()["token"]}).status_code == 401
+    assert _enter(api, old).status_code == 401
 
 
 @requires_pg

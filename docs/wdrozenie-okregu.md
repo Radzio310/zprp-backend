@@ -24,7 +24,7 @@ Trzy grupy odbiorców:
 | Hasła ZPRP (konto odczytu i konto komisyjne) | **Szyfrowany sejf.** Hasło szyfrowane w przeglądarce kluczem publicznym admina. Serwer trzyma tylko szyfrogram. Odszyfrowanie tylko w BAZA na telefonie admina. Admin sam wkleja do Railway. Zasada „hasła ZPRP tylko w zmiennych Railway” zostaje. |
 | Ryczałty i tabela odległości | **Plik ALBO edytor.** Plik (PDF, XLSX, CSV, zdjęcie) idzie do przeglądu i przepisania. Edytor na stronie daje od razu poprawny JSON. W obu drogach admin zatwierdza, zanim cokolwiek trafi do `okreg_rates` lub `okreg_distances`. |
 | Dodatki | Tylko **ludzie i uprawnienia**: opiekun panelu, komisja z prawami, masterzy, mentorzy i delegaci. Bez płatnika, dokumentów i formalności. |
-| Kod | **Jeden kod na okręg, wiele osób.** Każdy wchodzący podpisuje się imieniem i nazwiskiem, historia pokazuje, kto co wgrał. Admin unieważnia kod i wydaje nowy. |
+| Kod | **Wiele kodów naraz, każdy dla jednej osoby** (zmiana 02.12.2026, wcześniej jeden kod na okręg). Każdy wchodzący podpisuje się imieniem i nazwiskiem, historia pokazuje, kto co wgrał i którym kodem. Nowy kod nie unieważnia starych, każdy wyłącza się osobno. |
 | Mapa | Wypełnienie województwa zależne od postępu, **publicznie** (bez nazwisk). |
 | Wybór funkcji | Każdy może wyklikać funkcje. Wybór przestawia listę potrzebnych rzeczy i liczy cenę z cennika `/okreg` (`components/pod-reka/screens/district/pricing.ts`). |
 | Admin | Push w BAZA przy każdym wgraniu i pominięciu. Ekran „Wdrożenia okręgów” w panelu admina. |
@@ -108,9 +108,9 @@ Nowy moduł `app/district_onboarding.py` + router. Tabele w `app/db.py` w stylu 
 ### Kod
 
 - 8 znaków z alfabetu bez dwuznacznych (`ABCDEFGHJKLMNPQRSTUVWXYZ23456789`), pokazywany jako `WK7Q-3MPX`.
-- Serwer trzyma tylko hash. Admin widzi kod **raz**, przy wydaniu, z przyciskiem udostępnienia.
+- Od 02.12.2026: wejście sprawdza skrót (stałoczasowo), a admin widzi kody **stale** (ekran za PIN-em admina): serwer trzyma kod zaszyfrowany AES-GCM kluczem serwera. Szczegóły w sekcji 8, „Kody od 02.12.2026”.
 - Link: `https://www.bazapodreka.app/okreg/start#WK7Q3MPX`. Kod jest we fragmencie (`#`), więc nie leci do serwera ani do logów.
-- Wejście kodem zwraca **token sesji** (HMAC, 12 h, z `province` i `code_version`). Rotacja kodu unieważnia stare tokeny.
+- Wejście kodem zwraca **token sesji** (HMAC, 12 h, z `province`, `code_version` i id kodu `c`). Wyłączenie kodu unieważnia tokeny tego kodu.
 - Limit prób: 5 na minutę na IP, po 20 nieudanych blokada IP na 1 h. Błędny kod nie zdradza, czy okręg istnieje.
 
 ### Endpointy publiczne (bez logowania)
@@ -146,7 +146,8 @@ Każdy zapis:
 
 - `GET /admin/onboarding`: wszystkie okręgi.
 - `GET /admin/onboarding/{province}`: pełny stan, pliki, sekrety (tylko metadane i szyfrogram).
-- `POST /admin/onboarding/{province}/code`: wydaje nowy kod (zwraca go raz) i unieważnia stary.
+- `POST /admin/onboarding/{province}/code` z `{label?}`: wydaje KOLEJNY kod (wcześniejsze działają dalej).
+- `POST /admin/onboarding/{province}/codes/{id}/revoke`: wyłącza jeden kod.
 - `POST /admin/onboarding/{province}/approve/{key}`:
   - dla `rates` i `distances` publikuje szkic przez istniejące funkcje `okreg_rates` i `okreg_distances` (nie duplikuj logiki wersjonowania);
   - dla `commission` zakłada lub aktualizuje `baza_vips`;
@@ -355,3 +356,19 @@ Kod: `app/district_onboarding_rules.py` (reguły), `app/district_onboarding.py` 
 - Deep-link powiadomienia: `alertKind = district_onboarding`, okręg z `ref` (`POMORSKIE:<czas>:<liczba>`),
   bez zmian w mechanizmie odsyłaczy.
 
+### Kody od 02.12.2026 (wiele naraz, per osoba)
+
+- Tabela `district_onboarding_codes` (`app/district_onboarding_tables.py`, `define_codes_table`, zakłada ją `create_all`):
+  `id`, `province`, `code_hash` (sha256 z pieprzem, unikalny), `code_sealed` (AES-GCM, klucz z `ONBOARDING_CODE_KEY`
+  albo z `SECRET_KEY`), `label` („dla kogo”), `legacy`, `issued_at`, `issued_by`, `revoked_at`,
+  `first_entry_at`, `last_entry_at`, `entries`, `signers` (podpisy z wejścia, bez powtórzeń, do 12).
+- Kod sprzed zmiany (`district_onboarding.code_hash`) przechodzi do tabeli przy pierwszym wołaniu (`_migrate_legacy_codes`)
+  jako `legacy`: działa dalej, ale admin go nie podejrzy (serwer zna tylko skrót). Wejścia i podpisy odtwarzane ze zdarzeń
+  `opened` od chwili wydania. Wyłączenie go podbija `code_version` okręgu, więc gasną też stare tokeny bez `c`.
+- Token bez `c` (sprzed zmiany) sprawdzany jak dotąd (wersja kodu okręgu). Token z `c` żyje, dopóki jego kod działa.
+- Zdarzenia okręgu niosą `payload.code_id` (i `code_id` w odpowiedzi). Zdarzenia `code_issued` i `code_revoked` widzi tylko admin.
+- Stan admina: `codes` (najnowszy pierwszy, z jawnym `code`, `display`, `link`; `null` dla kodu sprzed zmiany) i dawne `code`
+  dla zgodności. Lista: `codes_active` obok `code_active`. `POST /code/revoke` wyłącza wszystkie kody (stara aplikacja).
+- Strona nie wymaga zmian: token jest dla niej nieprzezroczysty.
+- BAZA: `components/admin/onboarding/CodeList.tsx` (lista kodów jako tablica klapek), `CodeScene.tsx` (pełny ekran,
+  `overlay` w `AdminModalShell`), `CodeFlaps.tsx` (klapki).

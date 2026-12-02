@@ -5123,6 +5123,10 @@ from app.district_onboarding_tables import define_tables as _define_district_onb
     sealed_secrets,
     onboarding_sealing_keys,
 ) = _define_district_onboarding_tables(metadata)
+# Kody wejścia okręgu: wiele naraz, per osoba (02.12.2026).
+from app.district_onboarding_tables import define_codes_table as _define_district_onboarding_codes
+
+district_onboarding_codes = _define_district_onboarding_codes(metadata)
 
 engine = create_engine(DATABASE_URL)
 metadata.create_all(engine)

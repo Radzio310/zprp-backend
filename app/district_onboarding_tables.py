@@ -10,7 +10,8 @@ Okręg jest kluczem kanonicznym (`settlement_province.canonical`, np. „SLASKIE
     bo to dokumenty okręgu, a nie publiczne zdjęcia,
   - `sealed_secrets`                - szyfrogramy haseł ZPRP (NaCl sealed box), kasowane po
     „Wklejone do Railway",
-  - `onboarding_sealing_keys`       - klucze publiczne administratora do sejfu.
+  - `onboarding_sealing_keys`       - klucze publiczne administratora do sejfu,
+  - `district_onboarding_codes`     - kody wejścia (02.12.2026: wiele naraz, per osoba).
 """
 
 from sqlalchemy import (
@@ -99,3 +100,36 @@ def define_tables(metadata):
         Column("revoked_at", DateTime(timezone=True), nullable=True),
     )
     return onboarding, events, files, sealed, sealing_keys
+
+
+def define_codes_table(metadata):
+    """Kody wejścia okręgu (decyzja 02.12.2026): wiele naraz, każdy dla jednej osoby.
+
+    Wejście weryfikuje `code_hash` (sha256 z pieprzem, jak dotąd). Administrator
+    widzi kod stale: `code_sealed` to kod zaszyfrowany AES-GCM kluczem serwera
+    (`ONBOARDING_CODE_KEY`, zapas z `SECRET_KEY`), czytany tylko przez trasy admina.
+    Kod sprzed zmiany (jedno pole w `district_onboarding`) wchodzi tu jako
+    `legacy` z pustym `code_sealed` - działa, ale nie da się go podejrzeć.
+    Nowa tabela: `metadata.create_all` zakłada ją sama.
+    """
+    return Table(
+        "district_onboarding_codes",
+        metadata,
+        Column("id", Integer, primary_key=True, autoincrement=True),
+        Column("province", String, nullable=False),
+        Column("code_hash", String, nullable=False, unique=True),
+        #: base64(nonce 12 B + szyfrogram AES-GCM). NULL dla kodu sprzed zmiany.
+        Column("code_sealed", Text, nullable=True),
+        #: „Dla kogo" wpisane przez administratora przy wydaniu.
+        Column("label", String, nullable=True),
+        Column("legacy", Boolean, nullable=False, server_default="false"),
+        Column("issued_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+        Column("issued_by", String, nullable=True),
+        Column("revoked_at", DateTime(timezone=True), nullable=True),
+        Column("first_entry_at", DateTime(timezone=True), nullable=True),
+        Column("last_entry_at", DateTime(timezone=True), nullable=True),
+        Column("entries", Integer, nullable=False, server_default="0"),
+        #: Podpisy osób, które weszły tym kodem (bez powtórzeń, najwyżej 12).
+        Column("signers", JSONB, nullable=False, server_default="[]"),
+        Index("ix_district_onboarding_codes_province", "province", "id"),
+    )
