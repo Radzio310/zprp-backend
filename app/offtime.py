@@ -17,7 +17,11 @@ from app.zprp_unavailability import (
     DEFAULT_CATEGORIES,
     _settings_row as _zprp_unavailability_settings,
     central_conflicts,
-    enqueue_overlap_mail,
+)
+from app.zprp_unavailability_watch import (
+    old_offtime_range,
+    register_alert,
+    retire_watches,
 )
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives import hashes
@@ -38,6 +42,9 @@ class CreateOffTimeRequest(BaseModel):
     collisionMatches: list[ConflictMatch] = Field(default_factory=list)
     alertRequestId: str = ""
     judgeName: str = ""
+    # Osobno imię i nazwisko (nowa aplikacja); stara ich nie wysyła.
+    judgeFirstName: str = ""
+    judgeLastName: str = ""
     province: str = ""
 
 class UpdateOffTimeRequest(BaseModel):
@@ -52,6 +59,9 @@ class UpdateOffTimeRequest(BaseModel):
     collisionMatches: list[ConflictMatch] = Field(default_factory=list)
     alertRequestId: str = ""
     judgeName: str = ""
+    # Osobno imię i nazwisko (nowa aplikacja); stara ich nie wysyła.
+    judgeFirstName: str = ""
+    judgeLastName: str = ""
     province: str = ""
 
 class DeleteOffTimeRequest(BaseModel):
@@ -225,6 +235,46 @@ async def _confirmed_central_conflicts(req) -> list[dict]:
         )
     return matches
 
+async def _old_range_quietly(judge_id: str, offtime_id: str):
+    """Zakres wpisu przed zmianą (z migawki serwera); błąd nie blokuje zapisu w ZPRP."""
+    try:
+        return await old_offtime_range(judge_id, offtime_id)
+    except Exception:
+        logger.warning("Nie udało się odczytać dotychczasowego zakresu niedyspozycji", exc_info=True)
+        return None
+
+
+async def _retire_quietly(judge_id: str, offtime_id: str, old_range, keep_request_id: str = "") -> None:
+    try:
+        await retire_watches(
+            judge_id,
+            offtime_id=offtime_id,
+            old_range=old_range,
+            keep_request_id=keep_request_id,
+        )
+    except Exception:
+        # Zapis w ZPRP się udał; osieroconego czuwania pozbędzie się porównanie z migawką.
+        logger.warning("Nie udało się zdjąć czuwania nad usuniętą niedyspozycją", exc_info=True)
+
+
+async def _alert_after_save(req, judge_id: str, conflicts: list, offtime_id: str = ""):
+    if not conflicts:
+        return None
+    return await register_alert(
+        request_id=req.alertRequestId,
+        judge_id=judge_id,
+        judge_name=req.judgeName,
+        first_name=req.judgeFirstName,
+        last_name=req.judgeLastName,
+        province=req.province,
+        date_from=_request_date(req.DataOd),
+        date_to=_request_date(req.DataDo),
+        reason=req.Info,
+        matches=conflicts,
+        offtime_id=offtime_id,
+    )
+
+
 # ----------------- ENDPOINTS -----------------
 
 @router.post("/judge/offtimes/create", summary="Dodaj nową niedyspozycyjność")
@@ -260,18 +310,7 @@ async def create_offtime(
         finally:
             if client is not None:
                 await client.aclose()
-        alert = None
-        if conflicts:
-            alert = await enqueue_overlap_mail(
-                request_id=req.alertRequestId,
-                judge_id=judge_plain,
-                judge_name=req.judgeName,
-                province=req.province,
-                date_from=_request_date(req.DataOd),
-                date_to=_request_date(req.DataDo),
-                reason=req.Info,
-                matches=conflicts,
-            )
+        alert = await _alert_after_save(req, judge_plain, conflicts)
         return {"success": True, "mailAlert": alert}
     except HTTPException:
         raise
@@ -290,6 +329,7 @@ async def update_offtime(
     pass_plain = _decrypt_field(req.password, private_key)
     judge_plain = _decrypt_field(req.judge_id, private_key)
     conflicts = await _confirmed_central_conflicts(req)
+    old_range = await _old_range_quietly(judge_plain, req.IdOffT)
     try:
         client = await _login_and_client(user_plain, pass_plain, settings)
         try:
@@ -311,18 +351,13 @@ async def update_offtime(
         finally:
             if client is not None:
                 await client.aclose()
-        alert = None
-        if conflicts:
-            alert = await enqueue_overlap_mail(
-                request_id=req.alertRequestId,
-                judge_id=judge_plain,
-                judge_name=req.judgeName,
-                province=req.province,
-                date_from=_request_date(req.DataOd),
-                date_to=_request_date(req.DataDo),
-                reason=req.Info,
-                matches=conflicts,
-            )
+        # Stare czuwania tej niedyspozycji schodzą, nowe powstają z nowego zakresu.
+        await _retire_quietly(
+            judge_plain, req.IdOffT, old_range, keep_request_id=req.alertRequestId
+        )
+        alert = await _alert_after_save(
+            req, judge_plain, conflicts, offtime_id=req.IdOffT
+        )
         return {"success": True, "mailAlert": alert}
     except HTTPException:
         raise
@@ -340,6 +375,7 @@ async def delete_offtime(
     user_plain = _decrypt_field(req.username, private_key)
     pass_plain = _decrypt_field(req.password, private_key)
     judge_plain = _decrypt_field(req.judge_id, private_key)
+    old_range = await _old_range_quietly(judge_plain, req.IdOffT)
     try:
         client = await _login_and_client(user_plain, pass_plain, settings)
         try:
@@ -356,6 +392,8 @@ async def delete_offtime(
         finally:
             if client is not None:
                 await client.aclose()
+        # Usunięta niedyspozycja: czuwania nad jej meczami gasną po cichu.
+        await _retire_quietly(judge_plain, req.IdOffT, old_range)
         return {"success": True}
     except HTTPException:
         raise

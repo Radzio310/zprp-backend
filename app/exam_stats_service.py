@@ -141,13 +141,12 @@ def _attach_invited(exams: List[Dict[str, Any]], people: Mapping[str, Mapping[st
     """Zaproszeni wg odznak z listy okręgu - ta sama reguła co wydarzenie i teczka."""
     by_prov: Dict[str, List[Dict[str, Any]]] = {}
     for jid, p in people.items():
-        by_prov.setdefault(display(p.get("province")) or S._s(p.get("province")), []).append({"judge_id": jid, "badges": p.get("badges") or []})
+        by_prov.setdefault(display(p.get("province")) or S._s(p.get("province")), []).append({"judge_id": jid, "badges": p.get("badges") or [], "inactive": bool(p.get("inactive"))})
     everyone = [j for rows in by_prov.values() for j in rows]
     for e in exams:
         cfg = e["config"]
-        data = {"target": cfg.get("target") or {}, "include_ids": cfg.get("include_ids") or [], "exclude_ids": cfg.get("exclude_ids") or []}
         judges = everyone if e["scope"] == "national" else by_prov.get(display(e.get("province")) or "", [])
-        e["invited_ids"] = PR.invited_ids(judges, data)
+        e["invited_ids"] = S.audience(judges, cfg)["expected"]
 
 
 async def _load(ss: StatsStore, who: S.Who, province: Optional[str], raw: Mapping[str, Any], now: datetime):

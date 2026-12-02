@@ -305,6 +305,9 @@ def _phones_in(value: Any) -> List[str]:
     values = value if isinstance(value, list) else re.split(r"[;,]", str(value or ""))
     out: List[str] = []
     for item in values:
+        # Kontakty mogą nieść `phones: [{"value", "label"}]` (app/contact_channels.py).
+        if isinstance(item, dict):
+            item = item.get("value")
         raw = str(item or "").strip()
         digits = re.sub(r"\D", "", raw)
         if len(digits) < 9:
@@ -318,6 +321,7 @@ def _phones_in(value: Any) -> List[str]:
 async def _mentor_contacts(province: str, mentor_ids: List[str], names: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, str]]:
     """Resolve contact data conservatively; ambiguous contact rows are ignored."""
     from app.district_alerts import _judge_email_detail
+    from app.contact_channels import values_of as contact_values
     from app.official_roster import person_key
 
     labels = {mentor_id: str(names.get(mentor_id, {}).get("full_name") or "") for mentor_id in mentor_ids}
@@ -354,7 +358,8 @@ async def _mentor_contacts(province: str, mentor_ids: List[str], names: Dict[str
         if not isinstance(contact, dict) or contact.get("isTeam") is True:
             continue
         key = person_key(f"{contact.get('name', '')} {contact.get('surname', '')}")
-        found = _phones_in(contact.get("phone") or contact.get("phones"))
+        # Ciąg „A;B" albo lista z podpisami - jedna reguła odczytu dla obu.
+        found = _phones_in(contact_values("phone", contact))
         if not key or not found:
             continue
         if key in by_name and by_name[key] != found[0]:

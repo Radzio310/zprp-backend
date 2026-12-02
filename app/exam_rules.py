@@ -1537,3 +1537,23 @@ def exam_event_fields(name: str, description: Optional[str], config: Mapping[str
             "rsvp_deadline": None,
         },
     }
+
+
+def audience_label(config: Mapping[str, Any]) -> Optional[str]:
+    """Zdanie o obowiązku na bilecie (decyzje 02.12.2026); None, gdy egzamin nie jest obowiązkowy.
+
+    „Obowiązkowy dla wszystkich oprócz: Ligowcy, Delegaci i 2 osób" - ta sama reguła co
+    zdanie w kreatorze aplikacji (`utils/examAudience.ts`)."""
+    if not config.get("mandatory"):
+        return None
+    target = config.get("target") if isinstance(config.get("target"), Mapping) else {}
+    ids = len({str(x) for x in (config.get("exclude_ids") or []) if str(x)})
+    if target.get("include_all") or not target.get("include_badges"):
+        badges = [str(b) for b in (target.get("exclude_badges") or []) if str(b)]
+        if not badges and not ids:
+            return "Obowiązkowy dla wszystkich"
+        people = f"{ids} {'osoby' if ids == 1 else 'osób'}" if ids else ""
+        if badges and people:
+            return f"Obowiązkowy dla wszystkich oprócz: {', '.join(badges)} i {people}"
+        return f"Obowiązkowy dla wszystkich oprócz: {', '.join(badges)}" if badges else f"Obowiązkowy dla wszystkich oprócz {people}"
+    return f"Obowiązkowy dla: {', '.join(str(b) for b in target['include_badges'])}"

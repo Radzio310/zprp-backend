@@ -412,6 +412,7 @@ def exam_view(exam: Mapping[str, Any], now: datetime, *, full: bool) -> Dict[str
         "province": exam.get("province"), "template": exam.get("template"),
         "window_start": config["window_start"], "window_end": config["window_end"],
         "state": _window_state(config, now), "mandatory": config["mandatory"],
+        "audience_label": X.audience_label(config),
         "question_count": config["question_count"], "time_total_min": config["time_total_min"],
         "time_per_question_s": config["time_per_question_s"], "max_attempts": config["max_attempts"], "retake": config.get("retake", "any"),
         "allow_back": config["allow_back"], "pass_percent": config["pass_percent"],
@@ -502,11 +503,34 @@ async def delete_exam(st: Store, who: Who, exam_id: str, now: Optional[datetime]
             "note": f"Egzamin leży w koszu teczki {TRASH_DAYS} dni - do tego czasu przywrócisz go razem z wynikami."}
 
 
-async def _invited_ids(st: Store, exam: Mapping[str, Any], province: str, judges: Optional[List[Dict[str, Any]]] = None) -> List[str]:
+def audience(judges: Sequence[Mapping[str, Any]], config: Mapping[str, Any]) -> Dict[str, List[str]]:
+    """Adresaci egzaminu (decyzje 02.12.2026).
+
+    `expected` - oczekiwani: aktywni zaproszeni, bez wyłączonych (licznik frekwencji, przypomnienia,
+    „brakujący"). `visible` - widzą egzamin i mogą podejść: oczekiwani oraz nieaktywni i - w egzaminie
+    obowiązkowym - osoby wyłączone („wszyscy oprócz Y"); oni zdają dobrowolnie. W egzaminie
+    nieobowiązkowym wyłączenie nadal chowa egzamin (jak dotąd).
+    """
+    target = config.get("target") if isinstance(config.get("target"), Mapping) else {}
+    data = {"target": target, "include_ids": config.get("include_ids") or [], "exclude_ids": config.get("exclude_ids") or []}
+    inactive = {_s(j.get("judge_id")) for j in judges if j.get("inactive")}
+    expected = R.invited_ids(judges, data, inactive)
+    if config.get("mandatory"):
+        open_data = {"target": {**target, "exclude_badges": []}, "include_ids": data["include_ids"], "exclude_ids": []}
+        visible = set(R.invited_ids(judges, open_data)) | set(expected)
+    else:
+        visible = set(R.invited_ids(judges, data)) | set(expected)
+    return {"expected": expected, "visible": sorted(visible)}
+
+
+async def _audience(st: Store, exam: Mapping[str, Any], province: str, judges: Optional[List[Dict[str, Any]]] = None) -> Dict[str, List[str]]:
     judges = judges if judges is not None else await st.judges(province)
-    data = {"target": exam["config"]["target"], "include_ids": exam["config"]["include_ids"],
-            "exclude_ids": exam["config"]["exclude_ids"]}
-    return R.invited_ids(judges, data)
+    return audience(judges, exam["config"])
+
+
+async def _invited_ids(st: Store, exam: Mapping[str, Any], province: str, judges: Optional[List[Dict[str, Any]]] = None) -> List[str]:
+    """Oczekiwani (aktywni, nie wyłączeni) - mianownik frekwencji, przypomnienia, brakujący."""
+    return (await _audience(st, exam, province, judges))["expected"]
 
 
 async def list_for_judge(st: Store, who: Who, now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -529,9 +553,12 @@ async def list_for_judge(st: Store, who: Who, now: Optional[datetime] = None) ->
         exam["voided"] = _loads(exam["voided_json"], {})
         if exam["scope"] == "province" and not R.same_province(who.province, exam["province"]) and not who.is_admin:
             continue
-        if not who.is_admin and who.judge_id not in await _invited_ids(st, exam, display(who.province), judges):
+        aud = await _audience(st, exam, display(who.province), judges) if not who.is_admin else None
+        if aud is not None and who.judge_id not in aud["visible"]:
             continue
         view = exam_view(exam, now, full=False)
+        # Dobrowolnie: egzamin obowiązkowy, ale ta osoba jest wyłączona (albo nieaktywna) - widzi go z dopiskiem.
+        view["voluntary"] = bool(aud is not None and exam["config"]["mandatory"] and who.judge_id not in aud["expected"])
         mine_list = sorted(attempts.get(exam["id"], []), key=lambda a: a["attempt_no"])
         view["my_attempts"] = [_attempt_summary(exam["config"], a, now) for a in mine_list]
         view["attempts_left"] = max(0, exam["config"]["max_attempts"] + X.extra_attempts_for(exam["config"], who.judge_id) - len(mine_list))
@@ -764,7 +791,7 @@ async def _eligibility(st: Store, who: Who, exam: Mapping[str, Any]) -> None:
         raise ExamError("NOT_IN_ROSTER", "Nie ma Cię na liście sędziów okręgu - zgłoś to administratorowi okręgu.", 403)
     if exam["scope"] == "province" and not R.same_province(who.province, exam["province"]):
         raise ExamError("EXAM_OTHER_PROVINCE", f"To egzamin okręgu {exam['province']}. Egzaminy innych okręgów widzi tylko administrator.", 403)
-    if who.judge_id not in await _invited_ids(st, exam, display(who.province)):
+    if who.judge_id not in (await _audience(st, exam, display(who.province)))["visible"]:
         raise ExamError("EXAM_NOT_INVITED", "Ten egzamin jest skierowany do innej grupy sędziów (ustawiono adresatów po odznakach).", 403)
 
 
@@ -1385,9 +1412,17 @@ async def attempts_list(st: Store, who: Who, exam_id: str) -> Dict[str, Any]:
     items = []
     loaded = [a for a in (_attempt(raw) for raw in rows) if _in_cut(a.get("province"), exam["cut_province"])]
     await fill_attempt_times(st, loaded)
+    # „Dobrowolnie": egzamin obowiązkowy, a osoba jest wyłączona albo nieaktywna (poza oczekiwanymi).
+    expected: Dict[str, Set[str]] = {}
+    if exam["config"].get("mandatory"):
+        for prov in {display(a.get("province")) or _s(a.get("province")) for a in loaded}:
+            if prov:
+                expected[prov] = set(await _invited_ids(st, exam, prov))
     for a in loaded:
         score = a["score"] or {}
-        items.append({"attempt_id": a["id"], "judge_id": a["judge_id"], "judge_name": a.get("judge_name"),
+        prov_key = display(a.get("province")) or _s(a.get("province"))
+        items.append({"voluntary": bool(expected) and a["judge_id"] not in expected.get(prov_key, set()),
+                      "attempt_id": a["id"], "judge_id": a["judge_id"], "judge_name": a.get("judge_name"),
                       "province": a.get("province"), "attempt_no": a["attempt_no"], "status": a["status"],
                       "started_at": _iso(a["started_at"]), "finished_at": _iso(a.get("finished_at")),
                       **{k: a[k] for k in ("real_s", "away_s", "total_s") if k in a},

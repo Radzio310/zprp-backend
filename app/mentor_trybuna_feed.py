@@ -637,7 +637,15 @@ def _feed_item(card: Mapping[str, Any], zprp_id: Optional[str], refs: List[Dict[
                      "video_state": game.get("video_state"), "title": game.get("title"),
                      "thumbnail_url": game.get("thumbnail_url"), "duration_s": game.get("duration_s")} if has_video else None),
         "video_state": (game or {}).get("video_state"),
+        # 02.12.2026 (Trybuna „dni”, addytywnie - stare klienty pomijają): miasto i hala, wynik do przerwy, kolejka.
+        **match_place_fields(card),
     }
+
+
+def match_place_fields(card: Mapping[str, Any]) -> Dict[str, Any]:
+    """Pola meczu z karty ZPRP dla widoku dni Trybuny: `venue_city`, `venue_name`, `halftime` („12:10”), `round`."""
+    return {"venue_city": card.get("venue_city"), "venue_name": card.get("venue_name"), "halftime": card.get("halftime"),
+            "round": card.get("round_name")}
 
 
 async def _my_pairs(real: Actor) -> List[Dict[str, Any]]:
@@ -829,7 +837,10 @@ async def calendar_for(real: Actor, follows: List[Dict[str, Any]], days: int, mz
                       "unscheduled": False, "home": (card.get("home") or {}).get("name"),
                       "away": (card.get("away") or {}).get("name"), "competition": card.get("competition_name"),
                       "code": card.get("match_code"), "venue_city": card.get("venue_city"), "referees": refs,
-                      "followed": [f["id"] for f in follows if T.follow_matches(f, refs)], "bunny_item_id": None})
+                      "followed": [f["id"] for f in follows if T.follow_matches(f, refs)], "bunny_item_id": None,
+                      # 02.12.2026 addytywnie: wynik (mecz dziś już rozegrany), hala, przerwa, kolejka.
+                      "score": [(card.get("home") or {}).get("score"), (card.get("away") or {}).get("score")],
+                      **match_place_fields(card)})
     # Przyszłe i bez terminu mecze z Meczoteki (portal pokazuje je przed obsadą ZPRP): tylko te, których nie ma w obsadzie.
     bastion = bastion_block("ok")
     mz, state = (mz_override, None) if mz_override is not None else (S._setup(real) if follows else (None, None))

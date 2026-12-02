@@ -16,6 +16,7 @@ import base64
 import datetime as dt
 import gzip
 import os
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -46,12 +47,13 @@ def _railway(podany: str | None) -> str:
     raise SystemExit("Nie znaleziono Railway CLI. Zainstaluj (npm i -g @railway/cli) albo podaj --railway.")
 
 
-def uruchom(railway: str, serwis: str, argumenty: list[str]) -> str:
-    paczka = base64.b64encode(gzip.compress((TU / "w_kontenerze.py").read_bytes(), 9)).decode("ascii")
-    polecenie = (
-        f"echo {paczka} | base64 -d | gunzip | PYTHONIOENCODING=utf-8 python - "
-        + " ".join(shlex.quote(x) for x in argumenty)
-    )
+# Na Windowsie `railway ssh` ucina polecenie po ok. 8190 znakach (bez błędu), a paczka
+# skryptu jest dłuższa. Dlatego jedzie w kawałkach do pliku w /tmp kontenera, a ostatnie
+# polecenie sprawdza długość, uruchamia skrypt i sprząta plik.
+KAWALEK = 4000
+
+
+def _ssh(railway: str, serwis: str, polecenie: str) -> str:
     proc = subprocess.run(
         [railway, "ssh", "-s", serwis, polecenie],
         capture_output=True,
@@ -63,6 +65,25 @@ def uruchom(railway: str, serwis: str, argumenty: list[str]) -> str:
     if proc.returncode != 0:
         print(tekst)
         raise SystemExit(f"railway ssh zakończył się kodem {proc.returncode}.")
+    return tekst
+
+
+def uruchom(railway: str, serwis: str, argumenty: list[str]) -> str:
+    paczka = base64.b64encode(gzip.compress((TU / "w_kontenerze.py").read_bytes(), 9)).decode("ascii")
+    plik = f"/tmp/przywroc_{secrets.token_hex(6)}.b64"
+    for i in range(0, len(paczka), KAWALEK):
+        _ssh(railway, serwis, f"printf %s {paczka[i:i + KAWALEK]} >> {plik}")
+    polecenie = (
+        f'if [ "$(wc -c < {plik})" != "{len(paczka)}" ]; then '
+        f"echo PACZKA_USZKODZONA; rm -f {plik}; exit 3; fi; "
+        f"base64 -d {plik} | gunzip | PYTHONIOENCODING=utf-8 python - "
+        + " ".join(shlex.quote(x) for x in argumenty)
+        + f"; s=$?; rm -f {plik}; exit $s"
+    )
+    tekst = _ssh(railway, serwis, polecenie)
+    if "PLAN PRZYWRÓCENIA" not in tekst and "ZAPISANO" not in tekst:
+        print(tekst[:2000])
+        raise SystemExit("Skrypt w kontenerze nie zwrócił raportu (brak sekcji planu).")
     return tekst
 
 

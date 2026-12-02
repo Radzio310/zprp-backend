@@ -1048,6 +1048,7 @@ _alarm_scan_task: asyncio.Task | None = None
 _province_offtime_sync_task: asyncio.Task | None = None
 _report_snapshot_task: asyncio.Task | None = None
 _zprp_unavailability_mail_task: asyncio.Task | None = None
+_zprp_unavailability_watch_task: asyncio.Task | None = None
 _deploy_push_test_task: asyncio.Task | None = None
 _zprp_public_sync_task: asyncio.Task | None = None
 _zprp_history_task: asyncio.Task | None = None
@@ -1378,6 +1379,7 @@ async def startup():
         "UPDATE zprp_unavailability_settings SET recipient_emails = jsonb_build_array(recipient_email) WHERE recipient_emails = '[]'::jsonb AND COALESCE(recipient_email, '') <> ''",
         "ALTER TABLE zprp_unavailability_settings ADD COLUMN IF NOT EXISTS province_cc JSONB NOT NULL DEFAULT '{}'::jsonb",
         "ALTER TABLE zprp_unavailability_mail_outbox ADD COLUMN IF NOT EXISTS province VARCHAR",
+        "ALTER TABLE zprp_unavailability_mail_outbox ADD COLUMN IF NOT EXISTS subject_name VARCHAR",
         "ALTER TABLE zprp_unavailability_mail_outbox ADD COLUMN IF NOT EXISTS email_sent_at TIMESTAMPTZ",
         "ALTER TABLE zprp_unavailability_mail_outbox ADD COLUMN IF NOT EXISTS discord_sent_at TIMESTAMPTZ",
         "ALTER TABLE zprp_unavailability_mail_outbox ADD COLUMN IF NOT EXISTS discord_message_id VARCHAR",
@@ -1666,6 +1668,10 @@ async def startup():
     from app.zprp_report_snapshots import run_report_snapshot_scheduler
     _report_snapshot_task = asyncio.create_task(run_report_snapshot_scheduler())
     _zprp_unavailability_mail_task = asyncio.create_task(run_overlap_mail_scheduler())
+    # Czuwanie nad meczami bez terminu (niedyspozycja bez maila od razu), 02.12.2026.
+    global _zprp_unavailability_watch_task
+    from app.zprp_unavailability_watch import run_watch_scheduler
+    _zprp_unavailability_watch_task = asyncio.create_task(run_watch_scheduler())
     _calendar_feed_task = asyncio.create_task(run_calendar_feed_sync())
     # Kalendarz Google w tle: nowe, zmienione i odwołane mecze bez otwierania aplikacji (2.1.8).
     _calendar_auto_sync_task = asyncio.create_task(run_calendar_auto_sync())
@@ -1901,6 +1907,12 @@ async def shutdown():
         _zprp_unavailability_mail_task.cancel()
         try:
             await _zprp_unavailability_mail_task
+        except asyncio.CancelledError:
+            pass
+    if _zprp_unavailability_watch_task:
+        _zprp_unavailability_watch_task.cancel()
+        try:
+            await _zprp_unavailability_watch_task
         except asyncio.CancelledError:
             pass
 

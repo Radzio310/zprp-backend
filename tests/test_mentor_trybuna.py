@@ -371,6 +371,8 @@ def test_obserwowani_kalendarz_i_kolejka(env):
     assert made["created"] and made["follow"]["judge_ids"] == [JUDGES[1]] and dup["created"] is False
     assert pair_follow["follow"]["judge_ids"] == list(JUDGES) and bad[1] == "FOLLOW_NAMES"
     assert [i["zprp_match_id"] for i in cal["items"]] == ["m2"]  # jedyny nadchodzący z Piotrem Lisem w obsadzie
+    # 02.12.2026: widok dni Trybuny - pola addytywne (miasto, hala, przerwa, kolejka, wynik).
+    assert {"venue_city", "venue_name", "halftime", "round", "score"} <= set(cal["items"][0])
     assert q["pending"] == 1 and qq["pending"] == 1 and patched["items"][0]["progress_s"] == 95
     assert done["done"] == 1 and removed["items"] == [] and foreign[1] == "MATCH_NOT_FOUND"
     assert len(gone["follows"]) == 1
@@ -483,6 +485,7 @@ def test_kalendarz_ma_przyszle_i_bez_terminu_a_kanal_ich_nie(env, monkeypatch):
     assert "m2" in [i["zprp_match_id"] for i in cal["items"]]
     homes = [i["home"] for i in feed["items"]]
     assert "Stary" in homes and "X" not in homes and "Z" not in homes
+    assert all({"venue_city", "venue_name", "halftime", "round"} <= set(i) for i in feed["items"])
 
 
 # ─── Filtr czasu i mapa dni ─────────────────────────────────────────────────

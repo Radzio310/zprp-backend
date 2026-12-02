@@ -63,7 +63,17 @@ W jednej transakcji z blokadą wierszy meczu, dla każdej przywracanej rubryki:
 
 Ponowne uruchomienie niczego nie dubluje: rubryki z podpisem są pomijane.
 
+## Transport do kontenera
+
+Na Windowsie `railway ssh` ucina polecenie po ok. 8190 znakach i nie zgłasza błędu
+(kontener dostaje samo `echo` bez dalszej części). Dlatego `przywroc.py` wysyła paczkę
+skryptu w kawałkach po 4000 znaków do pliku `/tmp/przywroc_<losowe>.b64`, przed
+uruchomieniem sprawdza jego długość, a po uruchomieniu go usuwa.
+
 ## Gdy `railway ssh` nie rusza z Pythona
+
+Uwaga: poniższe jedno polecenie działa tylko tam, gdzie nie ma limitu długości
+(Linux, macOS). Na Windowsie paczka się nie zmieści.
 
 ```powershell
 python -c "import base64,gzip;print(base64.b64encode(gzip.compress(open('tools/podpisy_przywroc/w_kontenerze.py','rb').read())).decode())" > b64.txt

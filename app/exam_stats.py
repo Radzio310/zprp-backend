@@ -52,6 +52,9 @@ async def _roster(provinces: List[str]) -> Dict[str, Any]:
         for g in await database.fetch_all(select(zprp_judge_grades.c.name_key, zprp_judge_grades.c.letters)
                                           .where(zprp_judge_grades.c.name_key.in_(list(keys)))):
             grades[S._s(g["name_key"])] = [str(x) for x in _json_list(g["letters"])]
+    from app import province_judge_status as JS
+
+    gone = await JS.inactive_by_judge()
     people: Dict[str, Dict[str, Any]] = {}
     for r in rows:
         jid = S._s(r["judge_id"])
@@ -62,7 +65,7 @@ async def _roster(provinces: List[str]) -> Dict[str, Any]:
             badges.append(PR.YOUNG_DISTRICT_BADGE)
         people[jid] = {"name": S._s(r["full_name"]), "province": display(r["province"]) or S._s(r["province"]),
                        "badges": list(dict.fromkeys(badges)), "letters": grades.get(name_key(r["full_name"]), []),
-                       "photo": S._s(r["photo_url"]) or None}
+                       "photo": S._s(r["photo_url"]) or None, "inactive": jid in gone}
     pair_rows = await database.fetch_all(select(province_judge_pairs).where(province_judge_pairs.c.province.in_(names)))
     pairs, _source = merge_pairs([(S._s(p["judge_id"]), S._s(p["partner_id"]), S._s(p["source"])) for p in pair_rows])
     return {"people": people, "pairs": pairs}

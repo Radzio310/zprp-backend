@@ -2969,6 +2969,8 @@ zprp_unavailability_mail_outbox = Table(
     Column("request_id", String, nullable=False, unique=True),
     Column("judge_id", String, nullable=False, index=True),
     Column("judge_name", String, nullable=False),
+    # „Nazwisko Imię" do tytułu maila; brak = stary wiersz sprzed zmiany.
+    Column("subject_name", String, nullable=True),
     Column("province", String, nullable=True, index=True),
     Column("date_from", Date, nullable=False),
     Column("date_to", Date, nullable=False),
@@ -2995,6 +2997,52 @@ Index(
     "ix_zprp_unavailability_mail_due",
     zprp_unavailability_mail_outbox.c.status,
     zprp_unavailability_mail_outbox.c.due_at,
+)
+
+# Czuwanie nad meczem bez terminu (`app/zprp_unavailability_watch.py`).
+# Niedyspozycja nachodząca na okno kolejki meczu BEZ daty nie wysyła maila od
+# razu: serwer sprawdza mecz, aż pojawi się termin albo do początku
+# niedyspozycji zostaną 3 dni. Stany: watching -> notify_overlap /
+# notify_clear / notify_unknown (decyzja zapisana PRZED wysyłką, przetrwa
+# restart) -> done_*; cancelled = niedyspozycja usunięta, gone = sędzia zniknął
+# z obsady, expired = niedyspozycja minęła bez terminu.
+zprp_unavailability_watches = Table(
+    "zprp_unavailability_watches",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("request_id", String, nullable=False),
+    Column("judge_id", String, nullable=False, index=True),
+    Column("judge_name", String, nullable=False),
+    Column("subject_name", String, nullable=True),
+    Column("province", String, nullable=True),
+    Column("match_id", String, nullable=False),
+    Column("match_code", String, nullable=False),
+    Column("date_from", Date, nullable=False),
+    Column("date_to", Date, nullable=False),
+    Column("reason", Text, nullable=False),
+    Column("offtime_id", String, nullable=True),
+    Column("window_start", Date, nullable=True),
+    Column("window_end", Date, nullable=True),
+    Column(
+        "match_json",
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=False,
+        server_default=text("'{}'"),
+    ),
+    Column("state", String, nullable=False, server_default=text("'watching'")),
+    Column("outcome_key", String, nullable=True),
+    Column("resolved_match_at", DateTime(timezone=True), nullable=True),
+    Column("mail_queued_at", DateTime(timezone=True), nullable=True),
+    Column("push_sent_at", DateTime(timezone=True), nullable=True),
+    Column("last_checked_at", DateTime(timezone=True), nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()),
+    UniqueConstraint("request_id", "match_id", name="uq_zprp_unavail_watch_request_match"),
+)
+Index(
+    "ix_zprp_unavail_watch_state",
+    zprp_unavailability_watches.c.state,
+    zprp_unavailability_watches.c.judge_id,
 )
 Index(
     "ix_match_market_offers_province_status",

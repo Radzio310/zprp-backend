@@ -1399,6 +1399,9 @@ async def list_rejected_halls():
 # Contacts (kontakty)
 # ---------------------------------------------------------------------
 
+from app.contact_channels import merge_primary  # noqa: E402
+
+
 def _similarity(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, a, b).ratio()
 
@@ -1467,8 +1470,10 @@ async def upsert_contact_judge(req: UpsertContactJudgeRequest):
         rec = dict(contacts[best_idx])
         _set_if_provided(rec, "name", req.name)
         _set_if_provided(rec, "surname", req.surname)
-        _set_if_provided(rec, "phone", req.phone)
-        _set_if_provided(rec, "email", req.email)
+        # Kontakt może mieć kilka numerów i maili („A;B" + listy z podpisami):
+        # wartość z profilu nie zjada pozostałych, patrz app/contact_channels.py.
+        rec = merge_primary(rec, "phone", req.phone, overwrite=req.overwrite)
+        rec = merge_primary(rec, "email", req.email, overwrite=req.overwrite)
         _set_if_provided(rec, "city", req.city)
         contacts[best_idx] = rec
         action = "updated"
@@ -1557,8 +1562,10 @@ async def upsert_contact_club(req: UpsertContactJudgeRequest):
         rec = dict(contacts[best_idx])
         _set_if_provided(rec, "name", req.name)
         _set_if_provided(rec, "surname", req.surname)
-        _set_if_provided(rec, "phone", req.phone)
-        _set_if_provided(rec, "email", req.email)
+        # Kontakt może mieć kilka numerów i maili („A;B" + listy z podpisami):
+        # wartość z profilu nie zjada pozostałych, patrz app/contact_channels.py.
+        rec = merge_primary(rec, "phone", req.phone, overwrite=req.overwrite)
+        rec = merge_primary(rec, "email", req.email, overwrite=req.overwrite)
         _set_if_provided(rec, "city", req.city)
         contacts[best_idx] = rec
         action = "updated"

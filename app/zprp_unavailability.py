@@ -29,7 +29,12 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.admin_guard import admin_write_guard, bearer_token, decode_token
 from app.beach.email_config import get_email_config
 from app.mail_brand import NIEDYSPO_SENDER_EMAIL, brand_cell
-from app.zprp_unavailability_rules import conflict_when, is_tentative, subject_prefix
+from app.zprp_unavailability_rules import (
+    conflict_when,
+    is_tentative,
+    mail_subject,
+    reporter_label,
+)
 from app.db import (
     database,
     json_files,
@@ -391,6 +396,9 @@ async def enqueue_overlap_mail(
     date_to: date,
     reason: str,
     matches: Iterable[ConflictMatch | dict[str, Any]],
+    first_name: str = "",
+    last_name: str = "",
+    subject_name: str = "",
 ) -> dict[str, Any]:
     """Zapisz kopertę idempotentnie. Wywoływane dopiero po sukcesie w ZPRP."""
     cfg = await _settings_row()
@@ -407,18 +415,25 @@ async def enqueue_overlap_mail(
     # tylko awaryjnym fallbackiem dla osoby, której nie ma jeszcze w rejestrze.
     # Dzięki temu DW nie zależy od okręgu meczu ani od hali.
     registered = await database.fetch_one(
-        select(province_judges.c.province).where(
+        select(province_judges.c.province, province_judges.c.full_name).where(
             province_judges.c.judge_id == _clean(judge_id)
         )
     )
     registered_province = (
         normalize_province(dict(registered).get("province")) if registered else ""
     )
+    subject_name = _clean(subject_name) or reporter_label(
+        first_name,
+        last_name,
+        fallback=judge_name,
+        registry_name=dict(registered).get("full_name") if registered else "",
+    )
     reporter_province = registered_province or normalize_province(province)
     values = {
         "request_id": rid[:180],
         "judge_id": _clean(judge_id),
         "judge_name": _clean(judge_name) or f"Sędzia {judge_id}",
+        "subject_name": subject_name or None,
         "province": reporter_province or None,
         "date_from": date_from,
         "date_to": date_to,
@@ -470,7 +485,9 @@ def render_overlap_email(row: dict[str, Any]) -> tuple[str, str, str]:
     matches = list(row.get("matches_json") or [])
     judge = _clean(row.get("judge_name"))
     judge_id = _clean(row.get("judge_id"))
-    subject = f"{subject_prefix(matches)} · {judge}"
+    # `subject_name` = „Nazwisko Imię" policzone przy zapisie; stary wiersz go
+    # nie ma, więc tytuł dostaje nazwę z `judge_name`.
+    subject = mail_subject(matches, _clean(row.get("subject_name")) or judge)
     cards = "".join(
         f"""
         <tr><td style="padding:0 26px 12px 26px;">
