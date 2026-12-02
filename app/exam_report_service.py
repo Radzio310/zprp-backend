@@ -75,7 +75,10 @@ async def build_report(st: S.Store, who: S.Who, exam_id: str, now: Optional[date
     view = S.exam_view(exam, now, full=True)
     if cut:
         view.update(can_manage=False, read_only=True, cut_province=cut)
-    summary = R.summary(attempts, len(missing), pass_percent)
+    guests = 0
+    for prov in ([cut] if cut else S._exam_provinces(exam)):
+        guests += len((await S._audience(st, exam, prov))["voluntary"])
+    summary = R.summary(attempts, len(missing), pass_percent, guests)
     web = await _web_judges(st, exam_id, {a["judge_id"] for a in attempts})
     summary["web_people"] = None if web is None else len(web)
     from app import exam_results_actions as A

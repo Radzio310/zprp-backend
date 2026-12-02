@@ -265,6 +265,10 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "target": {"include_all": False, "include_badges": [], "exclude_badges": []},
     "include_ids": [],
     "exclude_ids": [],
+    #: 02.12.2026: wyłączeni z obowiązku (egzamin obowiązkowy) są „zaproszeni dobrowolnie". True = dostają
+    #: push, przypomnienia i wydarzenie jak zobowiązani; False = tylko widzą egzamin. Egzamin bez pola
+    #: (stary) = False, czyli cisza jak dotąd. Nowe egzaminy z kreatora i szablony ustawiają True.
+    "voluntary_notify": False,
     "reminders_hours": [24],
     "results_push": True,
     "anti": copy.deepcopy(DEFAULT_ANTI),
@@ -282,7 +286,7 @@ _TEMPLATE_BASE: Dict[str, Any] = {
     "set_mode": "shared", "shuffle_answers": True, "shuffle_questions": False, "allow_back": False,
     "time_per_question_s": 100, "time_total_min": None, "max_attempts": 1, "retake": "any",
     "pass_percent": 75, "result_release": "immediate", "mandatory": True,
-    "include_ids": [], "exclude_ids": [], "reminders_hours": [72, 24, 2], "results_push": True,
+    "include_ids": [], "exclude_ids": [], "voluntary_notify": True, "reminders_hours": [72, 24, 2], "results_push": True,
     "anti": {"leave_app": "warn", "screenshots": True, "speed_flags": True, "similarity": True,
              "single_device": True, "room_code": False},
 }
@@ -489,6 +493,7 @@ def clean_config(raw: Mapping[str, Any], *, template: Any = None) -> Dict[str, A
         "target": target,
         "include_ids": _strings(merged.get("include_ids")),
         "exclude_ids": _strings(merged.get("exclude_ids")),
+        "voluntary_notify": bool(merged.get("voluntary_notify")),
         "reminders_hours": reminders,
         "results_push": bool(merged.get("results_push")),
         "anti": anti,
@@ -1518,8 +1523,20 @@ def due_exam_reminders(
     return [(kind, people)] if people else []
 
 
+def voluntary_notified(config: Mapping[str, Any]) -> bool:
+    """Czy wyłączeni z obowiązku są powiadamiani jak zobowiązani (tylko egzamin obowiązkowy)."""
+    return bool(config.get("mandatory")) and bool(config.get("voluntary_notify"))
+
+
 def exam_event_fields(name: str, description: Optional[str], config: Mapping[str, Any], exam_id: str) -> Dict[str, Any]:
-    """Pola wydarzenia okręgowego publikowanego przez egzamin (typ „exam")."""
+    """Pola wydarzenia okręgowego publikowanego przez egzamin (typ „exam").
+
+    Gdy wyłączeni są powiadamiani (`voluntary_notified`), wydarzenie nie niesie wyłączeń: push o starcie
+    i wpis w kalendarzu idą do wszystkich zaproszonych, także dobrowolnych."""
+    notify_all = voluntary_notified(config)
+    target = dict(config.get("target") or {})
+    if notify_all:
+        target["exclude_badges"] = []
     return {
         "name": name,
         "description": description,
@@ -1528,9 +1545,9 @@ def exam_event_fields(name: str, description: Optional[str], config: Mapping[str
         "end_date": parse_time(config["window_end"]),
         "data_json": {
             "exam_id": exam_id,
-            "target": dict(config.get("target") or {}),
+            "target": target,
             "include_ids": list(config.get("include_ids") or []),
-            "exclude_ids": list(config.get("exclude_ids") or []),
+            "exclude_ids": [] if notify_all else list(config.get("exclude_ids") or []),
             "obligatory": bool(config.get("mandatory")),
             "place": {"name": None, "address": None},
             "online_url": None,

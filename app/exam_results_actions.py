@@ -130,6 +130,14 @@ async def remind_missing(st: S.Store, who: S.Who, exam_id: str, now: Optional[da
     by_prov: Dict[str, List[str]] = {}
     for m in missed["missing"]:
         by_prov.setdefault(m["province"], []).append(m["judge_id"])
+    # Wyłączeni z obowiązku, ale powiadamiani (`voluntary_notify`), dostają to samo przypomnienie.
+    attended = {r["judge_id"] for r in await st.database.fetch_all(
+        select(st.t.attempts.c.judge_id).where(and_(st.t.attempts.c.exam_id == exam_id, S._live(st.t.attempts))))}
+    for prov in ([exam["cut_province"]] if exam["cut_province"] else S._exam_provinces(exam)):
+        aud = await S._audience(st, exam, prov)
+        for jid in aud["notify"]:
+            if jid not in attended and jid not in by_prov.get(prov, []):
+                by_prov.setdefault(prov, []).append(jid)
     ids = sorted({j for js in by_prov.values() for j in js})
     if not ids:
         raise ExamError("REMIND_NOBODY", "Wszyscy zaproszeni już przystąpili - nie ma komu przypominać.", 409)

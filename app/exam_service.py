@@ -506,21 +506,27 @@ async def delete_exam(st: Store, who: Who, exam_id: str, now: Optional[datetime]
 def audience(judges: Sequence[Mapping[str, Any]], config: Mapping[str, Any]) -> Dict[str, List[str]]:
     """Adresaci egzaminu (decyzje 02.12.2026).
 
-    `expected` - oczekiwani: aktywni zaproszeni, bez wyłączonych (licznik frekwencji, przypomnienia,
-    „brakujący"). `visible` - widzą egzamin i mogą podejść: oczekiwani oraz nieaktywni i - w egzaminie
-    obowiązkowym - osoby wyłączone („wszyscy oprócz Y"); oni zdają dobrowolnie. W egzaminie
-    nieobowiązkowym wyłączenie nadal chowa egzamin (jak dotąd).
+    `expected` - zobowiązani: aktywni zaproszeni, bez wyłączonych (frekwencja, „brakujący", mianowniki).
+    `voluntary` - aktywni wyłączeni z obowiązku w egzaminie obowiązkowym: zaproszeni dobrowolnie.
+    `visible` - widzą egzamin i mogą podejść: zobowiązani, dobrowolni oraz nieaktywni (dostęp bez zmian).
+    `notify` - komu idą push, przypomnienia i wydarzenie: zobowiązani, a przy `voluntary_notify` także
+    dobrowolni. Nieaktywni nigdy nie są powiadamiani. W egzaminie nieobowiązkowym wyłączenie nadal
+    chowa egzamin (jak dotąd).
     """
     target = config.get("target") if isinstance(config.get("target"), Mapping) else {}
     data = {"target": target, "include_ids": config.get("include_ids") or [], "exclude_ids": config.get("exclude_ids") or []}
     inactive = {_s(j.get("judge_id")) for j in judges if j.get("inactive")}
     expected = R.invited_ids(judges, data, inactive)
+    voluntary: List[str] = []
     if config.get("mandatory"):
         open_data = {"target": {**target, "exclude_badges": []}, "include_ids": data["include_ids"], "exclude_ids": []}
         visible = set(R.invited_ids(judges, open_data)) | set(expected)
+        exp = set(expected)
+        voluntary = sorted(j for j in R.invited_ids(judges, open_data, inactive) if j not in exp)
     else:
         visible = set(R.invited_ids(judges, data)) | set(expected)
-    return {"expected": expected, "visible": sorted(visible)}
+    notify = sorted(set(expected) | (set(voluntary) if X.voluntary_notified(config) else set()))
+    return {"expected": expected, "voluntary": voluntary, "notify": notify, "visible": sorted(visible)}
 
 
 async def _audience(st: Store, exam: Mapping[str, Any], province: str, judges: Optional[List[Dict[str, Any]]] = None) -> Dict[str, List[str]]:
@@ -529,7 +535,7 @@ async def _audience(st: Store, exam: Mapping[str, Any], province: str, judges: O
 
 
 async def _invited_ids(st: Store, exam: Mapping[str, Any], province: str, judges: Optional[List[Dict[str, Any]]] = None) -> List[str]:
-    """Oczekiwani (aktywni, nie wyłączeni) - mianownik frekwencji, przypomnienia, brakujący."""
+    """Zobowiązani (aktywni, nie wyłączeni) - mianownik frekwencji i lista brakujących."""
     return (await _audience(st, exam, province, judges))["expected"]
 
 
@@ -559,6 +565,7 @@ async def list_for_judge(st: Store, who: Who, now: Optional[datetime] = None) ->
         view = exam_view(exam, now, full=False)
         # Dobrowolnie: egzamin obowiązkowy, ale ta osoba jest wyłączona (albo nieaktywna) - widzi go z dopiskiem.
         view["voluntary"] = bool(aud is not None and exam["config"]["mandatory"] and who.judge_id not in aud["expected"])
+        view["voluntary_notified"] = bool(view["voluntary"] and who.judge_id in aud["notify"])
         mine_list = sorted(attempts.get(exam["id"], []), key=lambda a: a["attempt_no"])
         view["my_attempts"] = [_attempt_summary(exam["config"], a, now) for a in mine_list]
         view["attempts_left"] = max(0, exam["config"]["max_attempts"] + X.extra_attempts_for(exam["config"], who.judge_id) - len(mine_list))
@@ -591,7 +598,12 @@ async def get_exam(st: Store, who: Who, exam_id: str, now: Optional[datetime] = 
         if cut:
             return {**exam_view(exam, now, full=True), "can_manage": False, "read_only": True, "cut_province": cut}
     await _eligibility(st, who, exam)
-    return exam_view(exam, now, full=False)
+    view = exam_view(exam, now, full=False)
+    if not who.is_admin and who.province and exam["config"]["mandatory"]:
+        aud = await _audience(st, exam, display(who.province))
+        view["voluntary"] = who.judge_id not in aud["expected"]
+        view["voluntary_notified"] = bool(view["voluntary"] and who.judge_id in aud["notify"])
+    return view
 
 
 _FINISHED = ("submitted", "expired")
@@ -692,31 +704,44 @@ def summary_top(people: Sequence[Mapping[str, Any]], photos: Optional[Mapping[st
     return out
 
 
-def summary_view(people: Optional[Mapping[str, Any]], invited_ids: Sequence[str], photos: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+def summary_view(people: Optional[Mapping[str, Any]], invited_ids: Sequence[str], photos: Optional[Mapping[str, str]] = None,
+                 voluntary_ids: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     """Liczby miniatury na karcie teczki (te same definicje co raport komisji).
 
-    `attempted` = osoby z jakimkolwiek podejściem, `finished` = z zakończonym,
-    `pass_rate` = zdali / zakończyli (None, gdy nikt nie skończył),
-    `not_started` = zaproszeni bez żadnego podejścia, `invited` = przystąpili +
-    nie przystąpili (jak `summary.invited` w raporcie).
+    `invited_ids` = zobowiązani. `attempted` = zobowiązani z jakimkolwiek podejściem, `finished` = z
+    zakończonym, `pass_rate` = zdali / zakończyli (None, gdy nikt nie skończył; liczone razem z
+    dobrowolnymi), `not_started` = zobowiązani bez żadnego podejścia, `invited` = zobowiązani.
+    `voluntary_ids` (zaproszeni dobrowolnie, aktywni wyłączeni) włącza podział: kto oddał, a nie jest
+    zobowiązany, idzie do `voluntary_attempted`, nie do frekwencji. Bez niego (None) liczymy jak dawniej.
     """
     p = people or {}
     judges = p.get("judges") or set()
     best = p.get("best") or []
     passed = int(p.get("passed") or 0)
-    not_started = len({_s(j) for j in invited_ids} - set(judges))
+    due = {_s(j) for j in invited_ids}
+    if voluntary_ids is None:
+        obliged = set(judges)
+        extra: Dict[str, Any] = {}
+    else:
+        obliged = {j for j in judges if _s(j) in due}
+        guests = {_s(j) for j in voluntary_ids} | (set(judges) - due)
+        done = {_s(x.get("judge_id")) for x in p.get("people") or []}
+        extra = {"voluntary_invited": len(guests), "voluntary_attempted": len(set(judges) - due),
+                 "finished_due": len(done & due), "voluntary_finished": len(done - due)}
+    not_started = len(due - set(judges))
     return {
-        "attempted": len(judges),
+        "attempted": len(obliged),
         "finished": len(best),
         "passed": passed,
         "avg_percent": round(sum(best) / len(best), 2) if best else None,
         "pass_rate": round(passed / len(best), 4) if best else None,
         "not_started": not_started,
-        "invited": len(judges) + not_started,
+        "invited": len(obliged) + not_started,
         # Mini histogram biletu w teczce: najlepsze wyniki osób w dziesiątkach procent.
         "histogram_10pct": histogram_10(best),
         # Twarze najlepszych na bilecie (26.10.2026); stary klient pole pomija.
         "top": summary_top(p.get("people") or [], photos),
+        **extra,
     }
 
 
@@ -769,10 +794,13 @@ async def list_manage(st: Store, who: Who, province: Optional[str], now: Optiona
         view = exam_view(exam, now, full=True)
         view["attempt_counts"] = counts.get(exam["id"], {})
         invited: List[str] = []
+        guests: List[str] = []
         read_only = exam["id"] in nat_ids
         for p in ([prov] if read_only else _exam_provinces(exam)):
-            invited += await _invited_ids(st, exam, p, roster.get(p) or [])
-        view["summary"] = summary_view(people.get(exam["id"]), invited, photos)
+            aud = await _audience(st, exam, p, roster.get(p) or [])
+            invited += aud["expected"]
+            guests += aud["voluntary"]
+        view["summary"] = summary_view(people.get(exam["id"]), invited, photos, guests)
         if read_only:
             view.update(can_manage=False, read_only=True, cut_province=prov)
         items.append(view)
@@ -1412,12 +1440,12 @@ async def attempts_list(st: Store, who: Who, exam_id: str) -> Dict[str, Any]:
     items = []
     loaded = [a for a in (_attempt(raw) for raw in rows) if _in_cut(a.get("province"), exam["cut_province"])]
     await fill_attempt_times(st, loaded)
-    # „Dobrowolnie": egzamin obowiązkowy, a osoba jest wyłączona albo nieaktywna (poza oczekiwanymi).
+    # „Dobrowolnie": osoba jest wyłączona albo nieaktywna (poza zobowiązanymi); jej wynik zostaje na liście,
+    # ale nie wchodzi do frekwencji (02.12.2026).
     expected: Dict[str, Set[str]] = {}
-    if exam["config"].get("mandatory"):
-        for prov in {display(a.get("province")) or _s(a.get("province")) for a in loaded}:
-            if prov:
-                expected[prov] = set(await _invited_ids(st, exam, prov))
+    for prov in {display(a.get("province")) or _s(a.get("province")) for a in loaded}:
+        if prov:
+            expected[prov] = set(await _invited_ids(st, exam, prov))
     for a in loaded:
         score = a["score"] or {}
         prov_key = display(a.get("province")) or _s(a.get("province"))
@@ -1649,7 +1677,7 @@ async def sweep_exam_reminders(st: Store, now: Optional[datetime] = None) -> int
         sent = {(r["judge_id"], r["kind"]) for r in await st.database.fetch_all(
             select(t.reminders).where(t.reminders.c.exam_id == exam["id"]))}
         for prov in _exam_provinces(exam):
-            pending = [j for j in await _invited_ids(st, exam, prov) if j not in attended]
+            pending = [j for j in (await _audience(st, exam, prov))["notify"] if j not in attended]
             for kind, people in X.due_exam_reminders(
                 now=now, window_start=_dt(exam["opens_at"]), window_end=_dt(exam["closes_at"]),
                 created_at=_dt(exam.get("created_at")), thresholds_hours=thresholds, pending=pending, sent=sent):

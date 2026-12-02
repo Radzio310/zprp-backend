@@ -38,6 +38,7 @@ from app.db import (
     mentor_watched_matches,
     province_judges,
     saved_matches,
+    zprp_public_clubs,
     zprp_public_matches,
 )
 from app.mentor_panel_auth import base_actor, mentor_actor
@@ -536,7 +537,8 @@ async def build_feed(real: Actor, follows: List[Dict[str, Any]], days: int, *, r
     start = datetime(start_day.year, start_day.month, start_day.day)
     end = datetime(end_day.year, end_day.month, end_day.day) + timedelta(days=1)
     zrows = await zprp_rows_for(follows, start, end) if follows else []
-    cards = [(r, R.card_from_public(r)) for r in zrows]
+    logos = await club_logos(zrows)
+    cards = [(r, R.card_from_public(r, logos)) for r in zrows]
 
     bastion = bastion_block("ok")
     games: List[Dict[str, Any]] = []
@@ -637,9 +639,24 @@ def _feed_item(card: Mapping[str, Any], zprp_id: Optional[str], refs: List[Dict[
                      "video_state": game.get("video_state"), "title": game.get("title"),
                      "thumbnail_url": game.get("thumbnail_url"), "duration_s": game.get("duration_s")} if has_video else None),
         "video_state": (game or {}).get("video_state"),
+        # Herb po numerze klubu z obsady ZPRP (nazwa drużyny ze sponsorem nie trafia w indeks nazw); brak = attach_crests po nazwie.
+        "home_crest": (card.get("home") or {}).get("logo_url"), "away_crest": (card.get("away") or {}).get("logo_url"),
         # 02.12.2026 (Trybuna „dni”, addytywnie - stare klienty pomijają): miasto i hala, wynik do przerwy, kolejka.
         **match_place_fields(card),
     }
+
+
+async def club_logos(rows: List[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Herby klubów meczów z obsady ZPRP po `home_club_id` / `away_club_id` (jak karta meczu panelu). Błąd odczytu = pusto."""
+    ids = {R.s(r.get(k)) for r in rows for k in ("home_club_id", "away_club_id") if R.s(r.get(k))}
+    if not ids:
+        return {}
+    try:
+        found = await C.rows(select(zprp_public_clubs.c.club_id, zprp_public_clubs.c.logo_url).where(zprp_public_clubs.c.club_id.in_(ids)))
+    except Exception:  # noqa: BLE001
+        logger.warning("trybuna: herby klubów nieczytelne", exc_info=True)
+        return {}
+    return {R.s(c["club_id"]): c.get("logo_url") for c in found if c.get("logo_url")}
 
 
 def match_place_fields(card: Mapping[str, Any]) -> Dict[str, Any]:
@@ -829,8 +846,9 @@ async def calendar_for(real: Actor, follows: List[Dict[str, Any]], days: int, mz
     rows = await zprp_rows_for(follows, now, now + timedelta(days=days)) if follows else []
     items = []
     cards = []
+    logos = await club_logos(rows)
     for r in sorted(rows, key=lambda x: x["scheduled_at"]):
-        card = R.card_from_public(r)
+        card = R.card_from_public(r, logos)
         cards.append((r, card))
         refs = T.referees_of_zprp_row(r)
         items.append({"source": "zprp", "zprp_match_id": R.s(r["match_id"]), "date": _iso(card.get("scheduled_at")), "time_known": True,
@@ -840,6 +858,7 @@ async def calendar_for(real: Actor, follows: List[Dict[str, Any]], days: int, mz
                       "followed": [f["id"] for f in follows if T.follow_matches(f, refs)], "bunny_item_id": None,
                       # 02.12.2026 addytywnie: wynik (mecz dziś już rozegrany), hala, przerwa, kolejka.
                       "score": [(card.get("home") or {}).get("score"), (card.get("away") or {}).get("score")],
+                      "home_crest": (card.get("home") or {}).get("logo_url"), "away_crest": (card.get("away") or {}).get("logo_url"),
                       **match_place_fields(card)})
     # Przyszłe i bez terminu mecze z Meczoteki (portal pokazuje je przed obsadą ZPRP): tylko te, których nie ma w obsadzie.
     bastion = bastion_block("ok")

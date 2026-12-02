@@ -235,6 +235,7 @@ def build_cells(
         per: Dict[str, List[Mapping[str, Any]]] = {}
         for a in rows:
             per.setdefault(_s(a.get("judge_id")), []).append(a)
+        legacy = exam.get("invited_ids") is None  # bez listy zobowiązanych wszyscy liczą się jak dawniej
         invited = {_s(j) for j in exam.get("invited_ids") or [] if _s(j)}
         for jid in sorted(invited | set(per)):
             mine = per.get(jid, [])
@@ -246,6 +247,8 @@ def build_cells(
                 "bucket_label": label,
                 "bucket_start": start,
                 "attempted": bool(mine),
+                # Dobrowolnie: oddał, ale nie jest zobowiązany (wyłączony, nieaktywny) - poza frekwencją.
+                "voluntary": not legacy and jid not in invited,
                 "finished": b is not None,
                 "percent": _f(b.get("percent")) if b else None,
                 "passed": bool(b.get("passed")) if b else False,
@@ -262,11 +265,13 @@ def metrics(cells: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     finished = [c for c in cells if c["finished"]]
     percents = [float(c["percent"]) for c in finished]
     passed = sum(1 for c in finished if c["passed"])
-    attended = sum(1 for c in cells if c["attempted"])
+    due = [c for c in cells if not c.get("voluntary")]
+    attended = sum(1 for c in due if c["attempted"])
     durs = [d for c in cells for d in c["durations"]]
     return {
-        "people": len({c["judge_id"] for c in cells if c["attempted"]}),
-        "invited": len(cells),
+        "people": len({c["judge_id"] for c in due if c["attempted"]}),
+        "invited": len(due),
+        "voluntary_people": len({c["judge_id"] for c in cells if c.get("voluntary") and c["attempted"]}),
         "attended": attended,
         "finished": len(finished),
         "passed": passed,
@@ -274,7 +279,7 @@ def metrics(cells: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
         "pass_rate": round(passed / len(finished), 4) if finished else None,
         "avg_percent": _r(_mean(percents)),
         "median_percent": _r(RR._median(percents)),
-        "attendance_rate": round(attended / len(cells), 4) if cells else None,
+        "attendance_rate": round(attended / len(due), 4) if due else None,
         "avg_duration_s": _r(_mean(durs), 1),
         "median_duration_s": _r(RR._median(durs), 1),
     }

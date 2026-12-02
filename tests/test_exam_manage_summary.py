@@ -28,13 +28,15 @@ async def test_miniatura_liczy_osoby_raz_i_nie_przystapionych(st):
     s = by_id[exam["id"]]["summary"]
     assert s == {"attempted": 3, "finished": 2, "passed": 1, "avg_percent": 50.0, "pass_rate": 0.5,
                  "not_started": 2, "invited": 5,
+                 "voluntary_invited": 0, "voluntary_attempted": 0, "finished_due": 2, "voluntary_finished": 0,
                  "histogram_10pct": [1, 0, 0, 0, 0, 0, 0, 0, 0, 1], "top": s["top"]}
     assert by_id[exam["id"]]["attempt_counts"] == {"submitted": 2, "in_progress": 1}
     # Podium w miniaturze: najlepszy pierwszy, piszący bez wyniku się nie liczy.
     assert [(t["judge_id"], t["place"], t["percent"]) for t in s["top"]] == [(PLAIN.judge_id, 1, 100.0), (DELEGATE.judge_id, 2, 0.0)]
     e = by_id[empty["id"]]["summary"]
     assert e == {"attempted": 0, "finished": 0, "passed": 0, "avg_percent": None, "pass_rate": None,
-                 "not_started": 5, "invited": 5, "histogram_10pct": [0] * 10, "top": []}
+                 "not_started": 5, "invited": 5, "voluntary_invited": 0, "voluntary_attempted": 0,
+                 "finished_due": 0, "voluntary_finished": 0, "histogram_10pct": [0] * 10, "top": []}
     assert by_id[empty["id"]]["attempt_counts"] == {}
 
 

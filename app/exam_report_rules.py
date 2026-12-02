@@ -209,13 +209,18 @@ def histogram_10(percents: Iterable[Optional[float]]) -> List[int]:
     return hist
 
 
-def summary(attempts: Sequence[Mapping[str, Any]], missing_count: int, pass_percent: float) -> Dict[str, Any]:
-    """Obraz egzaminu z najlepszych podejść (osoba liczy się raz)."""
+def summary(attempts: Sequence[Mapping[str, Any]], missing_count: int, pass_percent: float, voluntary_invited: int = 0) -> Dict[str, Any]:
+    """Obraz egzaminu z najlepszych podejść (osoba liczy się raz).
+
+    Frekwencja (`people`, `invited`, `missing`, `attendance_rate`) dotyczy tylko zobowiązanych; podejścia
+    z `voluntary` (wyłączeni, nieaktywni) liczą się osobno w `voluntary_people`. Zdawalność, średnie
+    i podium liczą wszystkich razem (decyzja o rozdzieleniu: do podjęcia przez właściciela)."""
     best = best_attempts(attempts)
     percents = [float(a["percent"]) for a in best]
     passed = sum(1 for a in best if a.get("passed"))
     in_progress = len({str(a.get("judge_id")) for a in attempts if a.get("status") == "in_progress"} - {str(a.get("judge_id")) for a in best})
-    people = len({str(a.get("judge_id")) for a in attempts})
+    people = len({str(a.get("judge_id")) for a in attempts if not a.get("voluntary")})
+    guests = {str(a.get("judge_id")) for a in attempts if a.get("voluntary")}
     invited = people + missing_count
     durs = durations_s(attempts)
     return {
@@ -226,6 +231,10 @@ def summary(attempts: Sequence[Mapping[str, Any]], missing_count: int, pass_perc
         "invited": invited,
         "missing": missing_count,
         "attendance_rate": round(people / invited, 4) if invited else None,
+        "finished_due": sum(1 for a in best if not a.get("voluntary")),
+        "voluntary_people": len(guests),
+        "voluntary_finished": sum(1 for a in best if a.get("voluntary")),
+        "voluntary_invited": max(int(voluntary_invited), len(guests)),
         "passed": passed,
         "failed": len(best) - passed,
         "pass_rate": round(passed / len(best), 4) if best else None,
@@ -305,6 +314,8 @@ def province_comparison(attempts: Sequence[Mapping[str, Any]], missing: Iterable
 
     people: Dict[str, set] = {}
     for a in attempts:
+        if a.get("voluntary"):
+            continue
         people.setdefault(str(a.get("province") or "Bez okręgu"), set()).add(str(a.get("judge_id")))
     for prov, ids in people.items():
         row = g(prov)
