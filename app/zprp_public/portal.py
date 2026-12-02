@@ -44,6 +44,7 @@ from app.db import (
 )
 from app import time_pl as TP
 from app.standings_refresh import apply_provisional
+from app.zprp_public import table_groups_rules as TG
 from app.national_distance_parser import normalize_city_key
 from app.zprp_public import corrections, geocode, portal_rules as R
 from app.zprp_public import match_rules as MR
@@ -906,6 +907,8 @@ async def match_overview(match_id: str) -> dict[str, Any]:
         )[:5]
     team_ids = [t for t in (m.get("home_team_id"), m.get("away_team_id")) if t]
     standing = [r for r in await _standing_rows(team_ids, m.get("season_id")) if r["competition_id"] == m.get("competition_id")]
+    # Jedna tabela: drużyny bywają w kilku (faza zasadnicza i grupa „Miejsca 1-6”).
+    standing = TG.rows_for_match(standing, m.get("round_id"), team_ids)
     officials = RP.match_officials(m)
     status = _status(m)
     # Czasy kar z protokołu BAZA tylko dla wierszy ZPRP - skład z ProEla ma je już wpisane.

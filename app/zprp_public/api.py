@@ -34,6 +34,7 @@ from app.db import (
 from app import time_pl as TP
 from app.zprp_public import corrections, match_rules as MR
 from app.zprp_public import round_rules as ROUNDS
+from app.zprp_public import table_groups_rules as TG
 from app.zprp_public.referee_placeholder import clean_match_officials
 from app.zprp_public.protocol_times import attach_protocol_times
 from app.zprp_public.enrich import attach_standing_records, enrich_matches
@@ -589,6 +590,37 @@ async def competition_standings(competition_id: str, table_id: str = "", group_i
         .order_by(zprp_public_standings.c.table_id, zprp_public_standings.c.group_id, zprp_public_standings.c.position)
     )
     items = [_dict(row) for row in result]
+    # Podpis tabeli z nazw rund ZPRP (`table_groups_rules`): grupa fazy końcowej
+    # („Miejsca 1-6”) albo tabela rund o tym samym składzie („Grupa A”).
+    if items:
+        names = {
+            r["round_id"]: r["name"]
+            for r in await database.fetch_all(
+                select(zprp_public_rounds.c.round_id, zprp_public_rounds.c.name).where(
+                    zprp_public_rounds.c.competition_id == competition_id
+                )
+            )
+        }
+        rounds = TG.round_teams(
+            {k: r[k] for k in ("round_id", "home_team_id", "away_team_id", "scheduled_at")}
+            for r in await database.fetch_all(
+                select(
+                    zprp_public_matches.c.round_id,
+                    zprp_public_matches.c.home_team_id,
+                    zprp_public_matches.c.away_team_id,
+                    zprp_public_matches.c.scheduled_at,
+                ).where(zprp_public_matches.c.competition_id == competition_id)
+            )
+        )
+        members: dict[tuple[str, str], list[str]] = {}
+        for i in items:
+            members.setdefault((i.get("table_id") or "", i.get("group_id") or ""), []).append(str(i.get("team_id") or ""))
+        labels = {
+            key: (names.get(key[1]) if key[1] else None) or TG.table_label(ids, rounds, names)
+            for key, ids in members.items()
+        }
+        for i in items:
+            i["group_name"] = labels.get((i.get("table_id") or "", i.get("group_id") or ""))
     await attach_standing_records(items)
     # Po wyniku skróconym tabela leży wstępnie przeliczona (items[].provisional) do czasu oficjalnej.
     provisional = await apply_provisional(items)

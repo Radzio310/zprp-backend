@@ -60,6 +60,7 @@ from app.zprp_public.referee_placeholder import clean_match_officials
 from app.zprp_public.store import insert_ignore, now_utc, store_entity, upsert_values
 from app.zprp_public.ondemand import backfill_sort_key
 from app.zprp_public.discord import notify_failure, notify_recovery
+from app.zprp_public import table_groups_rules as TG
 
 log = logging.getLogger(__name__)
 WARSAW = ZoneInfo("Europe/Warsaw")
@@ -567,29 +568,42 @@ async def _sync_competition_tables(client: PublicZprpClient, competition_id: str
 async def _store_competition_tables(
     client: PublicZprpClient, competition_id: str, tables_payload: Any, counters: Counters
 ) -> None:
+    # Grupy fazy końcowej z meczów (np. „Miejsca 1-6” / „Miejsca 7-12” pod jednym
+    # tabela_id) - `table_groups_rules`. Bez podziału group_id zostaje "".
+    rounds = TG.round_teams(
+        {k: r[k] for k in ("round_id", "home_team_id", "away_team_id", "scheduled_at")}
+        for r in await database.fetch_all(
+            select(
+                zprp_public_matches.c.round_id,
+                zprp_public_matches.c.home_team_id,
+                zprp_public_matches.c.away_team_id,
+                zprp_public_matches.c.scheduled_at,
+            ).where(zprp_public_matches.c.competition_id == competition_id)
+        )
+    )
     for table_item in rows(tables_payload):
         table_id = text_value(table_item.get("tabela_id"))
         if not table_id:
             continue
         payload = await client.get(f"pokaz_tabela.php?Rozgrywki={competition_id}&Tabela={table_id}")
         table_rows = [item for item in rows(payload) if item.get("ID_zespoly")]
+        # Cała tabela naraz (wszystkie grupy): podział mógł się zmienić.
         await database.execute(
             delete(zprp_public_standings).where(
                 and_(
                     zprp_public_standings.c.competition_id == competition_id,
                     zprp_public_standings.c.table_id == table_id,
-                    zprp_public_standings.c.group_id == "",
                 )
             )
         )
-        for position, item in enumerate(table_rows, start=1):
+        for group_id, position, item in TG.group_rows(table_rows, rounds):
             clean = sanitize(item)
             await upsert_values(
                 zprp_public_standings,
                 {
                     "competition_id": competition_id,
                     "table_id": table_id,
-                    "group_id": "",
+                    "group_id": group_id,
                     "team_id": text_value(item.get("ID_zespoly")),
                     "club_id": text_value(item.get("NrKlubu")),
                     "position": position,
