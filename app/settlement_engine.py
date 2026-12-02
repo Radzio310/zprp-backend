@@ -21,6 +21,7 @@ from typing import Any, Iterable, Optional
 
 from zoneinfo import ZoneInfo
 
+from app import manual_people_rules as MP
 from app import settlement_rates as R
 from app.collision_rules import hall_key
 from app.settlement_money import money, money_sum
@@ -80,6 +81,13 @@ class Assignment:
     #: Reczna decyzja o dojezdzie TEJ obsady: "together" (bez wlasnego dojazdu)
     #: albo "separate" (wlasny dojazd). None = decyduje automat.
     trip_mode: Optional[str] = None
+    #: Tryb podatku osoby (`manual_people_rules`): "judge" | "gross" | "net".
+    #: Osoby dodane recznie (bez numeru ZPRP) moga miec kwote bez potracen.
+    tax_mode: str = "judge"
+    #: Ile dni obecnosci placi dojazd (turniej reczny: dojazd raz na dzien).
+    travel_days: int = 1
+    #: Opis pozycji recznej dla ekranu (turniej: nazwa, dni, mecze, stawka).
+    manual_info: Optional[dict] = None
 
 
 def _zprp_reason(assignment: "Assignment") -> Optional[str]:
@@ -161,6 +169,10 @@ class SettledMatch:
     #: "same-payer" | "different-payers" | "unknown-payer" | "manual-together"
     #: | "manual-separate"; None poza sytuacja do scalenia.
     trip_reason: Optional[str] = None
+    #: Tryb podatku osoby, dni dojazdu i opis pozycji recznej (turniej) - patrz `Assignment`.
+    tax_mode: str = "judge"
+    travel_days: int = 1
+    manual_info: Optional[dict] = None
 
 
 @dataclass
@@ -170,6 +182,10 @@ class JudgeSettlement:
     judge_id: str
     judge_name: str
     matches: list[SettledMatch] = field(default_factory=list)
+
+    #: Osoba dodana recznie (bez numeru ZPRP) i jej tryb podatku.
+    manual_person: bool = False
+    tax_mode: str = "judge"
 
     gross: float = 0
     #: Koszty i podstawa: pelne zlote u okregu, z groszami na rachunku ZPRP.
@@ -197,6 +213,10 @@ class JudgeSettlement:
     #: ile kara zabrała z brutto. `gross`, `costs`, `tax`, `net` są już PO karze.
     gross_due: Optional[float] = None
     penalty_gross: float = 0
+
+    def __post_init__(self) -> None:
+        if MP.is_person_id(self.judge_id):
+            self.manual_person = True
 
 
 def _is_future(when: Optional[datetime], now: datetime) -> bool:
@@ -543,8 +563,9 @@ def _settle_fixed(assignment: Assignment, when_date: Optional[date], now: dateti
     travel = round(float(assignment.fixed_travel or 0), 2)
     distance = assignment.distance_km
     rate = float(assignment.fixed_km_rate or 0)
+    days = max(1, int(assignment.travel_days or 1))
     if not rate and travel and distance:
-        rate = round(travel / (float(distance) * R.ROUND_TRIP), 4)
+        rate = round(travel / (float(distance) * R.ROUND_TRIP * days), 4)
     return SettledMatch(
         match_key=assignment.match_key,
         judge_id=assignment.judge_id,
@@ -571,6 +592,9 @@ def _settle_fixed(assignment: Assignment, when_date: Optional[date], now: dateti
         approved=assignment.approved,
         status="computed",
         trip_eligible=False,
+        tax_mode=assignment.tax_mode or "judge",
+        travel_days=days,
+        manual_info=assignment.manual_info,
     )
 
 
@@ -659,10 +683,18 @@ def settle_judges(
         # kazdy mecz) i regula rachunku ZPRP: koszty do grosza, podatek do
         # pelnych zlotych - patrz `R.settle_by_payer`. Bez obsad ZPRP to
         # dokladnie dawne `R.settle_period(total_gross)`.
-        parts = R.settle_by_payer(
-            money_sum(m.gross for m in entry.matches if not m.zprp_reason),
-            [m.gross for m in entry.matches if m.zprp_reason],
-        )
+        entry.manual_person = MP.is_person_id(entry.judge_id)
+        entry.tax_mode = next(
+            (m.tax_mode for m in entry.matches if m.tax_mode in MP.FLAT_MODES), MP.TAX_JUDGE
+        ) if entry.manual_person else MP.TAX_JUDGE
+        if entry.tax_mode in MP.FLAT_MODES:
+            # Osoba reczna bez potracen: kwota wpisana = kwota wyplacana.
+            parts = R.flat_parts(money_sum(m.gross for m in entry.matches))
+        else:
+            parts = R.settle_by_payer(
+                money_sum(m.gross for m in entry.matches if not m.zprp_reason),
+                [m.gross for m in entry.matches if m.zprp_reason],
+            )
         entry.gross = parts["gross"]
         entry.costs = parts["costs"]
         entry.taxable = parts["taxable"]
@@ -900,6 +932,8 @@ class TravelRow:
     #: Źródło kilometrów („zprp-table" = ogólnopolska tabela ZPRP) - wydruk
     #: oznacza nim kilometry potwierdzone oficjalnymi ryczałtami.
     distance_source: Optional[str] = None
+    #: Ile dni obecności płaci dojazd (turniej ręczny: raz na dzień; `total_km` już to uwzględnia).
+    days: int = 1
 
 
 def travel_rows(entries: Iterable[JudgeSettlement]) -> list[TravelRow]:
@@ -928,10 +962,11 @@ def travel_rows(entries: Iterable[JudgeSettlement]) -> list[TravelRow]:
                     day=match.day,
                     route=route,
                     one_way_km=float(match.distance_km or 0),
-                    total_km=float(match.distance_km or 0) * R.ROUND_TRIP,
+                    total_km=float(match.distance_km or 0) * R.ROUND_TRIP * max(1, int(match.travel_days or 1)),
                     rate=match.km_rate,
                     amount=match.travel,
                     distance_source=match.distance_source,
+                    days=max(1, int(match.travel_days or 1)),
                 )
             )
     rows.sort(key=lambda r: (_sort_name(r.judge_name), r.day or date.min, r.route))

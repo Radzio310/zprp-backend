@@ -237,6 +237,8 @@ def compute(lists: list[dict], matches: list[dict]) -> dict:
     o nim mówi `problems`.
     """
     by_key = {_s(m.get("match_key")): m for m in matches}
+    # Osoba ręczna bez potrąceń (`manual_people_rules`): każda lista bez KUP i podatku.
+    tax_mode = next((m.get("tax_mode") for m in matches if m.get("tax_mode") in ("gross", "net")), "judge")
     pool_gross = money_sum(m.get("gross") for m in matches)
     pool_travel = money_sum(m.get("travel") for m in matches)
 
@@ -248,7 +250,7 @@ def compute(lists: list[dict], matches: list[dict]) -> dict:
         matches_gross = money_sum(by_key[k].get("gross") for k in keys)
         shift = money(item.get("manual_shift"))
         gross = _pln(_cents(matches_gross) + _cents(shift))
-        parts = R._tax_parts(gross) if gross > 0 else {"gross": gross, "costs": 0, "taxable": 0, "tax": 0, "net": gross}
+        parts = R.tax_parts_for(gross, tax_mode) if gross > 0 else {"gross": gross, "costs": 0, "taxable": 0, "tax": 0, "net": gross}
         travel = money_sum(by_key[k].get("travel") for k in keys)
         rows.append(
             {
@@ -267,7 +269,7 @@ def compute(lists: list[dict], matches: list[dict]) -> dict:
             }
         )
 
-    unsplit = R._tax_parts(pool_gross)
+    unsplit = R.tax_parts_for(pool_gross, tax_mode)
     split_totals = {
         "gross": money_sum(r["gross"] for r in rows),
         "costs": sum(r["costs"] for r in rows),

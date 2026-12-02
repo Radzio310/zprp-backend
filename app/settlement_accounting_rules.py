@@ -354,7 +354,14 @@ def sheet_rows(
         name = str(item.get("name") or judge_id)
         surname, given = split_name(name)
         gross = item.get("gross") or 0
-        own = tax_parts(gross, formula)
+        # Osoba ręczna bez potrąceń (`manual_people_rules`): kwota = do wypłaty,
+        # formuła podatku jej nie dotyczy i wiersz nie jest „różny wg formuł".
+        flat = str(item.get("tax_mode") or "") in ("gross", "net")
+        own = (
+            {"gross": float(_dec(gross)), "costs": 0.0, "taxable": float(_dec(gross)), "tax": 0, "net": float(_dec(gross))}
+            if flat
+            else tax_parts(gross, formula)
+        )
         if item.get("tax") is not None and item.get("costs") is not None:
             own = {
                 "gross": float(_dec(gross)),
@@ -385,7 +392,7 @@ def sheet_rows(
                 taxable=own["taxable"],
                 tax=int(own["tax"]),
                 net=own["net"],
-                other_tax=int(tax_parts(gross, alt)["tax"]),
+                other_tax=0 if flat else int(tax_parts(gross, alt)["tax"]),
             )
         )
     return out

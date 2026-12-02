@@ -180,6 +180,8 @@ def pool_matches(entry: Optional[E.JudgeSettlement]) -> list[dict]:
                 "future": match.future,
                 "tournament_key": match.tournament_key,
                 "rate_shared": match.rate_shared,
+                # Osoba ręczna bez potrąceń liczy listy bez KUP i podatku.
+                "tax_mode": match.tax_mode,
             }
         )
     return out

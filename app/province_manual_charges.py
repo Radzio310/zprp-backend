@@ -35,6 +35,7 @@ from pydantic import BaseModel
 from sqlalchemy import and_, delete, insert, select, update
 
 from app import manual_charge_rules as M
+from app import manual_people_rules as MP
 from app import settlement_buckets as SB
 from app import settlement_engine as E
 from app import settlement_rates as R
@@ -98,6 +99,46 @@ async def _records(province: str, *, club_id: Optional[str] = None) -> list[dict
     return [dict(row) for row in rows]
 
 
+async def people_of(province: str, *, include_archived: bool = True) -> dict[str, dict]:
+    """Kartoteka osób ręcznych okręgu: `mp:<id>` -> wiersz (`judge_id` dodany)."""
+    from app.db import database, province_manual_people as P
+    from app.settlement_province import spellings
+
+    query = select(P).where(P.c.province.in_(spellings(province)))
+    if not include_archived:
+        query = query.where(P.c.archived.is_(False))
+    try:
+        rows = await database.fetch_all(query.order_by(P.c.name.asc(), P.c.id.asc()))
+    except Exception as exc:  # tabela jeszcze nie założona - rozliczenia nie mogą przez to paść
+        logger.warning("[manual_people] odczyt %s: %s", province, exc)
+        return {}
+    out: dict[str, dict] = {}
+    for row in rows:
+        item = dict(row)
+        item["judge_id"] = MP.person_id(item["id"])
+        out[item["judge_id"]] = item
+    return out
+
+
+def with_current_tax_modes(record: dict, people: dict[str, dict]) -> dict:
+    """
+    Rekord z AKTUALNYM trybem podatku osób z kartoteki. Tryb należy do osoby,
+    więc zmiana w kartotece zmienia potrącenia w całym rozliczeniu (kwota brutto
+    zapisana przy pozycji zostaje - patrz `manual_charge_rules.official_fee`).
+    """
+    if not people:
+        return record
+    changed = False
+    officials = []
+    for item in M.officials_of(record):
+        row = people.get(_s(item.get("judge_id")))
+        if row is not None:
+            item = {**item, "tax_mode": MP.clean_tax_mode(row.get("tax_mode")) or MP.TAX_JUDGE}
+            changed = True
+        officials.append(item)
+    return {**record, "officials": officials} if changed else record
+
+
 async def _club_names(province: str, club_ids: set[str]) -> dict[str, str]:
     """Nazwa klubu do napisu przy obsadzie - z ustawień panelu albo drużyny."""
     if not club_ids:
@@ -150,9 +191,11 @@ async def manual_assignments(
     if not records:
         return []
     names = await _club_names(province, {_s(r["club_id"]) for r in records})
+    people = await people_of(province)
     wanted = {_s(j) for j in judge_ids} if judge_ids else None
     out: list[E.Assignment] = []
     for record in records:
+        record = with_current_tax_modes(record, people)
         for item in M.assignments_of(record, club_name=names.get(_s(record["club_id"]), "")):
             if wanted is None or item.judge_id in wanted:
                 out.append(item)
@@ -179,6 +222,8 @@ async def manual_stats_rows(province: str, judge_id: str) -> list[dict]:
     """
     out: list[dict] = []
     for item in await manual_assignments(province, judge_ids=[judge_id]):
+        if (item.manual_info or {}).get("kind") == M.KIND_TOURNAMENT:
+            continue  # pozycja zbiorcza turnieju nie jest jednym meczem do statystyk
         out.append(
             {
                 "match_key": item.match_key,
@@ -275,6 +320,23 @@ async def _judges(province: str) -> list[dict]:
     return out
 
 
+async def _people_options(province: str) -> list[dict]:
+    """Osoby z kartoteki (bez archiwum) w kształcie pozycji listy sędziów."""
+    out = [
+        {
+            "judge_id": row["judge_id"],
+            "name": _s(row["name"]),
+            "home_city": _s(row["home_city"]),
+            "manual_person": True,
+            "tax_mode": MP.clean_tax_mode(row["tax_mode"]) or MP.TAX_JUDGE,
+            "note": _s(row["note"]),
+        }
+        for row in (await people_of(province, include_archived=False)).values()
+    ]
+    out.sort(key=lambda item: E._sort_name(item["name"]))
+    return out
+
+
 from app.national_place_rules import province_label, province_slug  # noqa: E402
 
 
@@ -360,6 +422,7 @@ async def _resolve_km(
 # ---------------------------------------------------------------------------
 
 class OfficialIn(BaseModel):
+    #: Numer ZPRP sędziego albo `mp:<id>` osoby z kartoteki (`/province/manual-people`).
     judge_id: str = ""
     name: Optional[str] = None
     role: str = M.FIELD
@@ -368,17 +431,37 @@ class OfficialIn(BaseModel):
     #: "manual" = wpisane ręcznie, nie nadpisujemy przy wycenie.
     km_source: Optional[str] = None
     #: Własny ryczałt sędziego w podstawie `fee_mode`; brak = stawka roli.
+    #: W TURNIEJU: kwota za cały turniej (`pay_mode` "lump").
     fee_amount: Optional[float] = None
     #: "gross"/"net" (albo "brutto"/"netto"); brak = podstawa całego meczu.
     fee_mode: Optional[str] = None
     #: Własny zwrot za dojazd; brak = tak (o ile mecz ma zwrot włączony).
     travel_on: Optional[bool] = None
+    #: Tylko TURNIEJ: "lump" (kwota za turniej, `fee_amount`) albo "rate"
+    #: (stawka za mecz `rate` x liczba meczów `matches`). Brak = "lump".
+    pay_mode: Optional[str] = None
+    rate: Optional[float] = None
+    matches: Optional[int] = None
+    #: Tylko TURNIEJ: dni obecności (ISO), dojazd liczy się raz na dzień.
+    #: Brak pola = obecny cały turniej.
+    days: Optional[list[str]] = None
 
 
 class ManualChargeIn(BaseModel):
     province: str
+    #: "match" (domyślnie) | "tournament" - turniej to jedna pozycja zbiorcza.
+    kind: str = M.KIND_MATCH
+    #: "club" (obciążenie i budżet klubu, wymaga `club_id`) | "district" (okręg:
+    #: sama wypłata, żaden klub nie jest obciążony; `club_id` zbędny).
+    #: Brak = jak dotąd: klub z `club_id`.
+    payer: Optional[str] = None
     club_id: Optional[str] = None
+    #: Mecz: dzień meczu. Turniej: PIERWSZY dzień (`day_to` = ostatni).
     day: Optional[date] = None
+    day_to: Optional[date] = None
+    #: Tylko turniej.
+    name: Optional[str] = None
+    hall: Optional[str] = None
     match_time: Optional[str] = None
     code: Optional[str] = None
     city: Optional[str] = None
@@ -395,8 +478,57 @@ class ManualChargeIn(BaseModel):
     user: Optional[str] = None
 
 
-async def _price(payload: ManualChargeIn, key: str) -> dict:
+def _is_tournament(payload: ManualChargeIn) -> bool:
+    return _s(payload.kind).lower() == M.KIND_TOURNAMENT
+
+
+def _payer_of(payload: ManualChargeIn) -> str:
+    return M.PAYER_DISTRICT if _s(payload.payer).lower() == M.PAYER_DISTRICT else M.PAYER_CLUB
+
+
+async def _prepare_officials(
+    payload: ManualChargeIn, key: str, *, known_ids: frozenset = frozenset()
+) -> tuple[list[dict], list[str]]:
+    """
+    Obsada z formularza z danymi osób z kartoteki (nazwisko, miasto, tryb
+    podatku - zawsze z kartoteki, nigdy z żądania) i lista braków.
+    """
+    people = await people_of(key)
+    out: list[dict] = []
+    problems: list[str] = []
+    for item in payload.officials:
+        raw = item.model_dump() if hasattr(item, "model_dump") else item.dict()
+        judge_id = _s(raw.get("judge_id"))
+        if MP.is_person_id(judge_id):
+            row = people.get(judge_id)
+            if row is None:
+                problems.append(f"Osoby {judge_id} nie ma w kartotece tego okręgu.")
+                continue
+            if row.get("archived") and judge_id not in known_ids:
+                problems.append(f"{_s(row['name'])} jest w archiwum - przywróć ją w kartotece albo wybierz kogoś innego.")
+            raw["name"] = _s(row["name"])
+            raw["home_city"] = _s(raw.get("home_city")) or _s(row.get("home_city")) or None
+            raw["tax_mode"] = MP.clean_tax_mode(row.get("tax_mode")) or MP.TAX_JUDGE
+        else:
+            raw["tax_mode"] = MP.TAX_JUDGE
+        out.append(raw)
+    return out, problems
+
+
+async def _known_ids(key: str, record_id: Optional[int]) -> frozenset:
+    """Osoby, które pozycja już ma - archiwalne nie blokują jej edycji."""
+    if record_id is None:
+        return frozenset()
+    record = next((r for r in await _records(key) if int(r["id"]) == record_id), None)
+    if record is None:
+        return frozenset()
+    return frozenset(_s(item.get("judge_id")) for item in M.officials_of(record))
+
+
+async def _price(payload: ManualChargeIn, key: str, *, known_ids: frozenset = frozenset()) -> dict:
     """Wycena - wspólna dla podglądu i zapisu, żeby zapis nie liczył inaczej."""
+    if _is_tournament(payload):
+        return await _price_tournament(payload, key, known_ids=known_ids)
     day = payload.day
     code = M.clean_code(payload.code)
     central, provincial = await _rate_versions(key)
@@ -420,7 +552,7 @@ async def _price(payload: ManualChargeIn, key: str) -> dict:
     field_gross = M.fee_gross(field_in, mode)
     table_gross = M.fee_gross(table_in, mode)
 
-    officials = [item.model_dump() if hasattr(item, "model_dump") else item.dict() for item in payload.officials]
+    officials, people_problems = await _prepare_officials(payload, key, known_ids=known_ids)
     city = " ".join(_s(payload.city).split())
     if payload.resolve_km:
         officials = await _resolve_km(officials, city, day, key, code=code)
@@ -435,6 +567,8 @@ async def _price(payload: ManualChargeIn, key: str) -> dict:
     totals = {**M.totals_of(priced), "km_rate": rate}
     return {
         "province": key,
+        "kind": M.KIND_MATCH,
+        "payer": _payer_of(payload),
         "day": day.isoformat() if day else None,
         "code": code,
         "city": city,
@@ -451,12 +585,63 @@ async def _price(payload: ManualChargeIn, key: str) -> dict:
         },
         "officials": priced,
         "totals": totals,
-        "problems": M.problems(
+        "problems": people_problems
+        + M.problems(
             day=day,
             city=city,
             officials=priced,
             field_fee=field_gross,
             table_fee=table_gross,
+            travel_enabled=bool(payload.travel_enabled),
+        ),
+    }
+
+
+async def _price_tournament(payload: ManualChargeIn, key: str, *, known_ids: frozenset = frozenset()) -> dict:
+    """Wycena turnieju: jedna kwota na osobę, dojazd raz na dzień obecności."""
+    day, day_to = payload.day, payload.day_to or payload.day
+    code = M.TOURNAMENT_CODE
+    central, provincial = await _rate_versions(key)
+    when = day or _now().date()
+    rate = M.km_rate(code, key, when, central_versions=central, province_versions=provincial)
+    mode = M.MODE_NET if _s(payload.rate_mode) == M.MODE_NET else M.MODE_GROSS
+    officials, people_problems = await _prepare_officials(payload, key, known_ids=known_ids)
+    city = " ".join(_s(payload.city).split())
+    if payload.resolve_km:
+        officials = await _resolve_km(officials, city, day, key, code=None)
+    priced = M.price_tournament_officials(
+        officials,
+        day_from=day,
+        day_to=day_to,
+        rate=rate,
+        travel_enabled=bool(payload.travel_enabled),
+        rate_mode=mode,
+    )
+    name = " ".join(_s(payload.name).split())[:120]
+    totals = {**M.totals_of(priced), "km_rate": rate}
+    return {
+        "province": key,
+        "kind": M.KIND_TOURNAMENT,
+        "payer": _payer_of(payload),
+        "name": name,
+        "day": day.isoformat() if day else None,
+        "day_to": day_to.isoformat() if day_to else None,
+        "days_count": len(M.tournament_days(day, day_to)),
+        "hall": " ".join(_s(payload.hall).split())[:120],
+        "code": code,
+        "city": city,
+        "rate_mode": mode,
+        "travel_enabled": bool(payload.travel_enabled),
+        "km_rate": rate,
+        "officials": priced,
+        "totals": totals,
+        "problems": people_problems
+        + M.tournament_problems(
+            name=name,
+            day_from=day,
+            day_to=day_to,
+            city=city,
+            officials=priced,
             travel_enabled=bool(payload.travel_enabled),
         ),
     }
@@ -483,41 +668,47 @@ async def options(
         "code": M.clean_code(code),
         "km_rate": rate,
         "defaults": defaults,
-        "judges": await _judges(key),
+        # Sędziowie z ZPRP (`manual_person` brak) i osoby z kartoteki
+        # (`manual_person: true`, `tax_mode`, `note`) - jedna lista do wyboru.
+        "judges": [*await _judges(key), *await _people_options(key)],
+        "people": await _people_options(key),
         "cities": _table_cities(content, when),
     }
 
 
-@router.post("/quote", summary="Ręczny mecz: wycena na żywo (bez zapisu)")
+@router.post("/quote", summary="Ręczny mecz albo turniej: wycena na żywo (bez zapisu)")
 async def quote(payload: ManualChargeIn):
     key = _require(payload.province)
     return await _price(payload, key)
 
 
-@router.get("", summary="Ręczne mecze klubu")
+@router.get("", summary="Ręczne mecze i turnieje")
 async def list_manual(
     province: str = Query(...),
     club_id: Optional[str] = Query(None),
     season: Optional[str] = Query(None),
+    kind: Optional[str] = Query(None, description="match | tournament"),
 ):
     key = _require(province)
     records = await _records(key, club_id=_s(club_id) or None)
     if season:
         records = [r for r in records if _s(r.get("season")) == _s(season)]
+    if kind:
+        records = [r for r in records if M.kind_of(r) == _s(kind).lower()]
     return {"province": key, "items": [M.record_json(r) for r in records]}
 
 
-@router.get("/{record_id}", summary="Ręczny mecz - do edycji")
+@router.get("/{record_id}", summary="Ręczny mecz albo turniej - do edycji")
 async def get_manual(record_id: int, province: str = Query(...)):
     key = _require(province)
     record = next((r for r in await _records(key) if int(r["id"]) == record_id), None)
     if record is None:
-        raise HTTPException(404, "Nie znaleziono takiego ręcznego meczu")
+        raise HTTPException(404, "Nie znaleziono takiej pozycji")
     return M.record_json(record)
 
 
 def _values(payload: ManualChargeIn, priced: dict) -> dict:
-    return {
+    values = {
         "day": payload.day,
         "match_time": _s(payload.match_time) or None,
         "code": priced["code"],
@@ -525,13 +716,29 @@ def _values(payload: ManualChargeIn, priced: dict) -> dict:
         "distance_source": ",".join(sorted({o["km_source"] for o in priced["officials"]})) or None,
         "travel_enabled": bool(payload.travel_enabled),
         "rate_mode": priced["rate_mode"],
-        "field_fee": priced["fees"][M.FIELD]["entered"],
-        "table_fee": priced["fees"][M.TABLE]["entered"],
         "officials": json.dumps(priced["officials"], ensure_ascii=False),
         "totals": json.dumps(priced["totals"], ensure_ascii=False),
         "note": _s(payload.note)[:300] or None,
         "season": M.club_season(payload.day),
+        "kind": priced["kind"],
     }
+    if priced["kind"] == M.KIND_TOURNAMENT:
+        values.update(
+            name=priced["name"] or None,
+            day_to=payload.day_to or payload.day,
+            hall=priced["hall"] or None,
+            field_fee=None,
+            table_fee=None,
+        )
+    else:
+        values.update(
+            field_fee=priced["fees"][M.FIELD]["entered"],
+            table_fee=priced["fees"][M.TABLE]["entered"],
+            name=None,
+            day_to=None,
+            hall=None,
+        )
+    return values
 
 
 def _refuse(priced: dict) -> None:
@@ -540,14 +747,21 @@ def _refuse(priced: dict) -> None:
         raise HTTPException(400, " ".join(priced["problems"]))
 
 
-@router.post("", summary="Dopisz ręczny mecz (obciążenie klubu + rozliczenie sędziów)")
+def _payer_id(payload: ManualChargeIn) -> str:
+    """Numer płatnika do zapisu; pusto = brak klubu (odmowa)."""
+    return M.payer_club_id(payload.payer, payload.club_id) if (
+        _payer_of(payload) == M.PAYER_DISTRICT or _s(payload.club_id)
+    ) else ""
+
+
+@router.post("", summary="Dopisz ręczny mecz albo turniej (obciążenie płatnika + rozliczenie osób)")
 async def create_manual(payload: ManualChargeIn):
     from app.db import database, province_manual_charges as T
 
     key = _require(payload.province)
-    club_id = _s(payload.club_id)
+    club_id = _payer_id(payload)
     if not club_id:
-        raise HTTPException(400, "Brak klubu - ręczny mecz dopisuje się z karty klubu.")
+        raise HTTPException(400, "Wybierz płatnika: klub albo okręg.")
     priced = await _price(payload, key)
     _refuse(priced)
     now = _now()
@@ -562,19 +776,20 @@ async def create_manual(payload: ManualChargeIn):
             **_values(payload, priced),
         )
     )
-    return {"success": True, "id": int(new_id), "match_key": M.match_key(new_id), **priced}
+    return {"success": True, "id": int(new_id), "match_key": M.match_key(new_id), "club_id": club_id, **priced}
 
 
-@router.put("/{record_id}", summary="Popraw ręczny mecz")
+@router.put("/{record_id}", summary="Popraw ręczny mecz albo turniej")
 async def update_manual(record_id: int, payload: ManualChargeIn):
     from app.db import database, province_manual_charges as T
 
     key = _require(payload.province)
-    priced = await _price(payload, key)
+    priced = await _price(payload, key, known_ids=await _known_ids(key, record_id))
     _refuse(priced)
     values = _values(payload, priced)
-    if _s(payload.club_id):
-        values["club_id"] = _s(payload.club_id)
+    club_id = _payer_id(payload)
+    if club_id:
+        values["club_id"] = club_id
     await database.execute(
         update(T)
         .where(and_(T.c.id == record_id, T.c.province == key))
@@ -583,8 +798,8 @@ async def update_manual(record_id: int, payload: ManualChargeIn):
     # `databases` nie zawsze oddaje liczbę wierszy - sprawdzamy wprost.
     exists = await database.fetch_one(select(T.c.id).where(and_(T.c.id == record_id, T.c.province == key)))
     if not exists:
-        raise HTTPException(404, "Nie znaleziono takiego ręcznego meczu")
-    return {"success": True, "id": record_id, "match_key": M.match_key(record_id), **priced}
+        raise HTTPException(404, "Nie znaleziono takiej pozycji")
+    return {"success": True, "id": record_id, "match_key": M.match_key(record_id), "club_id": club_id or None, **priced}
 
 
 @router.delete("/{record_id}", summary="Usuń ręczny mecz")
@@ -594,6 +809,6 @@ async def delete_manual(record_id: int, province: str = Query(...)):
     key = _require(province)
     exists = await database.fetch_one(select(T.c.id).where(and_(T.c.id == record_id, T.c.province == key)))
     if not exists:
-        raise HTTPException(404, "Nie znaleziono takiego ręcznego meczu")
+        raise HTTPException(404, "Nie znaleziono takiej pozycji")
     await database.execute(delete(T).where(and_(T.c.id == record_id, T.c.province == key)))
     return {"success": True}

@@ -27,6 +27,7 @@ from app import settlement_engine as E
 from app import settlement_buckets as B
 from app import settlement_rates as R
 from app import judge_season_load as L
+from app import manual_people_rules as MP
 from app.db import (
     central_rates,
     database,
@@ -854,6 +855,13 @@ def _match_json(match: E.SettledMatch) -> dict:
         "trip_result": match.trip_result,
         "trip_reason": match.trip_reason,
         "trip_payer": match.payer,
+        # Pozycja ręczna (`origin: "manual"`): {kind: "match"|"tournament", record_id,
+        # a dla turnieju name, day_from, day_to, hall, days, pay_mode, matches, rate,
+        # fee_entered}. Turniej to jeden wiersz osoby; `hall` też w polu `hall`.
+        "manual": match.manual_info,
+        "hall": match.hall,
+        "tax_mode": match.tax_mode,
+        "travel_days": match.travel_days,
     }
 
 
@@ -933,6 +941,10 @@ def _entry_json(entry: E.JudgeSettlement, *, with_matches: bool) -> dict:
         "split": entry.split,
         # Mecze z podpowiedzią „zdjąć?" - czekają na decyzję człowieka.
         "to_decide": sum(1 for m in entry.matches if m.exclude_hint),
+        # Osoba z kartoteki ręcznej (bez numeru ZPRP, klucz `mp:<id>`) i jej tryb
+        # podatku: judge | gross | net (`manual_people_rules`).
+        "manual_person": entry.manual_person,
+        "tax_mode": entry.tax_mode,
     }
     if with_matches:
         payload["rows"] = [_match_json(m) for m in entry.matches]
@@ -950,6 +962,8 @@ def _travel_json(row: E.TravelRow) -> dict:
         "rate": row.rate,
         "amount": row.amount,
         "distance_source": row.distance_source,
+        "manual_person": MP.is_person_id(row.judge_id),
+        "days": row.days,
     }
 
 

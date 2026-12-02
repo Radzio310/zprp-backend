@@ -26,6 +26,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import select, text
 
+from app import manual_people_rules as MP
 from app import settlement_accounting_rules as A
 from app import settlement_rates as R
 from app import settlement_register_rules as G
@@ -383,7 +384,7 @@ def _register_item(item: dict) -> dict:
     # dokładnie to, co stało na papierze, część po części.
     keep = (
         "judge_id", "name", "part", "part_of", "matches", "gross", "costs", "taxable", "tax",
-        "net", "payable", "amount", "km",
+        "net", "payable", "amount", "km", "manual_person", "tax_mode",
     )
     return {key: item.get(key) for key in keep if key in item}
 
@@ -493,6 +494,8 @@ def _zestawienie_candidates(
                     "gross_due": e.gross_due if e.gross_due is not None else e.gross,
                     "payable": e.net,
                     "lock_keys": lock,
+                    "manual_person": e.manual_person,
+                    "tax_mode": e.tax_mode,
                 }
             )
             continue
@@ -530,6 +533,8 @@ def _zestawienie_candidates(
                     "gross_due": float(part.get("gross_due") or part["gross"]),
                     "payable": part["net"],
                     "lock_keys": lock,
+                    "manual_person": e.manual_person,
+                    "tax_mode": e.tax_mode,
                 }
             )
     return out
@@ -547,6 +552,10 @@ def apply_formula(items: list[dict], formula: str) -> list[dict]:
         return items
     out = []
     for item in items:
+        if MP.is_flat(item.get("tax_mode")):
+            # Osoba ręczna bez potrąceń: formuła księgowej jej nie dotyczy.
+            out.append(item)
+            continue
         parts = A.tax_parts(item.get("gross") or 0, formula)
         out.append(
             {
@@ -752,6 +761,7 @@ async def przejazdy_pdf(payload: PdfRequest, jwt: Optional[dict] = Depends(get_o
                 "amount": round2(sum(t.amount for t in mine)),
                 "km": sum(t.total_km for t in mine),
                 "lock_keys": lock_by_judge.get(item.judge_id) or [],
+                "manual_person": MP.is_person_id(item.judge_id),
             }
         )
     if not candidates:

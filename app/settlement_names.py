@@ -33,11 +33,13 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.db import (
     database,
     province_judges,
+    province_manual_people,
     province_matches,
     province_settlement_judges,
     province_settlement_matches,
     zprp_judges_seen,
 )
+from app.manual_people_rules import person_id
 from app.settlement_names_rules import (
     given_first,
     is_missing_name,
@@ -121,7 +123,21 @@ async def judge_names_checked(province: str) -> tuple[dict[str, str], list[dict]
             )
         )
     )
-    return merge_names(seen, listed, panel)
+    names, conflicts = merge_names(seen, listed, panel)
+    # Osoby dodane ręcznie (bez numeru ZPRP) - klucz `mp:<id>` nie zderza się
+    # z numerami, więc nazwisko z kartoteki po prostu dochodzi do słownika.
+    try:
+        people = await database.fetch_all(
+            select(province_manual_people.c.id, province_manual_people.c.name).where(
+                province_manual_people.c.province.in_(spellings(province))
+            )
+        )
+    except Exception as exc:  # kartoteka jeszcze nie założona - nazwiska z ZPRP nie mogą przez to paść
+        logger.warning("[settlement_names] kartoteka osób %s: %s", province, exc)
+        people = []
+    if people:
+        names = {**names, **{person_id(row["id"]): _clean(row["name"]) for row in people if _clean(row["name"])}}
+    return names, conflicts
 
 
 async def judge_cities(judge_ids: Iterable[str]) -> dict[str, str]:

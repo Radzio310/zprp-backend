@@ -1644,6 +1644,34 @@ province_manual_charges = Table(
     Column("created_at", DateTime(timezone=True), server_default=func.now()),
     Column("updated_by", String, nullable=True),
     Column("updated_at", DateTime(timezone=True), server_default=func.now()),
+    # 02.12.2026: TURNIEJ jako jedna pozycja zbiorcza. `kind` = "match" (domyślnie,
+    # stare rekordy) | "tournament"; `name`, `day_to` (dzień od-do, `day` to
+    # pierwszy dzień) i `hall` dotyczą tylko turnieju. Płatnik "okręg" to
+    # `club_id = "OKREG"` (`district_payer`) - bez nowej kolumny.
+    Column("kind", String, nullable=False, server_default=text("'match'")),
+    Column("name", String, nullable=True),
+    Column("day_to", Date, nullable=True),
+    Column("hall", String, nullable=True),
+)
+
+# Kartoteka osób dodanych ręcznie, bez numeru ZPRP (02.12.2026) - reguła w
+# `app/manual_people_rules.py`, trasy w `app/province_manual_people.py`. Osoba
+# wchodzi do rozliczeń pod kluczem `mp:<id>`. Tryb podatku (`tax_mode`):
+# judge | gross | net. Osoba z pozycjami jest archiwizowana, nie kasowana.
+province_manual_people = Table(
+    "province_manual_people",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("province", String, nullable=False, index=True),
+    Column("name", String, nullable=False),
+    Column("home_city", String, nullable=True),
+    Column("note", String, nullable=True),
+    Column("tax_mode", String, nullable=False, server_default=text("'judge'")),
+    Column("archived", Boolean, nullable=False, server_default=text("false")),
+    Column("created_by", String, nullable=True),
+    Column("created_at", DateTime(timezone=True), server_default=func.now()),
+    Column("updated_by", String, nullable=True),
+    Column("updated_at", DateTime(timezone=True), server_default=func.now()),
 )
 
 # Ręczne wyjątki na meczu: nie licz go klubowi, przenieś na inną drużynę
@@ -5262,6 +5290,15 @@ with engine.connect() as _conn:
     # Unieważnione numery list sędziowskich (25.09.2026). Księga dokumentów
     # istnieje na produkcji, więc `create_all` kolumny nie doda.
     _conn.execute(text("ALTER TABLE province_settlement_documents ADD COLUMN IF NOT EXISTS status varchar"))
+    # Turniej ręczny jako jedna pozycja (02.12.2026) - tabela ręcznych meczów
+    # stoi na produkcji, więc `create_all` kolumn nie doda.
+    for _manual_sql in (
+        "ALTER TABLE province_manual_charges ADD COLUMN IF NOT EXISTS kind varchar NOT NULL DEFAULT 'match'",
+        "ALTER TABLE province_manual_charges ADD COLUMN IF NOT EXISTS name varchar",
+        "ALTER TABLE province_manual_charges ADD COLUMN IF NOT EXISTS day_to date",
+        "ALTER TABLE province_manual_charges ADD COLUMN IF NOT EXISTS hall varchar",
+    ):
+        _conn.execute(text(_manual_sql))
     # Deklaracja stolikowego od klubu działa na obciążenia od wskazanego dnia
     # (18.09.2026). Tabela istnieje na produkcji, więc `create_all` kolumny nie doda.
     _conn.execute(

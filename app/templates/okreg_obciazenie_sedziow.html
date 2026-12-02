@@ -207,7 +207,7 @@
         <td class="pos {% if row.place <= 3 %}top{% endif %}">{{ row.place }}.</td>
         <td class="who">
           <span class="name">{{ row.name }}</span>
-          {% if row.city %}<span class="city">{{ row.city }} - nr {{ row.judge_id }}</span>{% endif %}
+          {% if row.city %}<span class="city">{{ row.city }}{% if not (row.judge_id | string).startswith("mp:") %} - nr {{ row.judge_id }}{% endif %}</span>{% endif %}
         </td>
         <td class="barcell">
           <div class="track">

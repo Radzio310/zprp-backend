@@ -887,6 +887,22 @@ def settle_period(total_gross: float) -> dict[str, float]:
     return _tax_parts(total_gross)
 
 
+def flat_parts(gross: float) -> dict[str, float]:
+    """
+    Kwota BEZ potrąceń (osoba ręcznie dodana w trybie `gross` albo `net`,
+    `manual_people_rules`): brak KUP i podatku, do wypłaty = brutto.
+    """
+    amount = _grosze(gross)
+    return {"gross": amount, "costs": 0.0, "taxable": amount, "tax": 0, "net": amount}
+
+
+def tax_parts_for(gross: float, tax_mode: str = "judge") -> dict[str, float]:
+    """Rachunek miesiąca wg trybu podatku osoby (`judge` = `settle_period`)."""
+    if str(tax_mode or "judge") in ("gross", "net"):
+        return flat_parts(gross)
+    return settle_period(gross)
+
+
 def _cents_of(value: Any) -> int:
     """Kwota w groszach jako liczba całkowita - od połowy grosza w górę."""
     return int(Decimal(str(float(value or 0))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) * 100)
