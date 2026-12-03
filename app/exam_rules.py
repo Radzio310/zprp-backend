@@ -243,7 +243,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "question_count": 20,
     "set_mode": "shared",
     "shuffle_answers": True,
-    "shuffle_questions": False,
+    "shuffle_questions": True,
     "allow_back": False,
     "time_per_question_s": None,
     "time_total_min": None,
@@ -283,7 +283,7 @@ TEMPLATE_EXCLUDED_BADGES = ["Ligowcy", "Delegaci"]
 _TEMPLATE_BASE: Dict[str, Any] = {
     # Pełna pula pytań (pusty zakres = wszystkie 432), jeden zestaw, 100 s na pytanie.
     "scope": {"rules": [], "topics": [], "kinds": [], "manual_ids": [], "difficulty": "any"},
-    "set_mode": "shared", "shuffle_answers": True, "shuffle_questions": False, "allow_back": False,
+    "set_mode": "shared", "shuffle_answers": True, "shuffle_questions": True, "allow_back": False,
     "time_per_question_s": 100, "time_total_min": None, "max_attempts": 1, "retake": "any",
     "pass_percent": 75, "result_release": "immediate", "mandatory": True,
     "include_ids": [], "exclude_ids": [], "voluntary_notify": True, "reminders_hours": [72, 24, 2], "results_push": True,
@@ -475,7 +475,7 @@ def clean_config(raw: Mapping[str, Any], *, template: Any = None) -> Dict[str, A
         "question_count": count,
         "set_mode": set_mode,
         "shuffle_answers": bool(merged.get("shuffle_answers")),
-        "shuffle_questions": bool(merged.get("shuffle_questions")),
+        "shuffle_questions": True,  # zawsze: kolejność pytań miesza build_paper
         "allow_back": allow_back,
         "time_per_question_s": per_q,
         "time_total_min": total,
@@ -626,8 +626,37 @@ def resolve_pool(
     return [q["qid"] for q in out]
 
 
-def pick_set(pool: Sequence[str], count: int, set_mode: str, seed: str) -> List[str]:
-    """Pula egzaminu: wspólny zestaw (wylosowany raz) albo cała pula do losowania per osoba."""
+def draw_weighted(pool: Sequence[str], count: int, rule_of: Mapping[str, Any], rng: random.Random) -> List[str]:
+    """Losuje `count` pytań bez powtórzeń: najpierw PRZEPIS, potem pytanie w jego obrębie.
+
+    Waga przepisu to pierwiastek z liczby jego pytań w puli (ta sama reguła co trening
+    w aplikacji, `BAZA/utils/examDraw.ts`): przepis 8 z 81 pytaniami nie zalewa zestawu,
+    a przepis 1 z czterema przestaje znikać. Waga liczona raz, z pełnej puli. Wynik jest
+    w kolejności losowania, czyli już wymieszany.
+    """
+    buckets: Dict[Any, List[str]] = {}
+    for qid in pool:
+        buckets.setdefault(rule_of.get(qid), []).append(qid)
+    keys = list(buckets)
+    weights = [len(buckets[k]) ** 0.5 for k in keys]
+    out: List[str] = []
+    wanted = max(0, min(int(count), len(pool)))
+    while len(out) < wanted:
+        live = [w if buckets[k] else 0.0 for k, w in zip(keys, weights)]
+        key = rng.choices(keys, weights=live, k=1)[0]
+        left = buckets[key]
+        out.append(left.pop(rng.randrange(len(left))))
+    return out
+
+
+def pick_set(pool: Sequence[str], count: int, set_mode: str, seed: str,
+             rule_of: Optional[Mapping[str, Any]] = None) -> List[str]:
+    """Pula egzaminu: wspólny zestaw (wylosowany raz) albo cała pula do losowania per osoba.
+
+    Z `rule_of` (qid -> przepis) wspólny zestaw losuje się wagą przepisów; bez niego równo.
+    Zwracana lista jest po numerach, bo to tylko SKŁAD zestawu. Kolejność, w jakiej pytania
+    widzi sędzia, zawsze miesza `build_paper`.
+    """
     if len(pool) < count:
         raise ExamError(
             "POOL_TOO_SMALL",
@@ -637,7 +666,8 @@ def pick_set(pool: Sequence[str], count: int, set_mode: str, seed: str) -> List[
         return list(pool)
     if len(pool) == count:
         return list(pool)
-    chosen = random.Random(seed).sample(list(pool), count)
+    rng = random.Random(seed)
+    chosen = draw_weighted(pool, count, rule_of, rng) if rule_of else rng.sample(list(pool), count)
     return sorted(chosen, key=lambda qid: number_key(qid.replace("q", "").replace("-", ".")))
 
 
@@ -650,16 +680,19 @@ def build_paper(
     judge_id: str,
     attempt_no: int,
 ) -> List[Dict[str, Any]]:
-    """Arkusz jednego podejścia: kolejność pytań i kolejność kluczy odpowiedzi."""
+    """Arkusz jednego podejścia: kolejność pytań i kolejność kluczy odpowiedzi.
+
+    Kolejność pytań jest ZAWSZE losowa i inna dla każdego podejścia (decyzja właściciela
+    z 03.12.2026: pytania nie mogą iść po kolei przepisów). Dawne `shuffle_questions`
+    niczego już nie wyłącza, także w egzaminach utworzonych wcześniej.
+    """
     rng = random.Random(f"{exam_id}:{judge_id}:{attempt_no}")
     count = int(config["question_count"])
     if config.get("set_mode") == "drawn":
-        ids = rng.sample(list(pool), count)
-        ids.sort(key=lambda qid: number_key((bank.get(qid) or {}).get("number")))
+        ids = draw_weighted(pool, count, {qid: (bank.get(qid) or {}).get("rule") for qid in pool}, rng)
     else:
         ids = list(pool)[:count]
-    if config.get("shuffle_questions"):
-        rng.shuffle(ids)
+    rng.shuffle(ids)
     paper = []
     for qid in ids:
         keys = [a["key"] for a in bank[qid]["answers"]]

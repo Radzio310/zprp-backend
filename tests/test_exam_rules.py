@@ -111,12 +111,40 @@ def test_zestaw_wspolny_jest_ten_sam_a_losowany_rozny_i_powtarzalny():
     shared = X.pick_set(pool, 5, "shared", "exam1")
     p1 = X.build_paper(c, shared, bank, exam_id="e", judge_id="1", attempt_no=1)
     p2 = X.build_paper(c, shared, bank, exam_id="e", judge_id="2", attempt_no=1)
-    assert [i["qid"] for i in p1] == [i["qid"] for i in p2]
+    # Ten sam SKŁAD, ale kolejność własna dla każdego i nigdy po numerach.
+    assert sorted(i["qid"] for i in p1) == sorted(i["qid"] for i in p2) == sorted(shared)
+    assert [i["qid"] for i in p1] != [i["qid"] for i in p2]
     d = cfg(question_count=5, set_mode="drawn")
     d1 = X.build_paper(d, pool, bank, exam_id="e", judge_id="1", attempt_no=1)
     d2 = X.build_paper(d, pool, bank, exam_id="e", judge_id="2", attempt_no=1)
     assert [i["qid"] for i in d1] != [i["qid"] for i in d2]
     assert d1 == X.build_paper(d, pool, bank, exam_id="e", judge_id="1", attempt_no=1)
+
+
+def test_kolejnosc_pytan_zawsze_losowa_nawet_w_starym_egzaminie():
+    pool = [f"q{i}" for i in range(1, 41)]
+    bank = {q: {**Q_SINGLE, "qid": q, "number": f"{(i - 1) // 5 + 1}.{i}", "rule": (i - 1) // 5 + 1} for i, q in enumerate(pool, 1)}
+    old = dict(cfg(question_count=40, set_mode="shared"))
+    old["shuffle_questions"] = False  # egzamin sprzed zmiany
+    paper = [i["qid"] for i in X.build_paper(old, pool, bank, exam_id="e", judge_id="7", attempt_no=1)]
+    assert sorted(paper) == sorted(pool) and paper != pool
+    assert X.clean_config({"window_start": T0.isoformat(), "window_end": (T0 + timedelta(days=3)).isoformat(),
+                           "shuffle_questions": False})["shuffle_questions"] is True
+
+
+def test_losowanie_tlumi_duze_przepisy_i_nie_powtarza_pytan():
+    import random
+    big = [f"a{i}" for i in range(81)]
+    small = [f"b{i}" for i in range(4)]
+    rule_of = {**{q: 8 for q in big}, **{q: 1 for q in small}}
+    hits = 0
+    for seed in range(300):
+        got = X.draw_weighted(big + small, 10, rule_of, random.Random(seed))
+        assert len(got) == len(set(got)) == 10
+        hits += sum(1 for q in got if q in small)
+    # równe szanse dałyby ok. 0,47 pytania z małego przepisu na zestaw; z wagą wyraźnie ponad 1
+    assert hits / 300 > 1.0
+    assert sorted(X.draw_weighted(big + small, 85, rule_of, random.Random(1))) == sorted(big + small)
 
 
 # --- brak kluczy -----------------------------------------------------------

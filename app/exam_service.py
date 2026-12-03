@@ -329,7 +329,8 @@ async def _build_pool(st: Store, config: Mapping[str, Any], bank: Mapping[str, M
         raise ExamError("POOL_TOO_SMALL",
                         f"Do kryterium trudności z historii pasuje tylko {len(pool)} pytań (potrzeba co najmniej 5 odpowiedzi "
                         f"na pytanie). Wybierz „dowolna” albo zmniejsz liczbę pytań.")
-    return X.pick_set(pool, config["question_count"], config["set_mode"], exam_id)
+    return X.pick_set(pool, config["question_count"], config["set_mode"], exam_id,
+                      {qid: (bank.get(qid) or {}).get("rule") for qid in pool})
 
 
 async def pool_preview(st: Store, scope: Mapping[str, Any]) -> Dict[str, Any]:
