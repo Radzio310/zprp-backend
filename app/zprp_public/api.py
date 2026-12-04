@@ -791,7 +791,7 @@ async def player_details(player_id: str) -> dict[str, Any]:
             ),
         )
         .where(and_(zprp_public_team_rosters.c.player_id == player_id, zprp_public_team_rosters.c.active.is_(True)))
-        .order_by(zprp_public_team_rosters.c.season_id.desc())
+        .order_by(func.length(zprp_public_team_rosters.c.season_id).desc(), zprp_public_team_rosters.c.season_id.desc())
     )
     totals = await database.fetch_one(
         select(

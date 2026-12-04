@@ -475,12 +475,19 @@ _TEAM_COLS = (
 )
 
 
+def _newest_season(col: Any) -> tuple:
+    """Sortowanie sezonów od najnowszego. `season_id` ZPRP to liczba w kolumnie tekstowej."""
+    return func.length(col).desc(), col.desc()
+
+
 async def _team_row(team_id: str, season_id: str = "") -> dict:
     T = zprp_public_teams
     query = select(T.c.team_id, T.c.season_id, T.c.club_id, T.c.name, T.c.season_name).where(T.c.team_id == team_id)
     if season_id:
         query = query.where(T.c.season_id == season_id)
-    row = await database.fetch_one(query.order_by(T.c.season_id.desc()).limit(1))
+    # season_id to tekst: „82" (2011/12) > „195" (2026/27) przy zwykłym sortowaniu.
+    # Najpierw długość, potem wartość = porządek liczbowy.
+    row = await database.fetch_one(query.order_by(*_newest_season(T.c.season_id)).limit(1))
     if not row:
         raise HTTPException(404, "Nie znaleziono drużyny")
     return _dict(row)

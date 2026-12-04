@@ -564,3 +564,16 @@ def test_bilans_bez_remisow_tabela_h2h_wykres(env):
     assert team["stats"]["record"] == {"w": 0, "wk": 1, "lk": 0, "l": 1}
     assert team["stats"]["form_detail"] == ["L", "WK"] and team["stats"]["draws"] == 1
     assert team["standings"][0]["record"]["wk"] == 1
+
+
+def test_wykres_sezonu_bierze_najnowszy_sezon_liczbowo(env):
+    """season_id to tekst: „82" (2011/12) nie może wygrać z „195" przy sortowaniu."""
+    module, db, T = env
+
+    async def go(x):
+        for sid, name in (("82", "2011/12"), ("195", "2026/27"), ("41", "2007/08")):
+            await db.execute(insert(T["zprp_public_teams"]).values(
+                team_id="tz", season_id=sid, club_id="c3", season_name=name, name="tz", **_h()))
+        return await x._team_row("tz")
+
+    assert run(env, go)["season_id"] == "195"

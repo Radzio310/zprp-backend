@@ -654,7 +654,7 @@ async def player_overview(player_id: str) -> dict[str, Any]:
                                           zprp_public_teams.c.season_id == zprp_public_team_rosters.c.season_id))
             .outerjoin(zprp_public_clubs, zprp_public_clubs.c.club_id == zprp_public_teams.c.club_id)
             .where(and_(zprp_public_team_rosters.c.player_id == player_id, zprp_public_team_rosters.c.active.is_(True)))
-            .order_by(zprp_public_team_rosters.c.season_id.desc())
+            .order_by(func.length(zprp_public_team_rosters.c.season_id).desc(), zprp_public_team_rosters.c.season_id.desc())
         ),
         _player_lines(player_id),
     )
