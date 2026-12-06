@@ -7,7 +7,7 @@ import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
@@ -17,6 +17,7 @@ from .config import Settings
 from .service import ConnectorError, Service
 from .tickets import TicketError
 from .urlrules import JUDGE_ID_RE, origin_allowed, parse_game_url
+from .video_library import VlError, list_params as vl_list_params
 
 settings = Settings.from_env()
 svc: Service | None = None
@@ -50,6 +51,12 @@ app.add_middleware(CORSMiddleware, allow_origins=settings.allowed_origins, allow
 
 @app.exception_handler(ConnectorError)
 async def _ce(_: Request, e: ConnectorError):
+    return JSONResponse({"error": e.code, "detail": e.detail}, status_code=e.status,
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.exception_handler(VlError)
+async def _vle(_: Request, e: VlError):
     return JSONResponse({"error": e.code, "detail": e.detail}, status_code=e.status,
                         headers={"Cache-Control": "no-store"})
 
@@ -275,6 +282,80 @@ async def playback(scope: str, bunny_item_id: int | None = None, game_url: str |
     if res.embed_url and include_embed:
         body["embed_url"] = res.embed_url
     return JSONResponse(body, status_code=http, headers={"Cache-Control": "no-store"})
+
+
+# ---------- Wideoteka (video_library portalu) ----------
+def _vl_try(fn, *a):
+    try:
+        return fn(*a)
+    except VlError as e:
+        raise ConnectorError(e.code, e.status, e.detail) from e
+
+
+@app.get("/video-library", dependencies=[Depends(auth)])
+async def vl_list(scope: str, judge_id: str | None = None, tab: str = "todo", season_id: int | None = None,
+                  q: str = "", favourite: bool = False, quiz: list[str] = Query(default=[]),
+                  video_tags: list[str] = Query(default=[]), educational_level: list[str] = Query(default=[])):
+    """Lista Wideoteki (Do rozwiazania / Rozwiazane) sesja polaczenia. Tylko odczyt."""
+    _scope(scope, judge_id)
+    params = _vl_try(vl_list_params, tab, season_id, q, favourite, quiz, video_tags, educational_level)
+    return JSONResponse(await svc.vl_list(scope, judge_id, params), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/video-library/clip", dependencies=[Depends(auth)])
+async def vl_clip(scope: str, clip_id: int, judge_id: str | None = None):
+    """Jeden klip: przed odpowiedzia bez klucza (portal go nie wysyla), po odpowiedzi wyniki i wykladnia. Tylko odczyt."""
+    _scope(scope, judge_id)
+    if not 0 < clip_id < 10**12:
+        raise ConnectorError("BAD_CLIP_ID", 400)
+    return JSONResponse(await svc.vl_clip(scope, judge_id, clip_id), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/video-library/frame", dependencies=[Depends(auth)])
+async def vl_frame(scope: str, path: str, judge_id: str | None = None):
+    """Obraz klatki wykladni z portalu (gdy wymaga sesji). Tylko odczyt, tylko image/*."""
+    _scope(scope, judge_id)
+    data, ctype = await svc.vl_frame(scope, judge_id, path)
+    return Response(content=data, media_type=ctype, headers={"Cache-Control": "private, max-age=3600"})
+
+
+class VlAnswerIn(BaseModel):
+    scope: str
+    judge_id: str | None = None
+    clip_id: int
+    selected: list[int]
+
+
+class VlFavouriteIn(BaseModel):
+    scope: str
+    judge_id: str | None = None
+    clip_id: int
+    favourite: bool
+
+
+def _vl_writes() -> None:
+    if not settings.vl_writes:
+        raise ConnectorError("VL_WRITES_DISABLED", 403)
+
+
+@app.post("/video-library/answer", dependencies=[Depends(auth)])
+async def vl_answer(body: VlAnswerIn):
+    """ZAPIS w portalu: jednorazowa odpowiedz na quiz klipu (409 VL_ALREADY_ANSWERED = juz odpowiedziano)."""
+    _vl_writes()
+    _scope(body.scope, body.judge_id)
+    res = await svc.vl_answer(body.scope, body.judge_id, body.clip_id, body.selected)
+    return JSONResponse(res, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/video-library/favourite", dependencies=[Depends(auth)])
+async def vl_favourite(body: VlFavouriteIn):
+    """ZAPIS w portalu: gwiazdka klipu."""
+    _vl_writes()
+    _scope(body.scope, body.judge_id)
+    if not 0 < body.clip_id < 10**12:
+        raise ConnectorError("BAD_CLIP_ID", 400)
+    res = await svc.vl_favourite(body.scope, body.judge_id, body.clip_id, body.favourite)
+    return JSONResponse(res, headers={"Cache-Control": "no-store"})
 
 
 @app.websocket("/ws/login/{attempt_id}")

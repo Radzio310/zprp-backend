@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-from . import attempts_store, clips, crypto, tickets
+from . import attempts_store, clips, crypto, tickets, video_library
 from .attempts_store import AttemptStore
 from .bastion import GameResult, fetch_game_context, fetch_games, normalize_games
 from .config import Settings
@@ -261,6 +261,68 @@ class Service:
                                  502 if code == "BASTION_BAD_RESPONSE" else 503, f"http {http}" if http else (body or None))
         finally:
             await req.dispose()
+
+    # ---------- Wideoteka (video_library portalu) ----------
+    async def _vl(self, scope: str, judge_id: str | None, op, _renewed: bool = False):
+        """Jedno wywolanie Wideoteki sesja polaczenia; 401 = cicha odnowa i jedna powtorka (jak Meczoteka).
+        `op(req)` zwraca (kod, http, cialo); 401 portalu oznacza, ze zapis NIE zostal przyjety, wiec powtorka jest bezpieczna."""
+        key = conn_key_for(scope, judge_id)
+        req, state, meta = await self._with_state_request(key)
+        try:
+            code, http, body = await op(req)
+            if code not in ("BASTION_AUTH_REQUIRED", "BASTION_UNAVAILABLE", "BASTION_RATE_LIMITED"):
+                await self._persist_if_changed(req, key, state, meta)
+            elif code == "BASTION_AUTH_REQUIRED":
+                self.store.touch_meta(key, last_error_code=code, auth_lost_at=now_iso())
+        finally:
+            await req.dispose()
+        if code == "BASTION_AUTH_REQUIRED" and not _renewed and await self.renew(key):
+            return await self._vl(scope, judge_id, op, _renewed=True)
+        if code != "OK":
+            raise ConnectorError(code, video_library.HTTP.get(code, 503), f"http {http}" if http else None)
+        return body, key
+
+    async def vl_list(self, scope: str, judge_id: str | None, params: list[tuple[str, str]]) -> dict:
+        url = f"{self.s.portal_base_url}/api/video-library"
+        body, key = await self._vl(scope, judge_id, lambda req: video_library.call(req, "GET", url, params))
+        return {**body, "connection": key}
+
+    async def vl_clip(self, scope: str, judge_id: str | None, clip_id: int) -> dict:
+        url = f"{self.s.portal_base_url}/api/video-library/clip"
+        body, key = await self._vl(scope, judge_id,
+                                   lambda req: video_library.call(req, "GET", url, [("clip_id", str(clip_id))]))
+        return {**video_library.sanitize_clip(body, self.s.embed_host_suffixes, self.s.portal_host), "connection": key}
+
+    async def vl_answer(self, scope: str, judge_id: str | None, clip_id: int, selected: list[int]) -> dict:
+        payload = video_library.answer_body(clip_id, selected)
+        url = f"{self.s.portal_base_url}/api/video-library/answer"
+        body, key = await self._vl(scope, judge_id, lambda req: video_library.call(req, "POST", url, body=payload))
+        return {**video_library.sanitize_clip(body, self.s.embed_host_suffixes, self.s.portal_host), "connection": key}
+
+    async def vl_favourite(self, scope: str, judge_id: str | None, clip_id: int, favourite: bool) -> dict:
+        url = f"{self.s.portal_base_url}/api/video-library/favourite"
+        payload = {"clip_id": clip_id, "favourite": bool(favourite)}
+        body, key = await self._vl(scope, judge_id, lambda req: video_library.call(req, "POST", url, body=payload))
+        return {"ok": True, "favourite": bool(favourite), "portal": body, "connection": key}
+
+    async def vl_frame(self, scope: str, judge_id: str | None, path: str) -> tuple[bytes, str]:
+        if video_library.frame_path(path, self.s.portal_host) != path:
+            raise ConnectorError("VL_FRAME_PATH", 400)
+        url = f"{self.s.portal_base_url}{path}"
+        out: dict = {}
+
+        async def op(req):
+            code, data, ctype = await video_library.fetch_frame(req, url)
+            out.update(data=data, ctype=ctype)
+            return code, None, {}
+
+        try:
+            await self._vl(scope, judge_id, op)
+        except ConnectorError as e:
+            if e.code in ("VL_FRAME_NOT_IMAGE", "VL_FRAME_TOO_LARGE"):
+                raise ConnectorError(e.code, 502) from e
+            raise
+        return out["data"], out["ctype"]
 
     # ---------- P8: ciecie klipu i pobranie MP4 (sesja tego polaczenia) ----------
     async def _persist_if_changed(self, req, key: str, state: dict, meta: dict) -> None:

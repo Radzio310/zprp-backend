@@ -33,6 +33,8 @@ class Settings:
     auto_renew: bool = True
     #: Po nieudanej odnowie kolejna proba najwczesniej po tylu sekundach (Discord nie lubi serii logowan).
     renew_cooldown_s: int = 1800
+    #: Zapisy w Wideotece portalu (odpowiedz, ulubione). Domyslnie wylaczone: wlacza sie po probach odczytu.
+    vl_writes: bool = False
 
     @property
     def portal_host(self) -> str:
@@ -62,4 +64,5 @@ class Settings:
             chromium_path=os.environ.get("BASTION_CHROMIUM_PATH", ""),
             auto_renew=os.environ.get("BASTION_AUTO_RENEW", "1").lower() not in ("0", "false", "no"),
             renew_cooldown_s=int(os.environ.get("BASTION_RENEW_COOLDOWN_SECONDS", "1800")),
+            vl_writes=flag("BASTION_VL_WRITES"),
         )
