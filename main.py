@@ -475,6 +475,8 @@ from app.mentor_vl import router as mentor_vl_router
 app.include_router(mentor_vl_router)
 from app.mentor_klip import router as mentor_klip_router
 app.include_router(mentor_klip_router)
+from app.mentor_vl_pair import router as mentor_vl_pair_router
+app.include_router(mentor_vl_pair_router)
 # Trybuna Mentora: cudze mecze oglądane przez parę, obserwowani, kolejka - `docs/mentor-panel.md` 8.11.
 from app.mentor_trybuna import router as mentor_trybuna_router
 from app.mentor_trybuna_feed import router as mentor_trybuna_feed_router

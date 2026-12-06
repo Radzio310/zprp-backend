@@ -252,7 +252,14 @@ async def _clip(real: Actor, clip_id: int) -> Dict[str, Any]:
     reply, scope = await _call(real, lambda cl, s, o: cl.vl_clip(s, o, clip_id))
     view = VR.clip_view(reply.body, _frame_url(real, scope))
     await _store_clip(real, view)
+    await _record_answers(real.judge_id, view)
     return {**view, "connection_scope": scope}
+
+
+async def _record_answers(judge_id: str, view: Dict[str, Any]) -> None:
+    from app.mentor_vl_pair import record_answers
+
+    await record_answers(judge_id, view)
 
 
 @router.get("/bastion/video-library/clips/{clip_id}")
@@ -282,6 +289,7 @@ async def vl_answer(clip_id: int, body: AnswerBody, response: Response, real: Ac
     logger.info("wideoteka: odpowiedz judge=%s scope=%s clip=%s", real.judge_id, scope, clip_id)
     view = VR.clip_view(reply.body, _frame_url(real, scope))
     await _store_clip(real, view)
+    await _record_answers(real.judge_id, view)
     await _log_answer(real.judge_id, clip_id, view.get("score"))
     return {**view, "connection_scope": scope, "already_answered": False}
 
@@ -532,6 +540,7 @@ async def run_once() -> bool:
         logger.warning("wideoteka: pamięć podręczna klipu %s (%s)", row["clip_id"], kind, exc_info=True)
         ok, error = False, "ERROR"
     if not ok:
+        logger.info("wideoteka: %s klipu %s nieudane: %s", kind, row["clip_id"], error)
         attempts = int(row.get("attempts") or 0) + 1
         failed = attempts >= MAX_ATTEMPTS or error in ("VL_NOT_FOUND", "BASTION_NO_EMBED")
         values: Dict[str, Any] = {"attempts": attempts, "error": (error or "")[:200], "updated_at": C.now(),
@@ -546,12 +555,23 @@ async def run_once() -> bool:
     return True
 
 
+async def _retry_failed_thumbs() -> None:
+    """Po wdrożeniu (np. nowy sposób pobierania miniatur) nieudane miniatury dostają jeszcze jedną serię prób."""
+    try:
+        await C.database.execute(update(VC).where(VC.c.thumb_status == "failed", VC.c.info_status == "ready",
+                                                  VC.c.thumb_key.is_(None))
+                                 .values(thumb_status="pending", attempts=0, next_attempt_at=None))
+    except Exception:  # noqa: BLE001
+        logger.warning("wideoteka: ponowienie miniatur", exc_info=True)
+
+
 async def run_vl_cache_worker() -> None:
     """Pętla w tle (jeden klip naraz): budzi ją nowy klip w kolejce, inaczej sprawdza co 30 s."""
     global _wake
     if _wake is None:
         _wake = asyncio.Event()
     await asyncio.sleep(45)
+    await _retry_failed_thumbs()
     while True:
         try:
             busy = await run_once()

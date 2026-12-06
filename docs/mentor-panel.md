@@ -1061,6 +1061,22 @@ tabela `mentor_vl_shares` (`app/mentor_vl_tables.py`), connector `bastion_connec
   full, accuracy, progress, last7, updated_at}], me}`. Same liczby z ostatniego odczytu Wideoteki każdej osoby
   (`mentor_vl_user_stats`, zapis przy `summary`), nigdy odpowiedzi w klipach (decyzja właściciela 06.12.2026).
 
+### 19b. Runda 2 (06.12.2026): para, lekcje, podglądy
+
+- **Miniatury**: connector najpierw bierze gotowy poster odtwarzacza Bunny (`video.poster` albo `og:image`, tylko host Bunny
+  z listy), a dopiero potem klatkę z playlisty (ffmpeg) albo zrzut `<video>`. Odtwarzacz otwierany z Refererem portalu
+  (embed bywa zamknięty na domeny). Po wdrożeniu nieudane miniatury dostają nową serię prób; błąd trafia do logu.
+- **Kafel**: `question_generic: true`, gdy pytanie to „Jaka decyzja jest prawidłowa?” - klient pokazuje wtedy odpowiedzi.
+- **Porównanie w parze** (zmienia decyzję z 19a): `GET /pairs/{p}/video-library/compare` -> `{people:[{judge_id, name,
+  photo_url, me, known}], items:[{clip_id, clip_code, by:{judge:{right, total, grade, chosen?}}, same}], totals, both, differ, me}`.
+  Wynik z dziennika rozwiązań, odpowiedzi (`chosen`) z `mentor_vl_answers` (zapis przy odczycie rozwiązanego klipu i po
+  odpowiedzi w BAZIE). Cudze `chosen` tylko przy klipach, które patrzący sam rozwiązał.
+- **Lekcje** (tylko własne, `mentor_vl_lessons`): `GET /bastion/video-library/lessons`, `POST .../lessons {clips:[{clip_id,
+  clip_code}], title?}` (1-30, lasso), `POST .../lessons/daily` (7 klipów „Do rozwiązania” z tematów o najniższej
+  skuteczności), `POST .../lessons/{id}/finish`, `DELETE .../lessons/{id}`. Postęp (`done`, `next_clip_id`) z dziennika.
+- **Połączenie pary**: `GET /pairs/{p}/bastion/connections` -> `{service, people:[{judge_id, name, photo_url, role, me, status,
+  last_validated_at}]}`. Sam stan, bez nazwy konta i kodów błędów (decyzja właściciela 06.12.2026).
+
 ## 20. Klipoteka Bastionu (06.12.2026, za flagą `BASTION_ENABLED`)
 
 Sekcja `clip_library` portalu: klipy z meczów zgłoszone do oceny (ARKUSZ2028 delegata albo klub). Sędziowie z obsady

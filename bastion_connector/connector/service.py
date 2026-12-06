@@ -337,12 +337,16 @@ class Service:
         if loaded is None:
             raise ConnectorError("BASTION_NOT_CONNECTED", 409)
         state, _meta = loaded
-        async with self._frame_sem:
-            jpeg, at, duration = await self._frame_capture(state, embed, None, at_ratio=0.45)
+        try:
+            async with self._frame_sem:
+                jpeg, at, duration = await self._frame_capture(state, embed, None, at_ratio=0.45, prefer_poster=True)
+        except ConnectorError as e:
+            log.warning("vl_thumb %s: %s %s", clip_id, e.code, getattr(e, "detail", "") or "")
+            raise
         if not jpeg or len(jpeg) < 1000:
             raise ConnectorError("BASTION_FRAME_FAILED", 502, "screenshot:pusta klatka")
-        return {"jpeg_b64": base64.b64encode(jpeg).decode("ascii"), "at_s": round(at, 1), "duration_s": round(duration, 1),
-                "bytes": len(jpeg)}
+        return {"jpeg_b64": base64.b64encode(jpeg).decode("ascii"), "at_s": round(at or 0, 1),
+                "duration_s": round(duration, 1) if duration else None, "bytes": len(jpeg)}
 
     # ---------- Klipoteka (clip_library portalu) ----------
     async def _cl(self, scope: str, judge_id: str | None, method: str, url: str, params=None, body=None,
@@ -582,7 +586,32 @@ class Service:
             raise ConnectorError("BASTION_FRAME_FAILED", 502, "screenshot:pusta klatka")
         return {"jpeg_b64": base64.b64encode(jpeg).decode("ascii"), "at_s": round(at, 1), "duration_s": int(duration), "bytes": len(jpeg)}
 
-    async def _frame_capture(self, state: dict, embed_url: str, at_s: float | None, at_ratio: float | None = None):
+    async def _poster(self, ctx, page) -> bytes | None:
+        """Gotowa miniatura odtwarzacza Bunny (atrybut `poster` albo og:image) - bez dekodowania wideo.
+        Tylko z hosta Bunny z listy; pobierana z Refererem odtwarzacza."""
+        from . import frame as F
+        from .urlrules import embed_url_ok
+
+        try:
+            url = await page.evaluate(
+                "() => { const v = document.querySelector('video'); const m = document.querySelector("
+                "'meta[property=\"og:image\"], meta[name=\"twitter:image\"]'); return (v && v.poster) || (m && m.content) || null }")
+        except Exception:  # noqa: BLE001
+            return None
+        if not url or not embed_url_ok(str(url), self.s.download_host_suffixes):
+            return None
+        try:
+            r = await ctx.request.get(str(url), headers={"Referer": F.EMBED_REFERER}, timeout=15000)
+            body = await r.body() if r.ok else b""
+            ctype = (r.headers.get("content-type") or "").lower()
+        except Exception:  # noqa: BLE001
+            return None
+        if not ctype.startswith("image/") or len(body) < 1000 or len(body) > 4 * 1024 * 1024:
+            return None
+        return body
+
+    async def _frame_capture(self, state: dict, embed_url: str, at_s: float | None, at_ratio: float | None = None,
+                             prefer_poster: bool = False):
         """Etapy: goto -> ffprobe/ffmpeg z adresu playlisty (Chromium z Playwrighta nie dekoduje H264) albo, zapasowo,
         video -> duration -> seek -> screenshot w przegladarce. Blad niesie etap i nazwe wyjatku w `detail` (bez adresow)."""
         from . import frame as F
@@ -596,7 +625,14 @@ class Service:
             page.on("request", lambda r: media.append(r.url) if F.is_media_request(r.url) else None)
             ua = await page.evaluate("() => navigator.userAgent")
             try:
-                await page.goto(embed_url, wait_until="domcontentloaded", timeout=25000)
+                # Odtwarzacz Bunny bywa zamkniety na domeny: wchodzimy tak, jak z portalu (Referer portalu).
+                await page.goto(embed_url, wait_until="domcontentloaded", timeout=25000, referer=self.s.portal_base_url + "/")
+                if prefer_poster:
+                    for _ in range(8):  # poster pojawia sie z odtwarzaczem (do ~4 s)
+                        poster = await self._poster(ctx, page)
+                        if poster:
+                            return poster, None, None
+                        await page.wait_for_timeout(500)
                 for _ in range(24):  # do ~12 s na pierwsze zapytanie o playliste
                     if F.pick_media_url(media):
                         break

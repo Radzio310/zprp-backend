@@ -110,4 +110,36 @@ def define_tables(metadata):
         PrimaryKeyConstraint("judge_id", "clip_id", name="pk_mentor_klip_status"),
     )
     Index("ix_mentor_klip_status_clip", klip.c.clip_id)
-    return (shares, cache, activity, user_stats, klip)
+
+    # Runda 2 (06.12.2026). Odpowiedzi osoby w rozwiązanym klipie (teksty zaznaczonych odpowiedzi i wynik), zapisywane,
+    # gdy osoba sama otwiera rozwiązany klip albo odpowiada w BAZIE. Partner z pary widzi je dopiero, gdy sam
+    # rozwiązał ten klip (decyzja właściciela 06.12.2026).
+    answers = Table(
+        "mentor_vl_answers",
+        metadata,
+        Column("judge_id", String, nullable=False),
+        Column("clip_id", Integer, nullable=False),
+        #: JSON: lista tekstów zaznaczonych odpowiedzi.
+        Column("chosen", Text, nullable=False),
+        Column("hits", Integer, nullable=True),
+        Column("marks", Integer, nullable=True),
+        Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+        PrimaryKeyConstraint("judge_id", "clip_id", name="pk_mentor_vl_answers"),
+    )
+
+    # Lekcja na dziś: wybrane klipy Wideoteki do przerobienia po kolei (tylko właściciel; web i aplikacja).
+    lessons = Table(
+        "mentor_vl_lessons",
+        metadata,
+        Column("id", String, primary_key=True),
+        Column("judge_id", String, nullable=False),
+        Column("title", String, nullable=False),
+        #: manual = lasso, daily = lekcja dnia (tematy o najniższej skuteczności)
+        Column("kind", String, nullable=False),
+        #: JSON: lista {clip_id, clip_code} w kolejności przerabiania.
+        Column("clips", Text, nullable=False),
+        Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+        Column("finished_at", DateTime(timezone=True), nullable=True),
+    )
+    Index("ix_mentor_vl_lessons_judge_created", lessons.c.judge_id, lessons.c.created_at)
+    return (shares, cache, activity, user_stats, klip, answers, lessons)

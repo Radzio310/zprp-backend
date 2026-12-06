@@ -308,6 +308,12 @@ TOPICS = (
 QUESTION_GENERIC = ("jaka decyzja jest prawidlowa", "jaka decyzja jest prawidłowa")
 
 
+def is_generic(question: Optional[str]) -> bool:
+    """Pytanie powtarzane w prawie każdym klipie („Jaka decyzja jest prawidłowa?”) - kafel pokazuje wtedy odpowiedzi."""
+    q = fold(question)
+    return not q or q.strip(" ?") in QUESTION_GENERIC
+
+
 def fold(text: Any) -> str:
     """Małe litery bez polskich znaków (wyszukiwanie „wykluczenie” = „WYKLUCZENIE” = „wykluczenie”)."""
     t = str(text or "").replace("ł", "l").replace("Ł", "L")
@@ -368,7 +374,8 @@ def tile(row: Mapping[str, Any], cache: Optional[Mapping[str, Any]], solved: boo
     options = json_list(cache.get("options"))
     question = _s(cache.get("question"), 600)
     out: Dict[str, Any] = {
-        "question": question, "options": [o[:140] for o in options[:6]], "topics": topics(options, question),
+        "question": question, "question_generic": is_generic(question),
+        "options": [o[:140] for o in options[:6]], "topics": topics(options, question),
         "thumb_url": thumb_url, "info_pending": cache.get("info_status") in (None, "pending"),
     }
     if solved and cache.get("has_reveal"):
