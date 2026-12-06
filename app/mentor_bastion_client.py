@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import httpx
 
@@ -201,6 +201,38 @@ class ConnectorClient:
         """Krótko żyjący podpisany adres (sekret: ani do logów, ani do bazy). Pobiera go BAZA bez ciasteczek."""
         return await self.request("POST", f"/clips/{remote_id}/download-url", params=_scope_params(scope, judge_id),
                                   timeout=30.0)
+
+
+    # ─── Wideoteka (video_library portalu) ──────────────────────────────
+
+    async def vl_list(self, scope: str, judge_id: Optional[str], query: Dict[str, Any]) -> Reply:
+        return await self.request("GET", "/video-library", params={**_scope_params(scope, judge_id), **query}, timeout=20.0)
+
+    async def vl_clip(self, scope: str, judge_id: Optional[str], clip_id: int) -> Reply:
+        return await self.request("GET", "/video-library/clip",
+                                  params={**_scope_params(scope, judge_id), "clip_id": int(clip_id)}, timeout=20.0)
+
+    async def vl_answer(self, scope: str, judge_id: Optional[str], clip_id: int, selected: list) -> Reply:
+        """ZAPIS w portalu: jednorazowa odpowiedź. 409 VL_ALREADY_ANSWERED = już odpowiedziano (np. w portalu)."""
+        body = {**_scope_params(scope, judge_id), "clip_id": int(clip_id), "selected": [int(x) for x in selected]}
+        return await self.request("POST", "/video-library/answer", json=body, timeout=25.0)
+
+    async def vl_favourite(self, scope: str, judge_id: Optional[str], clip_id: int, favourite: bool) -> Reply:
+        body = {**_scope_params(scope, judge_id), "clip_id": int(clip_id), "favourite": bool(favourite)}
+        return await self.request("POST", "/video-library/favourite", json=body, timeout=20.0)
+
+    async def vl_frame(self, scope: str, judge_id: Optional[str], path: str) -> Tuple[int, bytes, str]:
+        """Obraz klatki (bajty, nie JSON): (http, treść, typ). Awaria sieci = ConnectorUnavailable."""
+        if not self.breaker.allow():
+            raise ConnectorUnavailable("circuit_open")
+        try:
+            res = await self._client().get("/video-library/frame", params={**_scope_params(scope, judge_id), "path": path},
+                                           timeout=httpx.Timeout(20.0, connect=3.0))
+        except httpx.HTTPError as exc:
+            self.breaker.failure()
+            raise ConnectorUnavailable("network") from exc
+        self.breaker.success()
+        return res.status_code, res.content, (res.headers.get("content-type") or "").split(";")[0].strip()
 
 
 def _scope_params(scope: str, judge_id: Optional[str]) -> Dict[str, Any]:

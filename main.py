@@ -471,6 +471,8 @@ app.include_router(panel_web_auth_router)
 # Mentor x Bastion: „Szukaj w Bastionie” (Archiwista) i nagrania sezonu - `docs/mentor-panel.md` 8.10.
 from app.mentor_bastion_search import router as mentor_bastion_search_router
 app.include_router(mentor_bastion_search_router)
+from app.mentor_vl import router as mentor_vl_router
+app.include_router(mentor_vl_router)
 # Trybuna Mentora: cudze mecze oglądane przez parę, obserwowani, kolejka - `docs/mentor-panel.md` 8.11.
 from app.mentor_trybuna import router as mentor_trybuna_router
 from app.mentor_trybuna_feed import router as mentor_trybuna_feed_router

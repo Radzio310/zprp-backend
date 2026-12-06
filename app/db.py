@@ -4847,6 +4847,10 @@ from app.mentor_bastion_tables import define_tables as _define_mentor_bastion_ta
     mentor_clip_assets,
 ) = _define_mentor_bastion_tables(metadata)
 
+# Wideoteka Bastionu w Mentorze (06.12.2026): polecenia klipów parze (`app/mentor_vl_tables.py`).
+from app.mentor_vl_tables import define_tables as _define_mentor_vl_tables
+(mentor_vl_shares,) = _define_mentor_vl_tables(metadata)
+
 # Trybuna Mentora (28.10.2026): cudze mecze oglądane przez parę, obserwowani, kolejka, półki (`app/mentor_trybuna_tables.py`).
 from app.mentor_trybuna_tables import define_tables as _define_mentor_trybuna_tables
 (

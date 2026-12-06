@@ -1,0 +1,303 @@
+"""Wideoteka Bastionu w Mentorze - reguły i trasy BAZY na atrapie connectora (bez sieci)."""
+
+import json
+
+import httpx
+import pytest
+from fastapi import HTTPException, Response
+from starlette.requests import Request
+
+from app import mentor_vl_rules as VR
+from tests.mentor_panel_support import ADMIN, JUDGES, MENTOR, PAIR, STRANGER, Env
+
+A, B = JUDGES
+
+TODO = {"tab": "todo", "counts": {"todo": 2, "solved": 1},
+        "filters": {"seasons": [{"id": 195, "name": "2026/2027"}], "video_tags": [], "educational_levels": [], "quiz": []},
+        "items": [{"clip_id": 1691, "clip_code": "E3691_4a", "favourite": False}]}
+SOLVED = {"tab": "solved", "counts": {"todo": 2, "solved": 3}, "filters": {"seasons": [], "quiz": ["correct", "x"]},
+          "items": [
+              {"clip_id": 1, "clip_code": "A", "video_tags": ["VR", "BLUE_CARD"], "result": {"right": 4, "total": 4},
+               "score": {"full_home": 29, "full_away": 27, "pen_home": 0, "pen_away": 0, "missing": False}},
+              {"clip_id": 2, "clip_code": "B", "video_tags": ["VR"], "result": {"right": 2, "total": 3}},
+              {"clip_id": 3, "clip_code": "C", "exempt": True, "result": None}]}
+CLIP_TODO = {"clip_id": 1691, "clip_code": "E3691_4a", "favourite": False, "solved": False, "exempt": False,
+             "next_clip_id": None, "question": "Jaka decyzja?", "video": {"embed_url": "https://iframe.mediadelivery.net/embed/1/g?token=S"},
+             "subanswers": [{"id": 1019, "text": "Grać dalej"}, {"id": 1020, "text": "Rzut karny", "correct": True}],
+             "results": [], "score": None, "reveal": None}
+CLIP_SOLVED = {**CLIP_TODO, "solved": True, "subanswers": [], "next_clip_id": 7, "score": {"right": 1, "total": 2},
+               "results": [{"id": 1019, "text": "Grać dalej", "correct": False, "chosen": True},
+                           {"id": 1020, "text": "Rzut karny", "correct": True, "chosen": True}],
+               "reveal": {"game": {"game_code": "SM/58", "score": {"full_home": 1, "full_away": 2}}, "video_tags": ["VR"],
+                          "description": "Opis", "interpretation": "Interp", "correct_decision": "Rzut karny",
+                          "frames": [{"src": "/media/f1.jpg", "portal_path": "/media/f1.jpg", "ms": 1500, "caption": "Kontakt",
+                                      "marks": [{"type": "arrow", "points": [1, 2, 3, 4], "evil": {"x": 1}}]},
+                                     {"src": "https://cdn.example/f2.jpg", "portal_path": None, "ms": 2},
+                                     {"src": "http://bad.example/f3.jpg", "portal_path": None}]}}
+
+
+# ─── Reguły ────────────────────────────────────────────────────────────────
+
+
+def test_scopes_admin_default_then_personal_others_only_personal():
+    assert VR.scopes_for(is_admin=True, default_on=True, personal_on=True) == ["default", "personal"]
+    assert VR.scopes_for(is_admin=False, default_on=True, personal_on=True) == ["personal"]
+    assert VR.scopes_for(is_admin=False, default_on=True, personal_on=False) == []
+
+
+def test_list_query_solved_filters_only_on_solved():
+    assert VR.list_query("todo", None, " x ", True, ["correct"], ["VR"], []) == {"tab": "todo", "q": "x", "favourite": "true"}
+    q = VR.list_query("solved", 195, "", False, ["correct"], ["VR"], ["PRO2028"])
+    assert q == {"tab": "solved", "season_id": 195, "quiz": ["correct"], "video_tags": ["VR"], "educational_level": ["PRO2028"]}
+    for bad in (("all", None, "", [], []), ("solved", None, "", ["x"], []), ("solved", None, "a\nb", [], [])):
+        with pytest.raises(VR.VlRuleError):
+            VR.list_query(bad[0], bad[1], bad[2], False, bad[3], bad[4], [])
+
+
+def test_check_selected():
+    assert VR.check_selected([3, 1]) == [3, 1]
+    for bad in ([], [1, 1], [0], [True], "1", [1.5]):
+        with pytest.raises(VR.VlRuleError):
+            VR.check_selected(bad)
+
+
+def test_list_view_and_stats():
+    v = VR.list_view(SOLVED)
+    assert v["filters"]["quiz"] == ["correct"] and v["items"][0]["score"] == "29:27"
+    st = VR.stats(v["items"])
+    assert st["solved"] == 2 and st["full"] == 1 and st["own"] == 1 and st["right"] == 6 and st["total"] == 7
+    assert st["by_tag"][0] == {"tag": "VR", "solved": 2, "full": 1}
+    assert VR.stats([])["accuracy"] is None
+
+
+def test_score_text_penalties():
+    assert VR.score_text({"full_home": 30, "full_away": 30, "pen_home": 5, "pen_away": 4}) == "30:30 k. 5:4"
+    assert VR.score_text({"missing": True, "full_home": 1, "full_away": 1}) is None
+
+
+def test_clip_view_hides_key_before_answer_and_marks_after():
+    todo = VR.clip_view(CLIP_TODO, lambda p: None)
+    assert all("correct" not in s for s in todo["subanswers"]) and todo["reveal"] is None and todo["results"] == []
+    own = VR.clip_view({**CLIP_TODO, "exempt": True}, lambda p: None)
+    assert own["subanswers"][1]["correct"] is True
+    done = VR.clip_view(CLIP_SOLVED, lambda p: "/signed" + p)
+    assert [r["state"] for r in done["results"]] == ["incorrect_chosen", "correct_chosen"]
+    frames = done["reveal"]["frames"]
+    assert [f["src"] for f in frames] == ["/signed/media/f1.jpg", "https://cdn.example/f2.jpg"]  # http odrzucony
+    assert frames[0]["marks"] == [{"type": "arrow", "points": [1, 2, 3, 4]}]
+    assert done["reveal"]["game"]["score"] == "1:2" and done["next_clip_id"] == 7
+
+
+def test_frame_signature():
+    exp = 2_000_000_000
+    sig = VR.sign_frame("k" * 40, "/a.jpg", "personal", "101", exp)
+    assert VR.frame_ok("k" * 40, "/a.jpg", "personal", "101", exp, sig, now=1)
+    assert not VR.frame_ok("k" * 40, "/a.jpg", "personal", "102", exp, sig, now=1)  # inne konto
+    assert not VR.frame_ok("k" * 40, "/a.jpg", "personal", "101", exp, sig, now=exp + 1)  # po terminie
+    assert not VR.frame_ok("", "/a.jpg", "personal", "101", exp, sig, now=1)
+
+
+# ─── Trasy ─────────────────────────────────────────────────────────────────
+
+
+class FakeConnector:
+    def __init__(self):
+        self.calls = []
+        self.lists = {}  # klucz -> (http, body)
+        self.clips = {}
+        self.answer = {}
+        self.frame = (200, b"JPEG", "image/jpeg")
+
+    def key(self, p):
+        return "default" if p.get("scope") == "default" else f"personal-{p.get('judge_id')}"
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        params = dict(request.url.params)
+        body = json.loads(request.content) if request.content else {}
+        self.calls.append((request.method, request.url.path, params or body))
+        path = request.url.path
+        not_conn = (409, {"error": "BASTION_NOT_CONNECTED"})
+        if path == "/video-library":
+            http, b = self.lists.get(self.key(params), not_conn)
+            return httpx.Response(http, json=b)
+        if path == "/video-library/clip":
+            http, b = self.clips.get(self.key(params), not_conn)
+            return httpx.Response(http, json=b)
+        if path == "/video-library/answer":
+            http, b = self.answer.get(self.key(body), not_conn)
+            return httpx.Response(http, json=b)
+        if path == "/video-library/favourite":
+            return httpx.Response(200, json={"ok": True})
+        if path == "/video-library/frame":
+            return httpx.Response(self.frame[0], content=self.frame[1], headers={"content-type": self.frame[2]})
+        return httpx.Response(404, json={"error": "NOT_FOUND"})
+
+
+@pytest.fixture
+def env(monkeypatch, tmp_path):
+    e = Env(monkeypatch, tmp_path)
+    monkeypatch.setenv("BASTION_ENABLED", "true")
+    monkeypatch.setenv("BASTION_STATUS_CACHE_S", "0")
+    monkeypatch.setenv("BASTION_CONNECTOR_URL", "http://connector")
+    monkeypatch.setenv("BASTION_CONNECTOR_TOKEN", "t" * 40)
+    e.fake = FakeConnector()
+    e.client = e.bastion_client.ConnectorClient("http://connector", "t" * 40, transport=httpx.MockTransport(e.fake.handler),
+                                                breaker=e.bastion_client.Breaker(threshold=99))
+    monkeypatch.setattr(e.bastion_client, "get_client", lambda: e.client)
+    e.mp = monkeypatch
+    return e
+
+
+async def actor(env, judge, act_as=None, which="base"):
+    async def decode(_request, _token):
+        return {"judge_id": judge}
+
+    env.mp.setattr(env.auth, "_decode_bearer", decode)
+    q = f"act_as={act_as}".encode() if act_as else b""
+    r = Request({"type": "http", "method": "POST", "headers": [(b"authorization", b"Bearer x")], "query_string": q, "path": "/"})
+    return await (env.auth.base_actor(r) if which == "base" else env.auth.mentor_actor(r))
+
+
+async def denied(coro):
+    try:
+        await coro
+    except HTTPException as exc:
+        return exc.status_code, exc.detail["code"], exc.detail
+    raise AssertionError("oczekiwano odmowy")
+
+
+def lst(env, real, **kw):
+    args = dict(tab="todo", season_id=None, q="", favourite=False, quiz=[], video_tags=[], educational_level=[])
+    args.update(kw)
+    return env.vl.vl_list(Response(), real=real, **args)
+
+
+def test_sedzia_tylko_wlasnym_kontem_nigdy_domyslnym(env):
+    async def go():
+        env.fake.lists["default"] = (200, TODO)
+        env.fake.lists[f"personal-{A}"] = (200, TODO)
+        out = await lst(env, await actor(env, A))
+        return out, [c for c in env.fake.calls if c[1] == "/video-library"]
+
+    out, calls = env.run(go)
+    assert out["connection_scope"] == "personal" and out["items"][0]["clip_code"] == "E3691_4a"
+    assert [c[2]["scope"] for c in calls] == ["personal"] and calls[0][2]["judge_id"] == A
+
+
+def test_sedzia_bez_polaczenia_dostaje_zaproszenie(env):
+    async def go():
+        env.fake.lists["default"] = (200, TODO)
+        return await denied(lst(env, await actor(env, A)))
+
+    status, code, detail = env.run(go)
+    assert (status, code) == (409, "BASTION_AUTH_REQUIRED") and detail["can_connect_personal"] is True
+    assert detail["can_renew_default"] is False
+
+
+def test_admin_domyslnym_potem_wlasnym(env):
+    async def go():
+        env.fake.lists[f"personal-{ADMIN}"] = (200, SOLVED)
+        out = await lst(env, await actor(env, ADMIN), tab="solved", quiz=["correct"])
+        return out, [c for c in env.fake.calls if c[1] == "/video-library"]
+
+    out, calls = env.run(go)
+    assert out["connection_scope"] == "personal"
+    assert [c[2]["scope"] for c in calls] == ["default", "personal"] and calls[0][2]["quiz"] == "correct"
+
+
+def test_act_as_nie_pozycza_konta_mentora(env):
+    async def go():
+        env.fake.lists[f"personal-{MENTOR}"] = (200, TODO)
+        env.fake.lists[f"personal-{ADMIN}"] = (200, TODO)
+        out = await lst(env, await actor(env, ADMIN, act_as=MENTOR))
+        return out, [c for c in env.fake.calls if c[1] == "/video-library"]
+
+    out, calls = env.run(go)
+    assert all(c[2].get("judge_id") in (None, ADMIN) for c in calls)
+
+
+def test_summary(env):
+    async def go():
+        env.fake.lists[f"personal-{A}"] = (200, SOLVED)
+        return await env.vl.vl_summary(Response(), real=await actor(env, A))
+
+    out = env.run(go)
+    assert out["stats"]["solved"] == 2 and out["counts"]["solved"] == 3
+
+
+def test_klip_i_podpisana_klatka(env):
+    async def go():
+        env.fake.clips[f"personal-{A}"] = (200, CLIP_SOLVED)
+        real = await actor(env, A)
+        clip = await env.vl.vl_clip(1691, Response(), real=real)
+        src = clip["reveal"]["frames"][0]["src"]
+        from urllib.parse import parse_qs, urlsplit
+
+        q = {k: v[0] for k, v in parse_qs(urlsplit(src).query).items()}
+        img = await env.vl.vl_frame(q["p"], q["s"], q["j"], int(q["e"]), q["sig"])
+        bad = await denied(env.vl.vl_frame(q["p"], q["s"], "102", int(q["e"]), q["sig"]))
+        return clip, src, img, bad, [c for c in env.fake.calls if c[1] == "/video-library/frame"]
+
+    clip, src, img, bad, frame_calls = env.run(go)
+    assert src.startswith("/mentor-panel/bastion/video-library/frame?")
+    assert img.body == b"JPEG" and img.media_type == "image/jpeg"
+    assert bad[:2] == (403, "FRAME_LINK") and len(frame_calls) == 1
+    assert frame_calls[0][2] == {"scope": "personal", "judge_id": A, "path": "/media/f1.jpg"}
+
+
+def test_klip_nie_istnieje(env):
+    async def go():
+        env.fake.clips[f"personal-{A}"] = (404, {"error": "VL_NOT_FOUND"})
+        return await denied(env.vl.vl_clip(5, Response(), real=await actor(env, A)))
+
+    assert env.run(go)[:2] == (404, "VL_NOT_FOUND")
+
+
+def test_odpowiedz_i_juz_odpowiedziano(env):
+    async def go():
+        env.fake.answer[f"personal-{A}"] = (200, CLIP_SOLVED)
+        real = await actor(env, A)
+        out = await env.vl.vl_answer(1691, env.vl.AnswerBody(selected=[1020]), Response(), real=real)
+        env.fake.answer[f"personal-{A}"] = (409, {"error": "VL_ALREADY_ANSWERED"})
+        env.fake.clips[f"personal-{A}"] = (200, CLIP_SOLVED)
+        again = await env.vl.vl_answer(1691, env.vl.AnswerBody(selected=[1020]), Response(), real=real)
+        empty = await denied(env.vl.vl_answer(1691, env.vl.AnswerBody(selected=[]), Response(), real=real))
+        off = None
+        env.fake.answer[f"personal-{A}"] = (403, {"error": "VL_WRITES_DISABLED"})
+        off = await denied(env.vl.vl_answer(1691, env.vl.AnswerBody(selected=[1]), Response(), real=real))
+        return out, again, empty, off, [c for c in env.fake.calls if c[1] == "/video-library/answer"]
+
+    out, again, empty, off, calls = env.run(go)
+    assert out["already_answered"] is False and out["score"] == {"right": 1, "total": 2}
+    assert again["already_answered"] is True and again["solved"] is True
+    assert empty[:2] == (422, "BAD_ANSWER") and off[:2] == (503, "VL_WRITES_DISABLED")
+    assert calls[0][2] == {"scope": "personal", "judge_id": A, "clip_id": 1691, "selected": [1020]}
+    assert len(calls) == 3  # pusta odpowiedź nie trafia do connectora
+
+
+def test_polecenia_dla_pary(env):
+    async def go():
+        mentor = await actor(env, MENTOR, which="mentor")
+        made = await env.vl.create_share(PAIR, env.vl.ShareBody(clip_id=2310, clip_code="R3E7M", note="Zobaczcie"), mentor)
+        again = await env.vl.create_share(PAIR, env.vl.ShareBody(clip_id=2310, clip_code="R3E7M"), mentor)
+        judge = await actor(env, A, which="mentor")
+        listed = await env.vl.list_shares(PAIR, judge)
+        stranger = await denied(env.vl.list_shares(PAIR, await actor(env, STRANGER, which="mentor")))
+        nope = await denied(env.vl.delete_share(PAIR, made["share"]["id"], judge))
+        gone = await env.vl.delete_share(PAIR, made["share"]["id"], mentor)
+        return made, again, listed, stranger, nope, gone, await env.vl.list_shares(PAIR, judge)
+
+    made, again, listed, stranger, nope, gone, after = env.run(go)
+    assert made["created"] is True and again["created"] is False and again["share"]["id"] == made["share"]["id"]
+    assert [s["clip_code"] for s in listed["shares"]] == ["R3E7M"] and listed["shares"][0]["can_delete"] is False
+    assert stranger[0] in (403, 404) and nope[:2] == (403, "FORBIDDEN")
+    assert gone == {"ok": True} and after["shares"] == []
+    assert env.sent and "R3E7M" in env.sent[0]["body"]
+
+
+def test_wylaczona_integracja(env):
+    async def go():
+        env.mp.setenv("BASTION_ENABLED", "false")
+        return await denied(lst(env, await actor(env, A)))
+
+    assert env.run(go)[:2] == (404, "BASTION_DISABLED")

@@ -66,6 +66,10 @@ Wszystkie z `Authorization: Bearer BASTION_CONNECTOR_TOKEN`, poza WSS.
 | `POST /clips` `{scope, judge_id, bunny_item_id, start_s, end_s, fingerprint, correlation}` | Etap 4: produkcyjne zlecenie, idempotentne po odcisku (ksiega `clip_jobs.json`), 202 = `needs_reconciliation` bez ponowien |
 | `GET /clips/{remote_id}?scope&judge_id` | Etap 4: stan (`ready` = `download_available`), tylko dla klipu tego polaczenia |
 | `POST /clips/{remote_id}/download-url?scope&judge_id` | Etap 4: krotko zyjacy podpisany adres po walidacji hostow; plik pobiera BAZA bez ciasteczek |
+| `GET /video-library?scope&judge_id&tab&season_id&q&favourite&quiz*&video_tags*&educational_level*` | Wideoteka (06.12.2026): portal `GET /api/video-library` sesją, tylko odczyt |
+| `GET /video-library/clip?scope&judge_id&clip_id` | portal `GET /api/video-library/clip`; embed spoza dozwolonych hostów usuwany, klatki dostają `portal_path` |
+| `GET /video-library/frame?scope&judge_id&path` | obraz klatki z portalu sesją (tylko `image/*`, do 8 MB, ścieżki logowania/zarządzania zablokowane) |
+| `POST /video-library/answer`, `POST /video-library/favourite` | ZAPIS w portalu, tylko przy `BASTION_VL_WRITES=true` (inaczej 403 `VL_WRITES_DISABLED`); 409 `VL_ALREADY_ANSWERED` |
 | `GET /test` | techniczna strona testowa (tylko gdy `BASTION_TEST_PAGE=true`) |
 
 `judge_id` ustala backend BAZY z prawdziwej sesji (`base_actor`), nigdy z `act_as` (Etap 1).

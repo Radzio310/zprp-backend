@@ -17,6 +17,7 @@ from sqlalchemy import JSON, Boolean, Column, DateTime, Integer, String, Table, 
 
 from app.mentor_auto_found_tables import define_tables as define_auto_found
 from app.mentor_bastion_tables import define_tables as define_bastion
+from app.mentor_vl_tables import define_tables as define_vl
 from app.mentor_drive_tables import define_tables as define_drive
 from app.mentor_evaluation_tables import define_tables as define_evaluations
 from app.mentor_montage_tables import define_tables as define_montages
@@ -36,7 +37,7 @@ MODULES = (
     "app.mentor_panel_media", "app.mentor_upload_groups", "app.mentor_youtube_copy", "app.mentor_clip_download", "app.mentor_panel_reports", "app.mentor_panel_notify", "app.mentor_evaluations",
     "app.mentor_panel_handoff", "app.mentor_bastion", "app.mentor_bastion_jobs", "app.mentor_bastion_client",
     "app.mentoring", "app.proel_auth", "app.streams.store", "app.streams.worker", "app.mentor_panel_streams", "app.mentor_video_trash",
-    "app.mentor_bastion_search", "app.mentor_trybuna", "app.mentor_trybuna_rules", "app.mentor_trybuna_feed", "app.mentor_trybuna_thumbs", "app.mentor_trybuna_rank", "app.mentor_trybuna_suggest",
+    "app.mentor_bastion_search", "app.mentor_vl", "app.mentor_trybuna", "app.mentor_trybuna_rules", "app.mentor_trybuna_feed", "app.mentor_trybuna_thumbs", "app.mentor_trybuna_rank", "app.mentor_trybuna_suggest",
     "app.delegate_sharing", "app.mentor_auto_found", "app.mentor_auto_found_rules",
     "app.mentor_drive", "app.mentor_drive_google", "app.mentor_drive_transfer", "app.mentor_shots", "app.mentor_watch",
     "app.shared_matches", "app.shared_match_pdf", "app.shared_match_pair", "app.shared_match_link", "app.shared_match_notify", "app.shared_match_rules", "app.mentor_proel_link", "app.mentor_veo",
@@ -108,6 +109,8 @@ class Env:
             tables[table.name] = table
         for table in define_bastion(metadata):
             tables[table.name] = table
+        for table in define_vl(metadata):
+            tables[table.name] = table
         for table in define_trybuna(metadata):
             tables[table.name] = table
         for table in define_auto_found(metadata):
@@ -158,6 +161,7 @@ class Env:
         self.bastion = importlib.import_module("app.mentor_bastion")
         self.bastion_client = importlib.import_module("app.mentor_bastion_client")
         self.bastion_jobs = importlib.import_module("app.mentor_bastion_jobs")
+        self.vl = importlib.import_module("app.mentor_vl")
         self.trybuna = importlib.import_module("app.mentor_trybuna")
         self.trybuna_feed = importlib.import_module("app.mentor_trybuna_feed")
         self.trybuna_rules = importlib.import_module("app.mentor_trybuna_rules")

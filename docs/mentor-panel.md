@@ -1006,3 +1006,38 @@ nie kasuje już plików: pozycja czeka 30 dni. Nagrania meczów mają dalej wła
   (`POST /pairs/{p}/montages {compilation_id}` - całe zestawienie),
 - `film.update: MontageSummary` - nowszy film w drodze albo nieudany, gdy `film` jest gotowy (postęp aktualizacji).
 Gotowy nowy film zestawienia odkłada starsze gotowe/nieudane/wygasłe filmy tego zestawienia do kosza pary (z plikiem, 30 dni).
+
+## 19. Wideoteka Bastionu (06.12.2026, za flagą `BASTION_ENABLED`)
+
+Sekcja `video_library` portalu Handball Bastion: oficjalne wykładnie KS ZPRP; każdy klip ma quiz (zaznacz wszystkie
+prawidłowe odpowiedzi, odpowiada się RAZ), po odpowiedzi wynik i wykładnia. Kod: `app/mentor_vl.py`, `app/mentor_vl_rules.py`,
+tabela `mentor_vl_shares` (`app/mentor_vl_tables.py`), connector `bastion_connector/connector/video_library.py`.
+
+- **Konto** (decyzja właściciela 05.12.2026): wyniki i lista „Do rozwiązania” są per konto Bastionu, więc zawsze konto
+  PRAWDZIWEGO użytkownika (`base_actor`, `act_as` nie pożycza sesji). Administrator: domyślne, potem własne; każdy inny tylko
+  własne (osobiste). Brak połączenia = 409 `BASTION_AUTH_REQUIRED` z `can_connect_personal` (klient pokazuje „Połącz Bastion”).
+- `GET /bastion/video-library?tab=todo|solved&season_id&q&favourite&quiz*&video_tags*&educational_level*` ->
+  `{tab, counts:{todo,solved}, filters:{seasons[{id,name}], quiz, video_tags, educational_levels}, items[], connection_scope}`.
+  Wiersz: `{clip_id, clip_code, favourite, game_code, date, home_team, away_team, score:"29:27"|null, nominees, video_tags,
+  educational_level, exempt, result:{right,total}|null}`; w `todo` portal wysyła tylko `clip_id, clip_code, favourite`.
+  Filtry Quiz (`correct|incorrect|own`), tagi i poziom działają tylko w `solved`.
+- `GET /bastion/video-library/summary` -> `{counts, stats:{solved, full, partial, own, right, total, accuracy, clip_rate,
+  by_tag:[{tag, solved, full}]}, connection_scope}` (skuteczność z rozwiązanych, bez filtrów).
+- `GET /bastion/video-library/clips/{clip_id}` (no-store) -> `{clip_id, clip_code, favourite, solved, exempt, next_clip_id,
+  question, embed_url, subanswers:[{id,text,correct?}], results:[{id,text,correct,chosen,state}], score, reveal, connection_scope}`.
+  Przed odpowiedzią portal NIE wysyła klucza (`correct` tylko przy `exempt` = własny klip). `state` = `correct_chosen` 🟢👍,
+  `correct_skipped` 🟡👉, `incorrect_chosen` 🔴👎, `incorrect_skipped` (bez znaku). `reveal = {game:{game_code,date,home_team,
+  away_team,score,nominees}, video_tags, educational_level, description, interpretation, correct_decision, frames:[{src, ms,
+  caption, width, height, outside, marks}]}`. `embed_url` = osobne nagranie klipu na `iframe.mediadelivery.net` (Player.js),
+  czasowe, nigdy w bazie ani logach.
+- `POST /bastion/video-library/clips/{id}/answer {selected:[id]}` - ZAPIS w Bastionie, jednorazowy; zwraca klip po odpowiedzi
+  i `already_answered:false`. Gdy odpowiedziano już wcześniej (portal 409), zwraca bieżący klip z `already_answered:true`.
+  422 `BAD_ANSWER` (pusto), 503 `VL_WRITES_DISABLED` (connector bez `BASTION_VL_WRITES=true`).
+- `POST /bastion/video-library/clips/{id}/favourite {favourite}` -> `{ok, favourite, connection_scope}` (zapis w Bastionie).
+- Klatki: `src` klatki z portalu to podpisany adres BAZY `GET /bastion/video-library/frame?p&s&j&e&sig` (HMAC tokenem connectora,
+  ścieżka + konto + termin 1 h; bez nagłówka autoryzacji, bo to `<img>`); https spoza portalu zostaje bez zmian.
+- Błędy: 404 `VL_NOT_FOUND` („Tego klipu nie ma w Twojej Wideotece.”), 403 `BASTION_RESOURCE_FORBIDDEN`, 429, 503 jak w §8.
+- **Polecenia parze**: `GET /pairs/{p}/video-library/shares` -> `{shares:[{id, clip_id, clip_code, note, shared_by, created_at,
+  can_delete}]}`; `POST /pairs/{p}/video-library/shares {clip_id, clip_code, note?}` (uprawnienie `create`, ten sam klip drugi
+  raz = `created:false`, push do pary `target=video_library`, `vlClipId`); `DELETE .../shares/{id}` (autor, mentor, admin).
+  Polecenie trzyma tylko id i kod; każdy otwiera klip we własnej Wideotece i rozwiązuje swoim kontem.
