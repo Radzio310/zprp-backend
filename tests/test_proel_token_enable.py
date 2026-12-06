@@ -144,6 +144,7 @@ async def test_not_on_list_is_terminal_404_without_retries(monkeypatch):
     with pytest.raises(HTTPException) as e:
         await _call(_req(wait=30))
     assert e.value.status_code == 404
+    assert e.value.detail["code"] == "NOT_ON_LIST"
     assert sum(c == "/login.php" for c in fake.calls) == 1
 
 
@@ -160,6 +161,7 @@ async def test_repeated_refusal_ends_with_502(monkeypatch):
     with pytest.raises(HTTPException) as e:
         await _call(_req(wait=30))
     assert e.value.status_code == 502
+    assert e.value.detail["code"] == "ZPRP_REFUSED"
 
 
 async def test_slow_job_answers_pending_and_next_request_joins_it(monkeypatch):
@@ -195,3 +197,30 @@ async def test_other_account_does_not_join_job(monkeypatch):
     await _call(_req(user="jan"))
     await _call(_req(user="ola"))
     assert sum(c == "/login.php" for c in fake.calls) == 2
+
+
+async def test_zprp_down_ends_with_504_code(monkeypatch):
+    fake = FakeZprp(click=[httpx.ConnectTimeout("x")])
+    _use(monkeypatch, fake)
+    monkeypatch.setattr(pt, "JOB_DEADLINE_S", 0.05)
+    with pytest.raises(HTTPException) as e:
+        await _call(_req(wait=30))
+    assert e.value.status_code == 504
+    assert e.value.detail["code"] == "ZPRP_UNREACHABLE"
+
+
+async def test_bad_password_is_terminal_401(monkeypatch):
+    class BadLogin(FakeZprp):
+        def handler(self, request):
+            if request.url.path == "/login.php":
+                self.calls.append("/login.php")
+                return httpx.Response(200, text="zle haslo")
+            return super().handler(request)
+
+    fake = BadLogin()
+    _use(monkeypatch, fake)
+    with pytest.raises(HTTPException) as e:
+        await _call(_req(wait=30))
+    assert e.value.status_code == 401
+    assert e.value.detail["code"] == "ZPRP_LOGIN"
+    assert fake.calls.count("/login.php") == 1

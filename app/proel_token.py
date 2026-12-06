@@ -135,10 +135,17 @@ def _season_values(html: str) -> List[str]:
 class _Terminal(Exception):
     """Odmowa, której ponawianie nie zmieni (złe hasło, mecz spoza listy)."""
 
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, code: str, message: str):
         super().__init__(message)
         self.status = status
+        self.code = code
         self.message = message
+
+
+def _fail(status: int, code: str, message: str) -> Tuple[int, Dict[str, Any]]:
+    """Odpowiedź błędu: `code` dla aplikacji (dobiera zdanie i wyjście),
+    `message` dla starszych wersji, które pokazują zdanie serwera."""
+    return status, {"code": code, "message": message}
 
 
 class _Transient(Exception):
@@ -222,7 +229,11 @@ async def _attempt(settings: Settings, user: str, password: str, judge: str,
             timeout=LOGIN_TIMEOUT,
         )
         if "/index.php" not in resp_login.url.path:
-            raise _Terminal(401, "Logowanie nie powiodło się")
+            raise _Terminal(
+                401,
+                "ZPRP_LOGIN",
+                "ZPRP nie przyjął loginu lub hasła konta zapisanego w aplikacji.",
+            )
         # Sesja powstaje w PRZEKIEROWANIU, a `resp_login` to już strona docelowa.
         client.cookies.update(resp_login.cookies)
 
@@ -260,6 +271,7 @@ async def _attempt(settings: Settings, user: str, password: str, judge: str,
         if cell is None:
             raise _Terminal(
                 404,
+                "NOT_ON_LIST",
                 "Tego meczu nie ma na Twojej liście w ZPRP - ProEla można "
                 "włączyć tylko z własnej obsady.",
             )
@@ -286,12 +298,16 @@ async def _run_job(settings: Settings, user: str, password: str, judge: str,
                 logger.info("match/proel %s: udane w podejściu %d", match_id, attempt)
             return 200, result
         except _Terminal as e:
-            return e.status, {"detail": e.message}
+            return _fail(e.status, e.code, e.message)
         except _ClickRefused as e:
             refusals += 1
             last = f"ZPRP nie przyjął zmiany ProEl: {e}"
             if refusals >= MAX_CLICK_REFUSALS:
-                return 502, {"detail": last}
+                return _fail(
+                    502,
+                    "ZPRP_REFUSED",
+                    "ZPRP odmówił włączenia ProEla przy tym meczu.",
+                )
         except _Transient as e:
             last = str(e)
         except Exception as e:  # zadanie nie może umrzeć po cichu
@@ -300,10 +316,12 @@ async def _run_job(settings: Settings, user: str, password: str, judge: str,
         logger.warning("match/proel %s: podejście %d nieudane (%s)", match_id, attempt, last)
         pause = min(2.0 * attempt, 8.0)
         if loop.time() + pause >= deadline:
-            return 504, {
-                "detail": "ZPRP nie odpowiada od dłuższej chwili - ProEla nie udało się "
-                "włączyć. Spróbuj ponownie za kilka minut.",
-            }
+            logger.warning("match/proel %s: koniec czasu po %d podejściach", match_id, attempt)
+            return _fail(
+                504,
+                "ZPRP_UNREACHABLE",
+                "Baza ZPRP nie odpowiada - nie da się teraz włączyć ProEla.",
+            )
         await asyncio.sleep(pause)
 
 
@@ -377,5 +395,5 @@ async def set_match_proel(
             },
         )
     if status != 200:
-        raise HTTPException(status, body.get("detail") or "Nie udało się zmienić ProEla")
+        raise HTTPException(status, body)
     return body
