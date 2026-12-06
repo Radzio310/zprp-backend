@@ -387,3 +387,53 @@ def preview_from_context(ctx: Mapping[str, Any]) -> Dict[str, Any]:
             break
     return {"sheet": _short(sheet.get("description"), 260), "verdict_text": _short(sheet.get("evaluation_status"), 120),
             "requester": _s(sheet.get("requester_name"), 120), "reviews": reviews, "has_video": bool(ctx.get("embed_url"))}
+
+
+_HOME = ("home_team", "home", "home_name", "team_home", "homeTeam", "host", "host_team", "team1", "home_club")
+_AWAY = ("away_team", "away", "away_name", "team_away", "awayTeam", "guest", "guest_team", "team2", "away_club")
+_SCORE_PAIRS = (("full_home", "full_away"), ("home_score", "away_score"), ("score_home", "score_away"),
+                ("goals_home", "goals_away"), ("home_goals", "away_goals"), ("homeScore", "awayScore"))
+_SCORE_RE = re.compile(r"^\s*(\d{1,3})\s*[:\-]\s*(\d{1,3})\s*$")
+
+
+def _name(v: Any) -> Optional[str]:
+    if isinstance(v, Mapping):
+        v = v.get("name") or v.get("full_name") or v.get("short_name") or v.get("label")
+    return _s(v, 120) if isinstance(v, str) and v.strip() else None
+
+
+def _score_of(m: Mapping[str, Any]) -> Optional[str]:
+    for a, b in _SCORE_PAIRS:
+        x, y = _i(m.get(a)), _i(m.get(b))
+        if x is not None and y is not None:
+            return f"{x}:{y}"
+    for key in ("score", "result", "final_score", "wynik"):
+        v = m.get(key)
+        if isinstance(v, Mapping):
+            got = _score_of(v) or _score_of({"full_home": v.get("home"), "full_away": v.get("away")})
+            if got:
+                return got
+        elif isinstance(v, str):
+            hit = _SCORE_RE.match(v)
+            if hit:
+                return f"{int(hit.group(1))}:{int(hit.group(2))}"
+    return None
+
+
+def match_view(body: Mapping[str, Any], row: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """Mecz klipu w jednym kształcie: drużyny, wynik, numer i data - z `match` portalu (nazwy pól różnią się),
+    a czego brak, z ostatniego wiersza listy Klipoteki (`row`). Herby dokłada warstwa wyżej."""
+    raw = body.get("match") if isinstance(body.get("match"), Mapping) else {}
+    m: Mapping[str, Any] = raw
+    pick = lambda keys: next((n for n in (_name(m.get(k)) for k in keys) if n), None)  # noqa: E731
+    row = row or {}
+    date = m.get("date") or m.get("game_date") or m.get("played_at") or m.get("start")
+    return {
+        "home_team": pick(_HOME) or _s(row.get("home_team"), 120),
+        "away_team": pick(_AWAY) or _s(row.get("away_team"), 120),
+        "score": _score_of(m) or _s(row.get("score"), 20),
+        "game_code": _s(m.get("game_code") or m.get("code") or m.get("match_code") or m.get("number"), 40) or _s(row.get("game_code"), 40),
+        "date": (_s(date, 40) or _s(row.get("date"), 40) or None),
+        "home_crest": None,
+        "away_crest": None,
+    }

@@ -177,6 +177,17 @@ def test_podglad_kafla_z_kontekstu():
     assert prev["reviews"][1]["text"].startswith("Za późno zatrzymany czas.") and len(prev["reviews"][1]["text"]) <= 220
 
 
+def test_mecz_klipu_w_jednym_ksztalcie():
+    # Różne nazwy pól portalu: obiekty drużyn, wynik jako para liczb albo napis.
+    a = KR.match_view({"match": {"home": {"name": "SPR Olkusz"}, "away": {"name": "SMS ZPRP I Płock"}, "home_score": 38, "away_score": 29, "code": "LCK/63"}})
+    assert (a["home_team"], a["away_team"], a["score"], a["game_code"]) == ("SPR Olkusz", "SMS ZPRP I Płock", "38:29", "LCK/63")
+    b = KR.match_view({"match": {"home_team": "KS Azoty", "result": "27 - 27"}})
+    assert b["score"] == "27:27" and b["away_team"] is None
+    # Brak `match` w kontekście: wszystko z ostatniego wiersza listy Klipoteki.
+    c = KR.match_view({}, {"home_team": "A", "away_team": "B", "game_code": "X/1", "date": "2026-12-04"})
+    assert (c["home_team"], c["away_team"], c["game_code"], c["date"], c["score"]) == ("A", "B", "X/1", "2026-12-04", None)
+
+
 def test_lista_dostaje_podglad_kadr_i_herby_w_tle(env):
     async def go():
         real = await actor(env, A)

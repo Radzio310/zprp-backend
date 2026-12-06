@@ -138,6 +138,8 @@ async def vl_list(response: Response, tab: str = "todo", season_id: Optional[int
         raise C.err(exc.status, exc.code, exc.message) from exc
     reply, scope = await _call(real, lambda cl, s, o: cl.vl_list(s, o, query))
     view = VR.list_view(reply.body)
+    if season_id is None and not favourite and not quiz and not video_tags and not educational_level:
+        await _sync_counts(real.judge_id, view["counts"])
     view["items"] = await _tiles(real, view["items"], solved=tab == "solved", q=q)
     return {**view, "connection_scope": scope}
 
@@ -218,7 +220,7 @@ async def _sync_activity(judge_id: str, solved_items: List[Dict[str, Any]], coun
         plan = VR.activity_plan(known, solved_items, _today())
         if plan:
             await C.database.execute_many(VA.insert(), [{"judge_id": judge_id, "created_at": C.now(), **p} for p in plan])
-        values = {"solved": stats["solved"], "todo": counts.get("todo") or 0, "full": stats["full"], "hits": stats["right"],
+        values = {"solved": VR.race_solved(counts, stats), "todo": counts.get("todo") or 0, "full": stats["full"], "hits": stats["right"],
                   "marks": stats["total"], "accuracy": stats["accuracy"], "updated_at": C.now()}
         if await C.one(select(VS.c.judge_id).where(VS.c.judge_id == judge_id)):
             await C.database.execute(update(VS).where(VS.c.judge_id == judge_id).values(**values))
@@ -226,6 +228,20 @@ async def _sync_activity(judge_id: str, solved_items: List[Dict[str, Any]], coun
             await C.database.execute(VS.insert().values(judge_id=judge_id, **values))
     except Exception:  # noqa: BLE001
         logger.warning("wideoteka: dziennik rozwiązań", exc_info=True)
+
+
+async def _sync_counts(judge_id: str, counts: Dict[str, int]) -> None:
+    """Liczby wyscigu z kazdego odczytu listy bez filtrow (te same, co liczniki zakladek). Nigdy nie rzuca."""
+    try:
+        if counts.get("solved") is None and counts.get("todo") is None:
+            return
+        values = {"solved": int(counts.get("solved") or 0), "todo": int(counts.get("todo") or 0), "updated_at": C.now()}
+        if await C.one(select(VS.c.judge_id).where(VS.c.judge_id == judge_id)):
+            await C.database.execute(update(VS).where(VS.c.judge_id == judge_id).values(**values))
+        else:
+            await C.database.execute(VS.insert().values(judge_id=judge_id, full=0, hits=0, marks=0, **values))
+    except Exception:  # noqa: BLE001
+        logger.warning("wideoteka: liczby wyscigu", exc_info=True)
 
 
 async def _heatmap(judge_id: str) -> Dict[str, Any]:

@@ -254,6 +254,12 @@ def stats(items: List[Mapping[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def race_solved(counts: Mapping[str, Any], st: Mapping[str, Any]) -> int:
+    """Rozwiazane do wyscigu = licznik zakladki „Rozwiazane” (z wlasnymi klipami bez wyniku), nie tylko ocenione."""
+    n = counts.get("solved")
+    return int(n) if n is not None else int(st.get("solved") or 0)
+
+
 # ─── Podpisane adresy klatek (obraz w <img> bez nagłówka autoryzacji) ───────
 
 

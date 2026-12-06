@@ -134,6 +134,7 @@ async def _context(real: Actor, clip_id: int) -> Dict[str, Any]:
         raise C.err(404, "CL_NOT_FOUND", KR.MSG_NOT_FOUND)
     reply = await _call(real, lambda cl, s, o: cl.cl_context(s, o, clip_id))
     ctx = KR.context_view(reply.body)
+    ctx["match_view"] = await _match_view(real.judge_id, clip_id, reply.body)
     await _store_preview(real.judge_id, clip_id, ctx)
     return {**ctx, "can_edit": KR.can_edit(ctx), "connection_scope": "personal"}
 
@@ -296,6 +297,30 @@ async def klip_thumb(clip_id: int, s: str = ""):
     if not url:
         return Response(status_code=404)
     return RedirectResponse(url, status_code=302, headers={"Cache-Control": "public, max-age=1800"})
+
+
+_MATCH_KEYS_LOGGED = False
+
+
+async def _match_view(judge_id: str, clip_id: int, body: Any) -> Dict[str, Any]:
+    """Mecz w jednym kształcie (drużyny, wynik, numer, data) + herby z bazy; brakujące pola z listy Klipoteki."""
+    global _MATCH_KEYS_LOGGED
+    body = body if isinstance(body, dict) else {}
+    if not _MATCH_KEYS_LOGGED and isinstance(body.get("match"), dict):
+        _MATCH_KEYS_LOGGED = True
+        logger.info("klipoteka: pola meczu w kontekście portalu: %s", sorted(str(k)[:40] for k in body["match"].keys())[:40])
+    row = None
+    try:
+        row = await C.one(select(KS).where(KS.c.judge_id == judge_id, KS.c.clip_id == clip_id))
+    except Exception:  # noqa: BLE001 - zapas z listy to dodatek
+        row = None
+    mv = KR.match_view(body, dict(row) if row else None)
+    try:
+        from app.mentor_bastion_search import attach_crests
+        await attach_crests([mv], (("home_team", "home_crest"), ("away_team", "away_crest")))
+    except Exception:  # noqa: BLE001
+        logger.warning("klipoteka: herby meczu nieudane", exc_info=True)
+    return mv
 
 
 async def _store_preview(judge_id: str, clip_id: int, ctx: Dict[str, Any]) -> None:

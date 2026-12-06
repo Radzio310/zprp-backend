@@ -406,6 +406,27 @@ def test_podsumowanie_dziennik_i_wyscig(env):
     assert people[B]["known"] is False and stranger[0] == 403
 
 
+def test_wyscig_liczy_jak_zakladki(env):
+    """Liczby wyscigu = liczniki zakladek z kazdego odczytu listy bez filtrow (z wlasnymi klipami bez wyniku)."""
+    async def go():
+        real = await actor(env, A)
+        env.fake.lists[f"personal-{A}"] = (200, {**SOLVED, "counts": {"todo": 121, "solved": 7}})
+        await env.vl.vl_summary(Response(), real=real)
+        one = await env.vl.pair_race(PAIR, await actor(env, B, which="mentor"))
+        env.fake.lists[f"personal-{A}"] = (200, {**TODO, "counts": {"todo": 120, "solved": 8}})
+        await lst(env, real)
+        two = await env.vl.pair_race(PAIR, await actor(env, B, which="mentor"))
+        env.fake.lists[f"personal-{A}"] = (200, {**TODO, "counts": {"todo": 3, "solved": 1}})
+        await lst(env, real, favourite=True)
+        three = await env.vl.pair_race(PAIR, await actor(env, B, which="mentor"))
+        return [{p["judge_id"]: p for p in r["people"]}[A] for r in (one, two, three)]
+
+    one, two, three = env.run(go)
+    assert (one["solved"], one["all"]) == (7, 128)
+    assert (two["solved"], two["todo"], two["all"]) == (8, 120, 128) and two["accuracy"] == one["accuracy"]
+    assert (three["solved"], three["all"]) == (8, 128)  # lista z filtrem nie rusza wyscigu
+
+
 def test_odpowiedz_z_bazy_trafia_do_dziennika(env):
     async def go():
         real = await actor(env, A)
