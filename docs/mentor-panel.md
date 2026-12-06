@@ -1107,6 +1107,17 @@ Zawsze OSOBISTE konto prawdziwego użytkownika (także admin); connector odmawia
   reclip_pending}, clip}` (klip odczytany po zapisie).
 - `POST /bastion/clips/{id}/agree {concurs_with_user_id, seq?, comment?, situationType?}` (zgoda z oceną z pary),
   `POST /bastion/clips/{id}/push` (moja propozycja dalej bez uzgodnienia) - ZAPISY, ta sama odpowiedź.
+- **Ponowne cięcie** (07.12.2026, jak `/game?bunny_item_id=…&at=…&supersedes=…` portalu). Kontekst ma `can_reclip`,
+  `range:{start_s, end_s}` (zakres klipu w pełnym meczu) i `superseded_by:{clip_id, clip_code}|null`; film źródłowy
+  (`source_bunny_item_id`) zna tylko serwer. `GET /bastion/clips/{id}/source?pair_id=` (no-store) -> `{embed_url (pełny
+  mecz, czasowy), duration_s, range, clip_code, proel}`; `proel` to lekka podpowiedź albo null: zdarzenia ProEla meczu
+  pary o tym samym numerze i dacie w oknie ±240 s od `sheet.game_sec` (`{events, half_minutes, break_minutes, clock,
+  game_sec, sync}`; `sync` = synchronizacja nagrania tego filmu Bastionu z pokoju meczu, wtedy wszystkie zdarzenia).
+  `POST /bastion/clips/{id}/reclip {start_s, end_s, draft?: ciało oceny}` - ZAPIS: najpierw szkic oceny (gdy formularz
+  otwarty), potem connector `POST /clip-library/reclip` -> portal `POST /api/game-submit {bunny_item_id,
+  supersedes_clip_id, clips:[{clipNumber:1, startTime, endTime}]}` (sam zakres; reszta z poprzedniej wersji). Zakres:
+  pełne sekundy, 2-300 s. Odpowiedź `{clip_id, clip_code, replaces, start_s, end_s}` nowej wersji. Bez pozwolenia
+  409 `CL_NO_RECLIP`.
 - Odmowy portalu: 409 `CL_CONFLICT` / 422 `CL_INVALID` / 410 `CL_GONE` z `portal_error` (np. `partner_proposed`,
   `with_partner`, `reclip_unconfirmed`) i `stale` (klient odświeża klip); komunikaty po polsku jak w portalu.
 - **Para**: `GET /pairs/{p}/bastion/clips-status` -> `{people:[{judge_id, name, photo_url, seen_at}], items:[{clip_id,

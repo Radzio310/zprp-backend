@@ -110,6 +110,7 @@ class FakeConnector:
         self.kctx = {}
         self.kwrite = {}
         self.thumb = (200, {"jpeg_b64": "SlBFRw==", "duration_s": 12.0})
+        self.play = (200, {"code": "OK", "embed_url": "https://iframe.mediadelivery.net/embed/1/full?token=S", "duration_s": 5400})
 
     def key(self, p):
         return "default" if p.get("scope") == "default" else f"personal-{p.get('judge_id')}"
@@ -144,6 +145,8 @@ class FakeConnector:
         if path.startswith("/clip-library/"):
             http, b = self.kwrite.get(path.rsplit("/", 1)[1], (200, {"status": "DRAFT"}))
             return httpx.Response(http, json=b)
+        if path == "/playback":
+            return httpx.Response(self.play[0], json=self.play[1])
         if path == "/video-library/frame":
             return httpx.Response(self.frame[0], content=self.frame[1], headers={"content-type": self.frame[2]})
         return httpx.Response(404, json={"error": "NOT_FOUND"})

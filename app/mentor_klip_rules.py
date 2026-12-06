@@ -9,7 +9,7 @@ w parze uzgadniają jedną ocenę (propozycja -> zgoda albo poprawka). Wszystko 
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 SECTIONS = ("", "my_action", "nominee", "editorial", "awaiting_expert", "in_progress", "done")
 EVALUABILITY = ("YES", "IMPOSSIBLE_OFFCAM", "IMPOSSIBLE_WRONGCLIP", "IMPOSSIBLE_OTHER")
@@ -276,7 +276,52 @@ def context_view(body: Mapping[str, Any]) -> Dict[str, Any]:
         "existing_review": existing, "other_reviews": others, "agree_target_user_id": _ident(body.get("agree_target_user_id")),
         "pair": pair_out, "pair_round": bool(body.get("pair_round")),
         "flow": _key(body.get("flow")),
+        # Ponowne cięcie (07.12.2026, ADR-0023 portalu): czy wolno, obecny zakres w pełnym meczu i nowsza wersja.
+        "can_reclip": bool(body.get("can_reclip")) and source_item(body) is not None and not body.get("superseded_by"),
+        "range": {"start_s": _i(clip.get("time_start_sec")), "end_s": _i(clip.get("time_end_sec"))},
+        "superseded_by": _superseded(body.get("superseded_by")),
     }
+
+
+def source_item(body: Mapping[str, Any]) -> Optional[int]:
+    """Film całego meczu, z którego wycięto klip (tylko serwer - klient nigdy go nie podaje)."""
+    v = _i(body.get("source_bunny_item_id"))
+    return v if v and 0 < v < 10**12 else None
+
+
+def _superseded(v: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(v, Mapping):
+        return None
+    cid = _i(v.get("clip_id"))
+    return {"clip_id": cid, "clip_code": _s(v.get("clip_code"), 40)} if cid else None
+
+
+RECLIP_MIN_S, RECLIP_MAX_S = 2, 300
+MSG_NO_RECLIP = "Tego klipu nie da się teraz przyciąć - Bastion nie pozwala na ponowne cięcie na tym etapie."
+
+
+def reclip_range(start_s: Any, end_s: Any, duration_s: Optional[int] = None) -> Tuple[int, int]:
+    """Nowy zakres jak w /game portalu: całe sekundy, 2-300 s, w granicach nagrania."""
+    for v in (start_s, end_s):
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            raise KlipRuleError("CL_INVALID", "Zakres klipu: podaj początek i koniec w pełnych sekundach.")
+    if duration_s and end_s > duration_s:
+        raise KlipRuleError("CL_INVALID", "Koniec klipu wychodzi poza nagranie meczu.")
+    if end_s - start_s < RECLIP_MIN_S:
+        raise KlipRuleError("CL_INVALID", f"Klip musi trwać co najmniej {RECLIP_MIN_S} s.")
+    if end_s - start_s > RECLIP_MAX_S:
+        raise KlipRuleError("CL_INVALID", f"Klip może trwać najwyżej {RECLIP_MAX_S // 60} min.")
+    return start_s, end_s
+
+
+def reclip_result(body: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """Nowa wersja z odpowiedzi /api/game-submit: `{clip_id, clip_code}` albo None (odpowiedź bez numeru)."""
+    ids = body.get("clip_ids") if isinstance(body.get("clip_ids"), list) else []
+    codes = body.get("clip_codes") if isinstance(body.get("clip_codes"), list) else []
+    cid = _i(ids[0]) if ids else None
+    if not cid:
+        return None
+    return {"clip_id": cid, "clip_code": _s(codes[0], 40) if codes else None}
 
 
 def can_edit(ctx: Mapping[str, Any]) -> bool:
@@ -437,3 +482,58 @@ def match_view(body: Mapping[str, Any], row: Optional[Mapping[str, Any]] = None)
         "home_crest": None,
         "away_crest": None,
     }
+
+
+# --- Podpowiedź z ProEla przy przycinaniu (07.12.2026) ---
+# Lekka sugestia: zdarzenia protokołu meczu wokół czasu z arkusza. Mecz pary to ten sam numer i ta sama data
+# co mecz klipu (numer nie jest kluczem między sezonami - bez zgodnej daty nic nie podpowiadamy).
+
+PROEL_KINDS = ("penalty", "card", "seven", "goal", "timeout")
+PROEL_WINDOW_S = 240
+
+
+def _norm_code(v: Any) -> str:
+    return "".join(str(v or "").split()).upper()
+
+
+def pick_card(cards: List[Mapping[str, Any]], game_code: Optional[str], date: Optional[str]) -> Optional[Mapping[str, Any]]:
+    """Mecz pary dla klipu: zgodny numer i data (±1 dzień na strefę czasu). Bez daty klipu - tylko jedyny taki numer."""
+    code = _norm_code(game_code)
+    if not code:
+        return None
+    same = [c for c in cards if _norm_code(c.get("match_code")) == code]
+    day = str(date or "")[:10]
+    if not day:
+        return same[0] if len(same) == 1 else None
+    from datetime import date as _d
+
+    try:
+        want = _d.fromisoformat(day)
+    except ValueError:
+        return None
+    for c in same:
+        try:
+            got = _d.fromisoformat(str(c.get("scheduled_at") or "")[:10])
+        except ValueError:
+            continue
+        if abs((got - want).days) <= 1:
+            return c
+    return None
+
+
+def proel_hint(timeline: Mapping[str, Any], game_sec: Optional[int], sync: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Oś ProEla przycięta do okolicy czasu z arkusza (z synchronizacją nagrania - cała). Brak punktu zaczepienia = None."""
+    if not timeline.get("available") or (game_sec is None and not sync):
+        return None
+    events = []
+    for e in timeline.get("events") or []:
+        if not isinstance(e, Mapping) or e.get("kind") not in PROEL_KINDS or _i(e.get("match_ms")) is None:
+            continue
+        if game_sec is not None and abs(_i(e["match_ms"]) / 1000 - game_sec) > PROEL_WINDOW_S:
+            continue
+        events.append(dict(e))
+    if not events:
+        return None
+    return {"events": events[:200], "half_minutes": timeline.get("half_minutes") or 30,
+            "break_minutes": timeline.get("break_minutes") or 10, "teams": timeline.get("teams") or {},
+            "clock": timeline.get("clock"), "available": True, "game_sec": game_sec, "sync": dict(sync) if sync else None}

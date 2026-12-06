@@ -408,10 +408,11 @@ class Service:
         return {**clip_library.sanitize_context(body, self.s.embed_host_suffixes), "connection": key}
 
     async def cl_write(self, scope: str, judge_id: str | None, what: str, payload: dict) -> dict:
-        """ZAPIS w portalu (ocena / zgoda / wyslanie bez uzgodnienia). Tylko konto osobiste."""
+        """ZAPIS w portalu (ocena / zgoda / wyslanie bez uzgodnienia / ponowne ciecie). Tylko konto osobiste."""
         if scope != "personal":
             raise ConnectorError("CL_PERSONAL_ONLY", 403)
-        path = {"review": "/api/clip-review", "agree": "/api/clip-agree", "push": "/api/clip-proposal-push"}[what]
+        path = {"review": "/api/clip-review", "agree": "/api/clip-agree", "push": "/api/clip-proposal-push",
+                "reclip": "/api/game-submit"}[what]
         body, key = await self._cl(scope, judge_id, "POST", f"{self.s.portal_base_url}{path}", body=payload)
         return {**body, "connection": key}
 

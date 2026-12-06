@@ -228,6 +228,103 @@ async def klip_push(clip_id: int, response: Response, real: Actor = Depends(base
     return await _after_write(real, clip_id, {"status": "FINAL", **reply.body}, "bez-uzgodnienia")
 
 
+# ─── Ponowne cięcie (07.12.2026) ────────────────────────────────────────────
+# Jak `/game?bunny_item_id=…&at=…&supersedes=…` portalu: pełny mecz, z którego wycięto klip, nowy zakres i
+# `POST /api/game-submit {supersedes_clip_id}`. Film źródłowy i pozwolenie bierzemy z kontekstu klipu (serwer),
+# nigdy od klienta. Przed cięciem - jak strona klipu - zapisuje się szkic oceny, żeby nic z formularza nie zginęło.
+
+
+async def _reclip_source(real: Actor, clip_id: int, body: Optional[Dict[str, Any]] = None) -> Tuple[Dict[str, Any], int]:
+    if not 0 < clip_id < 10**12:
+        raise C.err(404, "CL_NOT_FOUND", KR.MSG_NOT_FOUND)
+    if body is None:
+        body = (await _call(real, lambda cl, s, o: cl.cl_context(s, o, clip_id))).body
+    ctx = KR.context_view(body)
+    item = KR.source_item(body)
+    if not ctx.get("can_reclip") or not item:
+        raise C.err(409, "CL_NO_RECLIP", KR.MSG_NO_RECLIP)
+    return ctx, item
+
+
+async def _proel_hint(real: Actor, pair_id: str, item: int, ctx: Dict[str, Any], raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Oś ProEla meczu pary, z którego jest klip (+ synchronizacja nagrania tego filmu Bastionu, gdy para ją ma).
+    Dodatek: każdy błąd = brak podpowiedzi, nigdy błąd przycinania."""
+    if not pair_id:
+        return None
+    try:
+        from app.db import mentor_match_videos as MV
+        from app.mentor_panel import _timeline
+        from app.mentor_proel_link import timeline_target
+
+        pctx = await C.pair_context(pair_id, real)
+        mv = KR.match_view(raw)
+        card = KR.pick_card(await C.pair_match_cards(pctx["judge_ids"]), mv.get("game_code"), mv.get("date"))
+        if not card:
+            return None
+        target = await timeline_target(pctx, card)
+        timeline = await _timeline(target["match_id"], target["code"], trusted=target["trusted"], owner_ids=target["owner_ids"])
+        rec = await C.one(select(MV.c.sync_json).where(MV.c.match_id == str(card.get("match_id")), MV.c.external_id == str(item),
+                                                       MV.c.deleted_at.is_(None), MV.c.sync_json.is_not(None)))
+        sync = R.json_value(rec.get("sync_json"), None) if rec else None
+        return KR.proel_hint(timeline, (ctx.get("sheet") or {}).get("game_sec"), sync if isinstance(sync, dict) else None)
+    except Exception:  # noqa: BLE001 - podpowiedź to dodatek
+        logger.warning("klipoteka: podpowiedz ProEla nieczytelna", exc_info=True)
+        return None
+
+
+@router.get("/bastion/clips/{clip_id}/source")
+async def klip_source(clip_id: int, response: Response, pair_id: str = "", real: Actor = Depends(base_actor)):
+    """Pełny mecz do przycięcia klipu: `{embed_url, duration_s, range:{start_s,end_s}, clip_code, proel}`. embed_url
+    czasowy. `proel` (lekka podpowiedź, może być null): zdarzenia protokołu wokół czasu z arkusza i - gdy para ma
+    to nagranie w pokoju meczu - jego synchronizacja; klient liczy z tego sekundę filmu tą samą arytmetyką co pokój."""
+    response.headers["Cache-Control"] = "no-store"
+    raw = await _call(real, lambda cl, s, o: cl.cl_context(s, o, clip_id)) if 0 < clip_id < 10**12 else None
+    ctx, item = await _reclip_source(real, clip_id, raw.body if raw else None)
+    reply = await _call(real, lambda cl, s, o: cl.playback(s, o, item))
+    embed = reply.body.get("embed_url")
+    if not isinstance(embed, str) or not embed.startswith("https://"):
+        raise MB._unavailable("no_embed")
+    dur = KR._i(reply.body.get("duration_s"))
+    proel = await _proel_hint(real, pair_id, item, ctx, raw.body if raw else {})
+    return {"clip_id": clip_id, "clip_code": ctx.get("clip_code"), "embed_url": embed,
+            "duration_s": dur if dur and dur > 0 else None, "range": ctx.get("range"), "proel": proel,
+            "connection_scope": "personal"}
+
+
+class ReclipBody(BaseModel):
+    start_s: int
+    end_s: int
+    draft: Optional[ReviewBody] = None
+
+
+@router.post("/bastion/clips/{clip_id}/reclip")
+async def klip_reclip(clip_id: int, body: ReclipBody, response: Response, real: Actor = Depends(base_actor)):
+    """ZAPIS w Bastionie: ponowne cięcie. Najpierw (gdy podany i formularz otwarty) szkic oceny, potem nowa wersja
+    klipu z nowym zakresem. Zwraca `{clip_id, clip_code}` nowej wersji."""
+    response.headers["Cache-Control"] = "no-store"
+    ctx, item = await _reclip_source(real, clip_id)
+    try:
+        start, end = KR.reclip_range(body.start_s, body.end_s)
+    except KR.KlipRuleError as exc:
+        raise C.err(exc.status, exc.code, exc.message) from exc
+    if body.draft is not None and ctx.get("review_form") == "nominee" and KR.can_edit(ctx):
+        try:
+            payload = KR.review_body(clip_id, {**body.draft.model_dump(), "mode": "draft"},
+                                     range_asked=bool(ctx.get("range_asked")))
+        except KR.KlipRuleError:
+            payload = None  # szkic niekompletny - cięcie i tak idzie (strona portalu pyta wtedy o zgodę)
+        if payload:
+            await _call(real, lambda cl, s, o: cl.cl_write(s, o, "review", payload))
+    reply = await _call(real, lambda cl, s, o: cl.cl_write(s, o, "reclip", {"clip_id": clip_id, "bunny_item_id": item,
+                                                                         "start_s": start, "end_s": end}))
+    out = KR.reclip_result(reply.body)
+    logger.info("klipoteka: ciecie judge=%s clip=%s -> %s (%s-%s s)", real.judge_id, clip_id,
+                out and out.get("clip_id"), start, end)
+    if not out:
+        raise MB._unavailable("reclip_no_id")
+    return {**out, "replaces": clip_id, "start_s": start, "end_s": end}
+
+
 # ─── Para: stan klipów obu stron ────────────────────────────────────────────
 
 

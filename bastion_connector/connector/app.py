@@ -17,7 +17,7 @@ from .config import Settings
 from .service import ConnectorError, Service
 from .tickets import TicketError
 from .urlrules import JUDGE_ID_RE, origin_allowed, parse_game_url
-from .clip_library import ClError, agree_body as cl_agree_body, list_params as cl_list_params, review_body as cl_review_body
+from .clip_library import ClError, agree_body as cl_agree_body, list_params as cl_list_params, reclip_body as cl_reclip_body, review_body as cl_review_body
 from .video_library import VlError, list_params as vl_list_params
 
 settings = Settings.from_env()
@@ -451,6 +451,14 @@ async def cl_push(body: ClWriteIn):
         raise ConnectorError("BAD_CLIP_ID", 400)
     return JSONResponse(await svc.cl_write(body.scope, body.judge_id, "push", {"clip_id": clip_id}),
                         headers={"Cache-Control": "no-store"})
+
+
+@app.post("/clip-library/reclip", dependencies=[Depends(auth)])
+async def cl_reclip(body: ClWriteIn):
+    """ZAPIS w portalu: ponowne ciecie klipu (nowa wersja z nowym zakresem z pelnego meczu). Tylko konto osobiste."""
+    _cl_write_scope(body)
+    payload = _cl_try(cl_reclip_body, body.body)
+    return JSONResponse(await svc.cl_write(body.scope, body.judge_id, "reclip", payload), headers={"Cache-Control": "no-store"})
 
 
 @app.websocket("/ws/login/{attempt_id}")

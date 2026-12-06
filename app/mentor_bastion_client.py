@@ -254,11 +254,12 @@ class ConnectorClient:
         return await self.request("POST", "/clip-library/thumb", json=body, timeout=80.0)
 
     async def cl_write(self, scope: str, judge_id: Optional[str], what: str, body: Dict[str, Any]) -> Reply:
-        """ZAPIS w portalu: `review` (szkic / wysłanie / do uzgodnienia), `agree` (zgoda), `push` (bez uzgodnienia)."""
-        if what not in ("review", "agree", "push"):
+        """ZAPIS w portalu: `review` (szkic / wysłanie / do uzgodnienia), `agree` (zgoda), `push` (bez uzgodnienia),
+        `reclip` (ponowne cięcie: nowa wersja klipu z nowym zakresem)."""
+        if what not in ("review", "agree", "push", "reclip"):
             raise ValueError(what)
         return await self.request("POST", f"/clip-library/{what}", json={**_scope_params(scope, judge_id), "body": body},
-                                  timeout=25.0)
+                                  timeout=45.0 if what == "reclip" else 25.0)
 
 def _scope_params(scope: str, judge_id: Optional[str]) -> Dict[str, Any]:
     params: Dict[str, Any] = {"scope": scope}

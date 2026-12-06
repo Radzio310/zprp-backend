@@ -83,3 +83,18 @@ def test_writes_refuse_default_scope():
     with pytest.raises(ConnectorError) as e:
         asyncio.run(svc.cl_write("default", None, "review", {"clip_id": 1}))
     assert e.value.code == "CL_PERSONAL_ONLY"
+
+
+def test_reclip_body_range_only():
+    b = cl.reclip_body({"clip_id": 812, "bunny_item_id": 4401, "start_s": 3600, "end_s": 3725, "comment": "x"})
+    assert b["clips"] == [{"clipNumber": 1, "startTime": "1:00:00", "endTime": "1:02:05"}]
+    b = cl.reclip_body({"clip_id": 812, "bunny_item_id": 4401, "start_s": 61, "end_s": 75})
+    assert b == {"bunny_item_id": 4401, "supersedes_clip_id": 812, "clips": [{"clipNumber": 1, "startTime": "1:01", "endTime": "1:15"}]}
+
+
+@pytest.mark.parametrize("bad", [dict(start_s=10, end_s=11), dict(start_s=10, end_s=400), dict(start_s=1.5, end_s=9),
+                                 dict(start_s=-1, end_s=9), dict(clip_id=0), dict(bunny_item_id="x")])
+def test_reclip_body_rejects(bad):
+    raw = {"clip_id": 812, "bunny_item_id": 4401, "start_s": 61, "end_s": 75, **bad}
+    with pytest.raises(cl.ClError):
+        cl.reclip_body(raw)

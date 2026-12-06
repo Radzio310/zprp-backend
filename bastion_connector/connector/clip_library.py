@@ -13,6 +13,9 @@ Kontrakt z publicznych /static/clip_library.js i /static/clip.js (06.12.2026; we
        finalize=false = szkic (edytowalny), finalize=true = wyslanie do oceny (blokuje), propose = do uzgodnienia w parze.
   POST /api/clip-agree {clip_id, concurs_with_user_id, seq?, comment?, situationType?} - zgoda z ocena z pary.
   POST /api/clip-proposal-push {clip_id} - wlasna propozycja dalej bez uzgodnienia.
+  POST /api/game-submit {bunny_item_id, supersedes_clip_id, clips:[{clipNumber:1, startTime, endTime}]} - ponowne
+       ciecie (ADR-0023 portalu, /static/game.js 07.12.2026): nowa wersja klipu z samym nowym zakresem, reszta
+       (adresat, opis, klasyfikacja, oceny) z wersji poprzedniej -> {clip_codes, clip_ids}.
 
 Odmowy portalu niosa `error` (np. partner_proposed, with_partner, reclip_unconfirmed) - connector przekazuje
 sam klucz i krotki komunikat, nic wiecej. ZAPISY tylko kontem osobistym (decyzja wlasciciela 06.12.2026)."""
@@ -22,6 +25,7 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
+from . import clips as _clips
 from .urlrules import embed_url_ok
 
 KEY_RE = re.compile(r"^[A-Za-z0-9_]{1,40}$")
@@ -126,6 +130,18 @@ def review_body(raw: dict) -> dict:
     return body
 
 
+def reclip_body(raw: dict) -> dict:
+    """Cialo /api/game-submit ponownego ciecia: tylko zakres (calkowite sekundy, 2-300 s) i klip, ktory zastepuje."""
+    clip_id = _id(raw.get("clip_id"))
+    item = _id(raw.get("bunny_item_id"))
+    try:
+        start, end = _clips.validate_range(raw.get("start_s"), raw.get("end_s"))
+    except _clips.ClipError as e:
+        raise ClError("CL_INVALID", 422, e.detail or e.code) from e
+    return {"bunny_item_id": item, "supersedes_clip_id": clip_id,
+            "clips": [{"clipNumber": 1, "startTime": _clips.clock(start), "endTime": _clips.clock(end)}]}
+
+
 def _ident(v: Any) -> Any:
     if isinstance(v, bool) or not isinstance(v, (int, str)) or len(str(v)) > 40 or not KEY_RE.match(str(v)):
         raise ClError("CL_INVALID", 422, "user_id")
@@ -175,7 +191,7 @@ def refusal(body: Any) -> tuple[str | None, str | None]:
 def classify(status: int, body: Any) -> str:
     if status == 200:
         return "OK" if isinstance(body, dict) else "BASTION_BAD_RESPONSE"
-    return {401: "BASTION_AUTH_REQUIRED", 403: "BASTION_RESOURCE_FORBIDDEN", 404: "CL_NOT_FOUND",
+    return {400: "CL_INVALID", 401: "BASTION_AUTH_REQUIRED", 403: "BASTION_RESOURCE_FORBIDDEN", 404: "CL_NOT_FOUND",
             409: "CL_CONFLICT", 410: "CL_GONE", 422: "CL_INVALID", 429: "BASTION_RATE_LIMITED"}.get(status, "BASTION_UNAVAILABLE")
 
 

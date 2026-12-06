@@ -211,3 +211,62 @@ def test_lista_dostaje_podglad_kadr_i_herby_w_tle(env):
     tile = second["items"][0]
     assert tile["preview"]["sheet"] == "Faul na rozgrywającym" and tile["preview"]["reviews"][0]["decision"] == "BAD"
     assert tile["thumb_url"].startswith("/mentor-panel/bastion/clip-thumb/")
+
+
+RECUT = {**CTX, "can_reclip": True, "source_bunny_item_id": 6852,
+         "clip": {**CTX["clip"], "time_start_sec": 3995, "time_end_sec": 4010}}
+
+
+def test_kontekst_z_zakresem_i_zrodlem_tylko_na_serwerze():
+    v = KR.context_view(RECUT)
+    assert v["can_reclip"] and v["range"] == {"start_s": 3995, "end_s": 4010} and v["superseded_by"] is None
+    assert "source_bunny_item_id" not in v and KR.source_item(RECUT) == 6852
+    assert not KR.context_view({**RECUT, "source_bunny_item_id": None})["can_reclip"]
+    sup = KR.context_view({**RECUT, "superseded_by": {"clip_id": 2600, "clip_code": "E3821_1b"}})
+    assert not sup["can_reclip"] and sup["superseded_by"] == {"clip_id": 2600, "clip_code": "E3821_1b"}
+
+
+@pytest.mark.parametrize("bad", [(10, 11), (10, 400), (-1, 5), (True, 9)])
+def test_zakres_ciecia_odrzuca(bad):
+    with pytest.raises(KR.KlipRuleError):
+        KR.reclip_range(*bad)
+
+
+def test_ponowne_ciecie_jak_portal(env):
+    async def go():
+        real = await actor(env, A)
+        env.fake.kctx[f"personal-{A}"] = (200, RECUT)
+        src = await env.klip.klip_source(3821, Response(), real=real)
+        env.fake.kwrite["reclip"] = (200, {"clip_codes": ["E3821_1b"], "clip_ids": [2601]})
+        draft = {k: v for k, v in YES.items() if k != "reclip"}
+        out = await env.klip.klip_reclip(3821, env.klip.ReclipBody(start_s=3993, end_s=4008, draft=draft), Response(), real=real)
+        writes = [(c[1], c[2]["body"]) for c in env.fake.calls if c[1] in ("/clip-library/review", "/clip-library/reclip")]
+        bad = await denied(env.klip.klip_reclip(3821, env.klip.ReclipBody(start_s=3993, end_s=3994), Response(), real=real))
+        env.fake.kctx[f"personal-{A}"] = (200, {**RECUT, "can_reclip": False})
+        no = await denied(env.klip.klip_reclip(3821, env.klip.ReclipBody(start_s=3993, end_s=4008), Response(), real=real))
+        no_src = await denied(env.klip.klip_source(3821, Response(), real=real))
+        return src, out, writes, bad, no, no_src
+
+    src, out, writes, bad, no, no_src = env.run(go)
+    assert src["embed_url"].endswith("full?token=S") and src["duration_s"] == 5400 and src["range"]["start_s"] == 3995
+    assert out == {"clip_id": 2601, "clip_code": "E3821_1b", "replaces": 3821, "start_s": 3993, "end_s": 4008}
+    assert writes[0][0] == "/clip-library/review" and writes[0][1]["finalize"] is False  # najpierw szkic, jak portal
+    assert writes[1] == ("/clip-library/reclip", {"clip_id": 3821, "bunny_item_id": 6852, "start_s": 3993, "end_s": 4008})
+    assert bad[:2] == (422, "CL_INVALID") and no[:2] == (409, "CL_NO_RECLIP") and no_src[:2] == (409, "CL_NO_RECLIP")
+
+
+def test_podpowiedz_proel_tylko_dla_zgodnego_meczu_i_w_okolicy():
+    cards = [{"match_id": "1", "match_code": "LCK/63", "scheduled_at": "2025-12-04T18:00:00+00:00"},
+             {"match_id": "2", "match_code": " LCK/63", "scheduled_at": "2026-12-04T18:00:00+00:00"}]
+    assert KR.pick_card(cards, "LCK/63", "2026-12-04")["match_id"] == "2"
+    assert KR.pick_card(cards, "lck/63", "2026-12-05")["match_id"] == "2"  # strefa czasu
+    assert KR.pick_card(cards, "LCK/63", "2024-01-01") is None and KR.pick_card(cards, "LCK/63", None) is None
+    tl = {"available": True, "events": [
+        {"key": "a", "kind": "penalty", "match_ms": 2526000, "half": 2, "label": "2 min"},
+        {"key": "b", "kind": "goal", "match_ms": 2300000, "half": 2, "label": "Gol"},
+        {"key": "c", "kind": "goal", "match_ms": 600000, "half": 1, "label": "Gol"},
+        {"key": "d", "kind": "sub", "match_ms": 2520000, "half": 2, "label": "x"}]}
+    h = KR.proel_hint(tl, 2526, None)
+    assert [e["key"] for e in h["events"]] == ["a", "b"] and h["sync"] is None
+    assert len(KR.proel_hint(tl, None, {"match_start_s": 30})["events"]) == 3
+    assert KR.proel_hint(tl, None, None) is None and KR.proel_hint({"available": False}, 2526, None) is None
