@@ -17,6 +17,7 @@ from .config import Settings
 from .service import ConnectorError, Service
 from .tickets import TicketError
 from .urlrules import JUDGE_ID_RE, origin_allowed, parse_game_url
+from .clip_library import ClError, agree_body as cl_agree_body, list_params as cl_list_params, review_body as cl_review_body
 from .video_library import VlError, list_params as vl_list_params
 
 settings = Settings.from_env()
@@ -356,6 +357,91 @@ async def vl_favourite(body: VlFavouriteIn):
         raise ConnectorError("BAD_CLIP_ID", 400)
     res = await svc.vl_favourite(body.scope, body.judge_id, body.clip_id, body.favourite)
     return JSONResponse(res, headers={"Cache-Control": "no-store"})
+
+
+class VlThumbIn(BaseModel):
+    scope: str
+    judge_id: str | None = None
+    clip_id: int
+
+
+@app.post("/video-library/thumb", dependencies=[Depends(auth)])
+async def vl_thumb(body: VlThumbIn):
+    """Miniatura klipu Wideoteki (klatka z polowy klipu). Tylko odczyt w portalu."""
+    _scope(body.scope, body.judge_id)
+    if not 0 < body.clip_id < 10**12:
+        raise ConnectorError("BAD_CLIP_ID", 400)
+    return JSONResponse(await svc.vl_thumb(body.scope, body.judge_id, body.clip_id), headers={"Cache-Control": "no-store"})
+
+
+# ---------- Klipoteka (clip_library portalu) ----------
+def _cl_try(fn, *a):
+    try:
+        return fn(*a)
+    except ClError as e:
+        raise ConnectorError(e.code, e.status, e.detail) from e
+
+
+@app.get("/clip-library", dependencies=[Depends(auth)])
+async def cl_list(scope: str, judge_id: str | None = None, section: str = "", season_id: int | None = None, q: str = "",
+                  offset: int = 0, limit: int = 50, new_only: bool = False,
+                  scope_f: list[str] = Query(default=[], alias="scope_filter"),
+                  situation_type: list[str] = Query(default=[]), video_tags: list[str] = Query(default=[]),
+                  done_state: list[str] = Query(default=[]), my_task: list[str] = Query(default=[])):
+    """Lista Klipoteki sesja polaczenia (wiersze widoczne dla tego konta). Tylko odczyt."""
+    _scope(scope, judge_id)
+    multi = {"scope": scope_f, "situation_type": situation_type, "video_tags": video_tags, "done_state": done_state,
+             "my_task": my_task}
+    params = _cl_try(cl_list_params, section, season_id, q, offset, limit, multi, new_only)
+    return JSONResponse(await svc.cl_list(scope, judge_id, params), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/clip-library/context", dependencies=[Depends(auth)])
+async def cl_context(scope: str, clip_id: int, judge_id: str | None = None):
+    """Kontekst klipu (arkusz, formularz, wlasna ocena, para). Tylko odczyt."""
+    _scope(scope, judge_id)
+    if not 0 < clip_id < 10**12:
+        raise ConnectorError("BAD_CLIP_ID", 400)
+    return JSONResponse(await svc.cl_context(scope, judge_id, clip_id), headers={"Cache-Control": "no-store"})
+
+
+class ClWriteIn(BaseModel):
+    scope: str
+    judge_id: str | None = None
+    body: dict
+
+
+def _cl_write_scope(body: ClWriteIn) -> None:
+    _scope(body.scope, body.judge_id)
+    if body.scope != "personal":
+        raise ConnectorError("CL_PERSONAL_ONLY", 403)
+
+
+@app.post("/clip-library/review", dependencies=[Depends(auth)])
+async def cl_review(body: ClWriteIn):
+    """ZAPIS w portalu: ocena nominowanego (szkic, wyslanie do oceny albo do uzgodnienia w parze). Tylko konto osobiste."""
+    _cl_write_scope(body)
+    payload = _cl_try(cl_review_body, body.body)
+    return JSONResponse(await svc.cl_write(body.scope, body.judge_id, "review", payload), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/clip-library/agree", dependencies=[Depends(auth)])
+async def cl_agree(body: ClWriteIn):
+    """ZAPIS w portalu: zgoda z ocena z pary (albo z ocena innej osoby). Tylko konto osobiste."""
+    _cl_write_scope(body)
+    payload = _cl_try(cl_agree_body, body.body)
+    return JSONResponse(await svc.cl_write(body.scope, body.judge_id, "agree", payload), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/clip-library/push", dependencies=[Depends(auth)])
+async def cl_push(body: ClWriteIn):
+    """ZAPIS w portalu: wlasna propozycja dalej bez uzgodnienia w parze. Tylko konto osobiste."""
+    _cl_write_scope(body)
+    clip_id = body.body.get("clip_id")
+    if isinstance(clip_id, bool) or not isinstance(clip_id, int) or not 0 < clip_id < 10**12:
+        raise ConnectorError("BAD_CLIP_ID", 400)
+    return JSONResponse(await svc.cl_write(body.scope, body.judge_id, "push", {"clip_id": clip_id}),
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.websocket("/ws/login/{attempt_id}")

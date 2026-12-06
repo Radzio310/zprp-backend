@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-from . import attempts_store, clips, crypto, tickets, video_library
+from . import attempts_store, clip_library, clips, crypto, tickets, video_library
 from .attempts_store import AttemptStore
 from .bastion import GameResult, fetch_game_context, fetch_games, normalize_games
 from .config import Settings
@@ -324,6 +324,67 @@ class Service:
             raise
         return out["data"], out["ctype"]
 
+    async def vl_thumb(self, scope: str, judge_id: str | None, clip_id: int) -> dict:
+        """Miniatura klipu Wideoteki: klatka z polowy klipu (odczyt klipu + odtwarzacz Bunny, jak miniatury kaset).
+        Zwraca JPEG w base64 albo BASTION_FRAME_FAILED (BAZA ponowi pozniej)."""
+        if not hasattr(self, "_frame_sem"):
+            self._frame_sem = asyncio.Semaphore(1)
+        clip = await self.vl_clip(scope, judge_id, clip_id)
+        embed = (clip.get("video") or {}).get("embed_url") if isinstance(clip.get("video"), dict) else None
+        if not embed:
+            raise ConnectorError("BASTION_NO_EMBED", 404)
+        loaded = self.store.load(conn_key_for(scope, judge_id))
+        if loaded is None:
+            raise ConnectorError("BASTION_NOT_CONNECTED", 409)
+        state, _meta = loaded
+        async with self._frame_sem:
+            jpeg, at, duration = await self._frame_capture(state, embed, None, at_ratio=0.45)
+        if not jpeg or len(jpeg) < 1000:
+            raise ConnectorError("BASTION_FRAME_FAILED", 502, "screenshot:pusta klatka")
+        return {"jpeg_b64": base64.b64encode(jpeg).decode("ascii"), "at_s": round(at, 1), "duration_s": round(duration, 1),
+                "bytes": len(jpeg)}
+
+    # ---------- Klipoteka (clip_library portalu) ----------
+    async def _cl(self, scope: str, judge_id: str | None, method: str, url: str, params=None, body=None,
+                  _renewed: bool = False):
+        """Jedno wywolanie Klipoteki sesja polaczenia; 401 = cicha odnowa i jedna powtorka (401 = zapis nieprzyjety).
+        Odmowa portalu wraca jako ConnectorError z `detail` {portal_error, message} (bez innych pol)."""
+        key = conn_key_for(scope, judge_id)
+        req, state, meta = await self._with_state_request(key)
+        try:
+            _code, http, data = await video_library.call(req, method, url, params, body)
+            code = "BASTION_UNAVAILABLE" if http is None else clip_library.classify(http, data)
+            if code not in ("BASTION_AUTH_REQUIRED", "BASTION_UNAVAILABLE", "BASTION_RATE_LIMITED"):
+                await self._persist_if_changed(req, key, state, meta)
+            elif code == "BASTION_AUTH_REQUIRED":
+                self.store.touch_meta(key, last_error_code=code, auth_lost_at=now_iso())
+        finally:
+            await req.dispose()
+        if code == "BASTION_AUTH_REQUIRED" and not _renewed and await self.renew(key):
+            return await self._cl(scope, judge_id, method, url, params, body, _renewed=True)
+        if code != "OK":
+            err, msg = clip_library.refusal(data)
+            detail = {"portal_error": err, "message": msg} if (err or msg) else (f"http {http}" if http else None)
+            raise ConnectorError(code, clip_library.HTTP.get(code, 503), detail)
+        return data, key
+
+    async def cl_list(self, scope: str, judge_id: str | None, params: list[tuple[str, str]]) -> dict:
+        body, key = await self._cl(scope, judge_id, "GET", f"{self.s.portal_base_url}/api/clips", params)
+        return {**body, "connection": key}
+
+    async def cl_context(self, scope: str, judge_id: str | None, clip_id: int) -> dict:
+        body, key = await self._cl(scope, judge_id, "GET", f"{self.s.portal_base_url}/api/clip-context",
+                                   [("clip_id", str(clip_id))])
+        return {**clip_library.sanitize_context(body, self.s.embed_host_suffixes), "connection": key}
+
+    async def cl_write(self, scope: str, judge_id: str | None, what: str, payload: dict) -> dict:
+        """ZAPIS w portalu (ocena / zgoda / wyslanie bez uzgodnienia). Tylko konto osobiste."""
+        if scope != "personal":
+            raise ConnectorError("CL_PERSONAL_ONLY", 403)
+        path = {"review": "/api/clip-review", "agree": "/api/clip-agree", "push": "/api/clip-proposal-push"}[what]
+        body, key = await self._cl(scope, judge_id, "POST", f"{self.s.portal_base_url}{path}", body=payload)
+        return {**body, "connection": key}
+
     # ---------- P8: ciecie klipu i pobranie MP4 (sesja tego polaczenia) ----------
     async def _persist_if_changed(self, req, key: str, state: dict, meta: dict) -> None:
         fresh = filter_state_to_host(await req.storage_state(), self.s.portal_host)
@@ -521,7 +582,7 @@ class Service:
             raise ConnectorError("BASTION_FRAME_FAILED", 502, "screenshot:pusta klatka")
         return {"jpeg_b64": base64.b64encode(jpeg).decode("ascii"), "at_s": round(at, 1), "duration_s": int(duration), "bytes": len(jpeg)}
 
-    async def _frame_capture(self, state: dict, embed_url: str, at_s: float | None):
+    async def _frame_capture(self, state: dict, embed_url: str, at_s: float | None, at_ratio: float | None = None):
         """Etapy: goto -> ffprobe/ffmpeg z adresu playlisty (Chromium z Playwrighta nie dekoduje H264) albo, zapasowo,
         video -> duration -> seek -> screenshot w przegladarce. Blad niesie etap i nazwe wyjatku w `detail` (bez adresow)."""
         from . import frame as F
@@ -544,7 +605,7 @@ class Service:
                 if url:
                     stage = "ffprobe"
                     duration = await F.probe_duration(url, ua)
-                    at = frame_time(duration, at_s)
+                    at = frame_time(duration, duration * at_ratio if at_ratio else at_s)
                     stage = "ffmpeg"
                     return await F.grab_jpeg(url, at, ua), at, duration
                 ff_err = "media:brak adresu playlisty"
@@ -559,7 +620,7 @@ class Service:
                 await page.wait_for_function(
                     "() => { const v = document.querySelector('video'); return v && isFinite(v.duration) && v.duration > 0 }", timeout=25000)
                 duration = float(await page.evaluate("() => document.querySelector('video').duration"))
-                at = frame_time(duration, at_s)
+                at = frame_time(duration, duration * at_ratio if at_ratio else at_s)
                 stage = "seek"
                 await page.evaluate(
                     "(t) => new Promise((ok) => { const v = document.querySelector('video'); v.muted = true; "

@@ -28,7 +28,8 @@ QUIZ = ("correct", "incorrect", "own")
 KEY_RE = re.compile(r"^[A-Z0-9_]{1,40}$")
 #: Sciezki, ktorych GET z sesja cos zmienia albo nie jest obrazem (wylogowanie, podszywanie, zarzadzanie).
 BLOCKED_PREFIXES = ("/auth", "/dev", "/mgmt", "/forms", "/api/impersonate", "/api/video-library/answer",
-                    "/api/video-library/favourite")
+                    "/api/video-library/favourite", "/api/clip-review", "/api/clip-agree", "/api/clip-proposal-push",
+                    "/api/clip-verdict", "/api/clip-duplicate", "/api/clip-frame")
 #: Klatki: tylko obrazy, do tylu bajtow.
 MAX_FRAME_BYTES = 8 * 1024 * 1024
 
