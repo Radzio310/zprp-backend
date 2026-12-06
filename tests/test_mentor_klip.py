@@ -1,0 +1,166 @@
+"""Klipoteka Bastionu w Mentorze - reguły i trasy BAZY na atrapie connectora (bez sieci)."""
+
+import pytest
+from fastapi import Response
+
+from app import mentor_klip_rules as KR
+from tests.mentor_panel_support import ADMIN, JUDGES, PAIR, STRANGER
+from tests.test_mentor_vl import actor, denied, env  # noqa: F401 - fixture
+
+A, B = JUDGES
+
+LIST = {
+    "viewer": {"display_name": "Radek"},
+    "filters": {"seasons": [{"id": 195, "name": "2026/2027"}], "selected": {"season_id": 195},
+                "section": {"sections": ["my_action", "nominee", "done", "evil"], "counts": {"my_action": 2, "nominee": 3}}},
+    "items": [
+        {"clip_id": 3821, "clip_code": "E3821_1", "game_code": "LCK/63", "date": "2026-12-04", "home_team": "SPR Olkusz",
+         "away_team": "SMS ZPRP I Płock", "score": {"full_home": 38, "full_away": 29}, "review_state": "missing_both",
+         "my_task": "write", "requested_by": "Marcin Zubek", "flow": "sheet", "new": True},
+        {"clip_id": 3822, "clip_code": "E3821_2", "game_code": "LCK/63", "date": "2026-12-04", "review_state": "missing_one_partner",
+         "awaiting_role": "pair"},
+        {"clip_id": 3762, "clip_code": "E3762_4b", "game_code": "LCK/49", "review_state": "complete", "done_state": "video_library"},
+        {"clip_id": 10, "clip_code": "S1", "review_state": None},
+    ],
+    "paging": {"total": 4, "offset": 0},
+}
+CTX = {
+    "clip_id": 3821, "clip": {"clip_code": "E3821_1", "situation_type": "NORMAL", "video_tags": []},
+    "video": {"embed_url": "https://iframe.mediadelivery.net/embed/1/x?token=S"},
+    "match": {"game_code": "LCK/63", "home_team": "SPR Olkusz", "nested": {"x": 1}},
+    "zprp": {"situation_description": "Faul na rozgrywającym", "game_sec": 1820, "verdict_text": "Do oceny",
+             "requester_name": "Marcin Zubek"},
+    "review_required": True, "review_form": "nominee", "review_stage": "NOMINEE", "version_count": 1,
+    "existing_review": None, "other_reviews": [{"role": "delegate", "reviewer_name": "Marcin Zubek", "reviewer_user_id": 77,
+                                                "verdict": {"evaluability": "YES", "decisionEvaluation": "BAD", "description": "x"}}],
+    "pair": {"partner_name": "Jan Nowak", "can_propose": True, "pen": None, "proposal": None}, "pair_round": False,
+}
+YES = {"mode": "submit", "evaluability": "YES", "description": "Sędziowie dali rzut wolny", "decisionEvaluation": "BAD",
+       "criteriaMet": "Atak od tyłu na ramię rzucającego = 2 min", "reclip": "NO", "situationType": "TRAINING"}
+
+
+# ─── Reguły ────────────────────────────────────────────────────────────────
+
+
+def test_my_status_and_labels():
+    rows = {r["clip_code"]: r for r in KR.list_view(LIST)["items"]}
+    assert rows["E3821_1"]["my_status"] == "todo" and rows["E3821_1"]["state_label"] == "Moja kolej! (pełny opis)"
+    assert rows["E3821_2"]["my_status"] == "with_pair" and rows["E3821_2"]["state_label"] == "Czeka na uzgodnienie w parze"
+    assert rows["E3762_4b"]["my_status"] == "done" and rows["E3762_4b"]["state_label"] == "ZAKOŃCZONY · Wideoteka"
+    assert rows["S1"]["my_status"] is None and rows["E3821_1"]["score"] == "38:29"
+    view = KR.list_view(LIST)
+    assert [s["key"] for s in view["sections"]] == ["", "my_action", "nominee", "done"]
+    assert view["sections"][1] == {"key": "my_action", "label": "Moja kolej", "count": 2}
+
+
+def test_context_view_shapes_and_can_edit():
+    ctx = KR.context_view(CTX)
+    assert ctx["clip_code"] == "E3821_1" and ctx["range_asked"] and ctx["match"] == {"game_code": "LCK/63", "home_team": "SPR Olkusz"}
+    assert ctx["sheet"]["description"] == "Faul na rozgrywającym" and ctx["sheet"]["game_sec"] == 1820
+    assert ctx["other_reviews"][0]["verdict"]["decisionEvaluation"] == "BAD" and KR.can_edit(ctx)
+    locked = KR.context_view({**CTX, "existing_review": {"status": "FINAL", "evaluability": "YES"}})
+    assert not KR.can_edit(locked)
+    waiting = KR.context_view({**CTX, "pair": {**CTX["pair"], "pen": "partner"}})
+    assert not KR.can_edit(waiting)
+
+
+def test_review_body_like_portal():
+    body = KR.review_body(3821, YES, range_asked=True)
+    assert body == {"clip_id": 3821, "evaluability": "YES", "description": "Sędziowie dali rzut wolny",
+                    "decisionEvaluation": "BAD", "criteriaMet": "Atak od tyłu na ramię rzucającego = 2 min", "reclip": "NO",
+                    "situationType": "TRAINING", "finalize": True}
+    draft = KR.review_body(3821, {**YES, "mode": "draft", "reclip": None}, range_asked=True)
+    assert draft["finalize"] is False and "reclip" not in draft
+    prop = KR.review_body(3821, {**YES, "mode": "propose", "inReplyToSeq": 4}, range_asked=True)
+    assert prop["propose"] is True and prop["finalize"] is False and prop["inReplyToSeq"] == 4
+    off = KR.review_body(3821, {"mode": "submit", "evaluability": "IMPOSSIBLE_OFFCAM", "description": "x"}, range_asked=True)
+    assert off == {"clip_id": 3821, "evaluability": "IMPOSSIBLE_OFFCAM", "finalize": True}
+
+
+@pytest.mark.parametrize("bad", [
+    {"mode": "now"}, {"evaluability": "MAYBE"}, {"decisionEvaluation": "OK"}, {"description": ""}, {"criteriaMet": " "},
+    {"reclip": None}, {"situationType": "EVIL"}, {"description": "x" * 5000},
+    {"evaluability": "IMPOSSIBLE_OTHER", "comment": ""}, {"evaluability": "IMPOSSIBLE_WRONGCLIP", "mode": "propose"},
+])
+def test_review_body_rejects(bad):
+    with pytest.raises(KR.KlipRuleError):
+        KR.review_body(3821, {**YES, **bad}, range_asked=True)
+
+
+# ─── Trasy ─────────────────────────────────────────────────────────────────
+
+
+def test_lista_tylko_osobistym_kontem_i_stan_dla_pary(env):
+    async def go():
+        env.fake.klist["default"] = (200, LIST)
+        env.fake.klist[f"personal-{A}"] = (200, LIST)
+        out = await env.klip.klip_list(Response(), section="", season_id=None, q="", offset=0, limit=50, my_task=[],
+                                       done_state=[], situation_type=[], video_tags=[], real=await actor(env, A))
+        calls = [c for c in env.fake.calls if c[1] == "/clip-library"]
+        board = await env.klip.pair_clips_status(PAIR, await actor(env, B, which="mentor"))
+        stranger = await denied(env.klip.pair_clips_status(PAIR, await actor(env, STRANGER, which="mentor")))
+        return out, calls, board, stranger
+
+    out, calls, board, stranger = env.run(go)
+    assert [c[2]["scope"] for c in calls] == ["personal"] and calls[0][2]["judge_id"] == A
+    assert len(out["items"]) == 4 and out["connection_scope"] == "personal"
+    by_code = {i["clip_code"]: i for i in board["items"]}
+    assert set(by_code) == {"E3821_1", "E3821_2", "E3762_4b"}  # klip bez oceny nie trafia do tablicy pary
+    assert by_code["E3821_1"]["by"][A]["my_status"] == "todo" and B not in by_code["E3821_1"]["by"]
+    people = {p["judge_id"]: p for p in board["people"]}
+    assert people[A]["seen_at"] and people[B]["seen_at"] is None
+    assert stranger[0] == 403
+
+
+def test_bez_polaczenia_zaproszenie(env):
+    async def go():
+        env.fake.klist["default"] = (200, LIST)
+        return await denied(env.klip.klip_list(Response(), section="", season_id=None, q="", offset=0, limit=50, my_task=[],
+                                               done_state=[], situation_type=[], video_tags=[], real=await actor(env, ADMIN)))
+
+    status, code, detail = env.run(go)
+    assert (status, code) == (409, "BASTION_AUTH_REQUIRED") and detail["can_renew_default"] is False
+
+
+def test_ocena_wyslanie_i_odmowa_portalu(env):
+    async def go():
+        real = await actor(env, A)
+        env.fake.klist[f"personal-{A}"] = (200, LIST)
+        await env.klip.klip_list(Response(), section="", season_id=None, q="", offset=0, limit=50, my_task=[], done_state=[],
+                                 situation_type=[], video_tags=[], real=real)
+        env.fake.kctx[f"personal-{A}"] = (200, CTX)
+        env.fake.kwrite["review"] = (200, {"status": "FINAL", "review_path": "QUORUM"})
+        sent = await env.klip.klip_review(3821, env.klip.ReviewBody(**YES), Response(), real=real)
+        writes = [c for c in env.fake.calls if c[1] == "/clip-library/review"]
+        env.fake.kwrite["review"] = (409, {"error": "CL_CONFLICT", "detail": {"portal_error": "partner_proposed", "message": "x"}})
+        refused = await denied(env.klip.klip_review(3821, env.klip.ReviewBody(**YES), Response(), real=real))
+        invalid = await denied(env.klip.klip_review(3821, env.klip.ReviewBody(**{**YES, "criteriaMet": ""}), Response(), real=real))
+        env.fake.kctx[f"personal-{A}"] = (200, {**CTX, "review_form": None})
+        no_form = await denied(env.klip.klip_review(3821, env.klip.ReviewBody(**YES), Response(), real=real))
+        row = await env.db.fetch_one(env.T["mentor_klip_status"].select().where(env.T["mentor_klip_status"].c.clip_id == 3821))
+        return sent, writes, refused, invalid, no_form, dict(row)
+
+    sent, writes, refused, invalid, no_form, row = env.run(go)
+    assert sent["result"]["status"] == "FINAL" and sent["clip"]["clip_code"] == "E3821_1"
+    assert writes[0][2]["scope"] == "personal" and writes[0][2]["body"]["finalize"] is True
+    assert writes[0][2]["body"]["reclip"] == "NO" and writes[0][2]["body"]["clip_id"] == 3821
+    assert refused[:2] == (409, "CL_CONFLICT") and refused[2]["portal_error"] == "partner_proposed" and refused[2]["stale"]
+    assert "Ocena z pary" in refused[2]["message"]
+    assert invalid[:2] == (422, "CL_INVALID") and no_form[:2] == (403, "CL_NO_FORM")
+    assert row["my_status"] == "todo"  # kontekst po zapisie bez FINAL w atrapie = nadal do zrobienia
+
+
+def test_zgoda_z_para(env):
+    async def go():
+        real = await actor(env, A)
+        prop = {**CTX, "pair": {**CTX["pair"], "pen": "me", "proposal": {"seq": 3, "by": "Jan Nowak", "by_user_id": 501,
+                                                                         "verdict": {"evaluability": "YES", "decisionEvaluation": "GOOD"}}}}
+        env.fake.kctx[f"personal-{A}"] = (200, prop)
+        out = await env.klip.klip_agree(3821, env.klip.AgreeBody(concurs_with_user_id=501, seq=3), Response(), real=real)
+        calls = [c for c in env.fake.calls if c[1] == "/clip-library/agree"]
+        bad = await denied(env.klip.klip_agree(3821, env.klip.AgreeBody(concurs_with_user_id="a b"), Response(), real=real))
+        return out, calls, bad
+
+    out, calls, bad = env.run(go)
+    assert calls[0][2]["body"] == {"clip_id": 3821, "concurs_with_user_id": 501, "seq": 3}
+    assert out["clip"]["pair"]["proposal"]["by"] == "Jan Nowak" and bad[1] == "CL_INVALID"

@@ -4,7 +4,7 @@ Klip Wideoteki żyje w Bastionie i każdy rozwiązuje go swoim kontem; tu trzyma
 parze klip o danym id i kodzie (bez treści quizu, odpowiedzi ani wykładni).
 """
 
-from sqlalchemy import Column, DateTime, Index, Integer, String, Table, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, Column, Date, DateTime, Float, Index, Integer, PrimaryKeyConstraint, String, Table, Text, UniqueConstraint, func
 
 
 def define_tables(metadata):
@@ -23,4 +23,91 @@ def define_tables(metadata):
         UniqueConstraint("pair_id", "clip_id", name="uq_mentor_vl_shares_pair_clip"),
     )
     Index("ix_mentor_vl_shares_pair_created", shares.c.pair_id, shares.c.created_at)
-    return (shares,)
+
+    # Handball Bastion 2.0 (06.12.2026). Pamięć podręczna klipu Wideoteki - wspólna dla wszystkich (treść portalu jest
+    # ta sama dla każdego): pytanie, odpowiedzi do wyboru (bez klucza), miniatura z połowy klipu. Wykładnia
+    # (opis, interpretacja, prawidłowa decyzja) trafia tu tylko z odczytu osoby, która klip rozwiązała, i jest
+    # pokazywana/przeszukiwana wyłącznie u tych, którzy też go rozwiązali.
+    cache = Table(
+        "mentor_vl_clip_cache",
+        metadata,
+        Column("clip_id", Integer, primary_key=True, autoincrement=False),
+        Column("clip_code", String, nullable=True),
+        Column("question", Text, nullable=True),
+        #: JSON: lista tekstów odpowiedzi do wyboru (bez informacji, które są prawidłowe).
+        Column("options", Text, nullable=True),
+        Column("game_code", String, nullable=True),
+        Column("date", String, nullable=True),
+        Column("home_team", String, nullable=True),
+        Column("away_team", String, nullable=True),
+        Column("video_tags", Text, nullable=True),
+        Column("educational_level", String, nullable=True),
+        Column("description", Text, nullable=True),
+        Column("interpretation", Text, nullable=True),
+        Column("correct_decision", Text, nullable=True),
+        Column("has_reveal", Boolean, nullable=False, server_default="0"),
+        #: pending / ready / failed - pobranie pytania; zlecający = czyje osobiste połączenie użyć.
+        Column("info_status", String, nullable=False, server_default="pending"),
+        Column("thumb_status", String, nullable=False, server_default="pending"),
+        Column("thumb_key", String, nullable=True),
+        Column("duration_s", Float, nullable=True),
+        Column("attempts", Integer, nullable=False, server_default="0"),
+        Column("error", String, nullable=True),
+        Column("requested_by", String, nullable=True),
+        Column("next_attempt_at", DateTime(timezone=True), nullable=True),
+        Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+        Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    )
+    Index("ix_mentor_vl_clip_cache_status", cache.c.info_status, cache.c.thumb_status)
+
+    # Dziennik rozwiązań (mapa aktywności): dzień, w którym BAZA zobaczyła klip po raz pierwszy jako rozwiązany.
+    # `source`: baza = odpowiedź z BAZY, sync = zauważone przy odczycie, baseline = rozwiązane przed startem dziennika
+    # (bez dnia - nie zasilają mapy). Portal nie podaje dnia rozwiązania, więc liczymy od 06.12.2026.
+    activity = Table(
+        "mentor_vl_activity",
+        metadata,
+        Column("judge_id", String, nullable=False),
+        Column("clip_id", Integer, nullable=False),
+        Column("day", Date, nullable=True),
+        Column("hits", Integer, nullable=True),
+        Column("marks", Integer, nullable=True),
+        Column("source", String, nullable=False),
+        Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+        PrimaryKeyConstraint("judge_id", "clip_id", name="pk_mentor_vl_activity"),
+    )
+    Index("ix_mentor_vl_activity_judge_day", activity.c.judge_id, activity.c.day)
+
+    # Ostatnie znane liczby Wideoteki osoby (wyścig w parze): zapisywane, gdy osoba sama otwiera Wideotekę.
+    user_stats = Table(
+        "mentor_vl_user_stats",
+        metadata,
+        Column("judge_id", String, primary_key=True),
+        Column("solved", Integer, nullable=False, server_default="0"),
+        Column("todo", Integer, nullable=False, server_default="0"),
+        Column("full", Integer, nullable=False, server_default="0"),
+        Column("hits", Integer, nullable=False, server_default="0"),
+        Column("marks", Integer, nullable=False, server_default="0"),
+        Column("accuracy", Float, nullable=True),
+        Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    )
+
+    # Klipoteka: ostatni znany stan klipu u osoby (para widzi, czy druga strona już wysłała ocenę).
+    klip = Table(
+        "mentor_klip_status",
+        metadata,
+        Column("judge_id", String, nullable=False),
+        Column("clip_id", Integer, nullable=False),
+        Column("clip_code", String, nullable=True),
+        Column("game_code", String, nullable=True),
+        Column("date", String, nullable=True),
+        Column("home_team", String, nullable=True),
+        Column("away_team", String, nullable=True),
+        Column("review_state", String, nullable=True),
+        Column("my_task", String, nullable=True),
+        #: todo / with_pair / sent / done / None (klip udostępniony, nie do oceny)
+        Column("my_status", String, nullable=True),
+        Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+        PrimaryKeyConstraint("judge_id", "clip_id", name="pk_mentor_klip_status"),
+    )
+    Index("ix_mentor_klip_status_clip", klip.c.clip_id)
+    return (shares, cache, activity, user_stats, klip)

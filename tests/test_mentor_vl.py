@@ -106,6 +106,10 @@ class FakeConnector:
         self.clips = {}
         self.answer = {}
         self.frame = (200, b"JPEG", "image/jpeg")
+        self.klist = {}
+        self.kctx = {}
+        self.kwrite = {}
+        self.thumb = (200, {"jpeg_b64": "SlBFRw==", "duration_s": 12.0})
 
     def key(self, p):
         return "default" if p.get("scope") == "default" else f"personal-{p.get('judge_id')}"
@@ -127,6 +131,17 @@ class FakeConnector:
             return httpx.Response(http, json=b)
         if path == "/video-library/favourite":
             return httpx.Response(200, json={"ok": True})
+        if path == "/video-library/thumb":
+            return httpx.Response(self.thumb[0], json=self.thumb[1])
+        if path == "/clip-library":
+            http, b = self.klist.get(self.key(params), not_conn)
+            return httpx.Response(http, json=b)
+        if path == "/clip-library/context":
+            http, b = self.kctx.get(self.key(params), not_conn)
+            return httpx.Response(http, json=b)
+        if path.startswith("/clip-library/"):
+            http, b = self.kwrite.get(path.rsplit("/", 1)[1], (200, {"status": "DRAFT"}))
+            return httpx.Response(http, json=b)
         if path == "/video-library/frame":
             return httpx.Response(self.frame[0], content=self.frame[1], headers={"content-type": self.frame[2]})
         return httpx.Response(404, json={"error": "NOT_FOUND"})
@@ -301,3 +316,113 @@ def test_wylaczona_integracja(env):
         return await denied(lst(env, await actor(env, A)))
 
     assert env.run(go)[:2] == (404, "BASTION_DISABLED")
+
+
+# --- Handball Bastion 2.0: kafle, wyszukiwanie, dziennik, wyscig, pamiec podreczna (06.12.2026) ---
+
+import datetime as _dt
+
+
+def test_fold_topics_and_search_rules():
+    assert VR.fold("Wykluczenie ŁOKCIEM") == "wykluczenie lokciem"
+    opts = ["Grać dalej, rzut od bramki dla CZERWONYCH.", "Rzut karny dla BIAŁYCH.", "Wykluczenie dla BIAŁEGO 6."]
+    assert VR.topics(opts, "Jaka decyzja jest prawidłowa?") == ["Wykluczenie", "Rzut karny", "Rzut od bramki"]
+    cache = {"question": "Jaka decyzja?", "options": json.dumps(opts), "has_reveal": True,
+             "interpretation": "Zawodnik atakuje ramię rzucającego od tyłu - to niesportowe zachowanie.",
+             "correct_decision": "Rzut karny i 2 min", "video_tags": "[]"}
+    row = {"clip_code": "E3821_1", "game_code": "LCK/63", "home_team": "SPR Olkusz"}
+    assert VR.search_match("olkusz", row, cache, False)["field"] == "code"
+    assert VR.search_match("karny białych", row, cache, False)["field"] == "options"
+    assert VR.search_match("niesportowe", row, cache, False) is None  # wykładnia nie dla nierozwiązanych
+    hit = VR.search_match("niesportowe", row, cache, True)
+    assert hit["field"] == "interpretation" and "niesportowe" in hit["snippet"]
+
+
+def test_activity_plan_baseline_then_today():
+    today = _dt.date(2026, 12, 6)
+    items = [{"clip_id": 1, "result": {"right": 2, "total": 2}}, {"clip_id": 2, "result": {"right": 1, "total": 2}}]
+    base = VR.activity_plan({}, items, today)
+    assert [(p["clip_id"], p["day"], p["source"]) for p in base] == [(1, None, "baseline"), (2, None, "baseline")]
+    more = VR.activity_plan({1: {}, 2: {}}, items + [{"clip_id": 3, "result": {"right": 3, "total": 3}}], today)
+    assert [(p["clip_id"], p["day"], p["source"]) for p in more] == [(3, today, "sync")]
+
+
+def test_heatmap_weeks_streak():
+    today = _dt.date(2026, 12, 6)  # niedziela
+    e = [{"day": today, "hits": 2, "marks": 2}, {"day": today - _dt.timedelta(days=1), "hits": 1, "marks": 2},
+         {"day": today - _dt.timedelta(days=1), "hits": 3, "marks": 3}, {"day": today - _dt.timedelta(days=5), "hits": 1, "marks": 1},
+         {"day": None}]
+    h = VR.heatmap(e, today, weeks=2)
+    assert h["start"] == "2026-11-23" and len(h["days"]) == 14
+    assert h["total"] == 4 and h["active_days"] == 3 and h["streak"] == 2 and h["max"] == 2 and h["last7"] == 4
+    assert h["days"][-1] == {"d": "2026-12-06", "n": 1, "full": 1}
+
+
+def test_lista_z_kaflami_i_wyszukiwaniem(env):
+    async def go():
+        real = await actor(env, A)
+        env.fake.lists[f"personal-{A}"] = (200, TODO)
+        first = await lst(env, real)
+        queued = await env.db.fetch_all(env.T["mentor_vl_clip_cache"].select())
+        env.fake.clips[f"personal-{A}"] = (200, CLIP_TODO)
+        await env.vl.run_once()  # pytanie
+        env.mp.setattr(env.media, "storage_ready", lambda: True)
+        env.mp.setattr(env.media, "put_file", lambda path, key, ctype: 4)
+        env.mp.setattr(env.media, "object_key", lambda *parts: "/".join(("t",) + parts))
+        await env.vl.run_once()  # miniatura
+        second = await lst(env, real)
+        found = await lst(env, real, q="karny")
+        none = await lst(env, real, q="wykluczenie")
+        return first, [dict(r) for r in queued], second, found, none
+
+    first, queued, second, found, none = env.run(go)
+    assert first["items"][0]["question"] is None and first["items"][0]["info_pending"] is True
+    assert queued[0]["clip_id"] == 1691 and queued[0]["requested_by"] == A
+    tile = second["items"][0]
+    assert tile["question"] == "Jaka decyzja?" and tile["options"] == ["Grać dalej", "Rzut karny"]
+    assert tile["topics"] == ["Rzut karny", "Gra dalej"] and tile["thumb_url"].startswith("/mentor-panel/bastion/video-library/thumb/1691.jpg?s=")
+    assert "correct_decision" not in tile  # nierozwiązany: bez zajawki odpowiedzi
+    assert found["items"][0]["match"]["field"] == "options" and none["items"] == []
+
+
+def test_podsumowanie_dziennik_i_wyscig(env):
+    async def go():
+        env.fake.lists[f"personal-{A}"] = (200, SOLVED)
+        first = await env.vl.vl_summary(Response(), real=await actor(env, A))
+        more = {**SOLVED, "items": SOLVED["items"] + [{"clip_id": 9, "clip_code": "N", "result": {"right": 2, "total": 2}}]}
+        env.fake.lists[f"personal-{A}"] = (200, more)
+        second = await env.vl.vl_summary(Response(), real=await actor(env, A))
+        race = await env.vl.pair_race(PAIR, await actor(env, B, which="mentor"))
+        stranger = await denied(env.vl.pair_race(PAIR, await actor(env, STRANGER, which="mentor")))
+        return first, second, race, stranger
+
+    first, second, race, stranger = env.run(go)
+    assert first["activity"]["total"] == 0 and first["activity"]["tracking_since"]  # linia bazowa bez dni
+    assert second["activity"]["total"] == 1 and second["activity"]["days"][-1]["n"] == 1
+    people = {p["judge_id"]: p for p in race["people"]}
+    assert people[A]["known"] and people[A]["solved"] == 3 and people[A]["todo"] == 2 and people[A]["last7"] == 1
+    assert people[B]["known"] is False and stranger[0] == 403
+
+
+def test_odpowiedz_z_bazy_trafia_do_dziennika(env):
+    async def go():
+        real = await actor(env, A)
+        env.fake.lists[f"personal-{A}"] = (200, SOLVED)
+        await env.vl.vl_summary(Response(), real=real)
+        env.fake.answer[f"personal-{A}"] = (200, {**CLIP_SOLVED, "clip_id": 1691})
+        await env.vl.vl_answer(1691, env.vl.AnswerBody(selected=[1020]), Response(), real=real)
+        rows = await env.db.fetch_all(env.T["mentor_vl_activity"].select().where(env.T["mentor_vl_activity"].c.clip_id == 1691))
+        cache = await env.db.fetch_one(env.T["mentor_vl_clip_cache"].select())
+        return [dict(r) for r in rows], dict(cache)
+
+    rows, cache = env.run(go)
+    assert rows[0]["source"] == "baza" and rows[0]["day"] is not None and rows[0]["hits"] == 1
+    assert cache["has_reveal"] and cache["correct_decision"] == "Rzut karny" and cache["info_status"] == "ready"
+
+
+def test_miniatura_podpis(env):
+    async def go():
+        bad = await env.vl.vl_thumb(5, s="zly")
+        return bad
+
+    assert env.run(go).status_code == 404

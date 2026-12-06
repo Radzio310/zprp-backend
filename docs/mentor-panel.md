@@ -1041,3 +1041,54 @@ tabela `mentor_vl_shares` (`app/mentor_vl_tables.py`), connector `bastion_connec
   can_delete}]}`; `POST /pairs/{p}/video-library/shares {clip_id, clip_code, note?}` (uprawnienie `create`, ten sam klip drugi
   raz = `created:false`, push do pary `target=video_library`, `vlClipId`); `DELETE .../shares/{id}` (autor, mentor, admin).
   Polecenie trzyma tylko id i kod; każdy otwiera klip we własnej Wideotece i rozwiązuje swoim kontem.
+
+### 19a. Wideoteka 2.0 (Handball Bastion, 06.12.2026)
+
+- **Kafle**: wiersz listy ma dodatkowo `question`, `options` (do 6 odpowiedzi do wyboru, bez klucza), `topics` (do 3 tematów
+  z treści odpowiedzi, np. „Wykluczenie”, „Rzut karny” - pytanie w portalu bywa ogólne), `thumb_url` (stały podpisany adres
+  `GET /bastion/video-library/thumb/{id}.jpg?s=` -> 302 na plik w magazynie), `info_pending`; w rozwiązanych `correct_decision`.
+  Źródło: tabela `mentor_vl_clip_cache` (wspólna, treść portalu jest ta sama dla każdego). Pętla w tle `run_vl_cache_worker`
+  pobiera pytanie (`GET /video-library/clip`) i klatkę z połowy klipu (`POST /video-library/thumb` connectora) osobistym
+  połączeniem osoby, której lista pierwsza pokazała klip; jeden klip naraz, ponowienia z odstępem. Wykładnię zapisuje tylko
+  odczyt po rozwiązaniu i pokazuje/przeszukuje ją tylko u osób, które klip rozwiązały.
+- **Wyszukiwanie** (`q`) działa w BAZIE, nie w portalu: wszystkie słowa, bez polskich znaków, w kodach i drużynach, pytaniu
+  i odpowiedziach, a w rozwiązanych także w opisie, wykładni, prawidłowej decyzji i tagach. Wiersz dostaje `match:{field, snippet}`.
+- **Mapa aktywności**: `summary` zwraca `activity:{start, days:[{d,n,full}], total, active_days, streak, best_streak, last7, max,
+  tracking_since}` (53 tygodnie od poniedziałku). Portal nie podaje dnia rozwiązania, więc dziennik `mentor_vl_activity` liczy
+  od pierwszego odczytu: wtedy linia bazowa bez dnia, potem każdy nowy rozwiązany klip = dzień, w którym BAZA go zobaczyła
+  (odpowiedź z BAZY = dziś, `source=baza`).
+- **Wyścig w parze**: `GET /pairs/{p}/video-library/race` -> `{people:[{judge_id, name, photo_url, role, known, solved, todo, all,
+  full, accuracy, progress, last7, updated_at}], me}`. Same liczby z ostatniego odczytu Wideoteki każdej osoby
+  (`mentor_vl_user_stats`, zapis przy `summary`), nigdy odpowiedzi w klipach (decyzja właściciela 06.12.2026).
+
+## 20. Klipoteka Bastionu (06.12.2026, za flagą `BASTION_ENABLED`)
+
+Sekcja `clip_library` portalu: klipy z meczów zgłoszone do oceny (ARKUSZ2028 delegata albo klub). Sędziowie z obsady
+i delegat oceniają klip wstępnie (EWALUACJA), sędziowie w parze uzgadniają jedną ocenę. Kod: `app/mentor_klip.py`,
+`app/mentor_klip_rules.py`, tabela `mentor_klip_status`, connector `bastion_connector/connector/clip_library.py`.
+Zawsze OSOBISTE konto prawdziwego użytkownika (także admin); connector odmawia zapisu innym kontem (`CL_PERSONAL_ONLY`).
+
+- `GET /bastion/clips?section=&season_id&q&offset&limit&my_task*&done_state*&situation_type*&video_tags*` ->
+  `{sections:[{key,label,count}], seasons, season_id, items[], paging, connection_scope}`. Sekcje portalu: `my_action`
+  (Moja kolej), `nominee` (Oceny wstępne), `editorial`, `awaiting_expert`, `in_progress`, `done`. Wiersz: `clip_id, clip_code,
+  game_code, date, home_team, away_team, score, review_state, my_task (write|agree), awaiting_role, done_state, flow,
+  situation_type, video_tags, requested_by, version_count, new, unread, text, comment, my_status, state_label`.
+  `my_status`: `todo` (moja kolej), `with_pair` (wysłana do uzgodnienia w parze), `sent` (czeka na drugą stronę), `done`.
+- `GET /bastion/clips/{id}` (no-store) -> `{clip_id, clip_code, embed_url, match, sheet:{description, game_sec, clock,
+  evaluation_status, requester_name}, review_form ('nominee' = mój formularz), review_stage, outward_state, review_path,
+  slot_taken_by, situation_type, video_tags, version_count, range_asked, existing_review:{status DRAFT|FINAL, kind,
+  evaluability, description, decisionEvaluation, criteriaMet, comment, reclip}, other_reviews[], agree_target_user_id,
+  pair:{partner_name, can_propose, pen me|partner, proposal:{seq, by, by_user_id, verdict}}, pair_round, can_edit}`.
+- `POST /bastion/clips/{id}/review {mode: draft|submit|propose, evaluability, description, decisionEvaluation GOOD|BAD|AMB,
+  criteriaMet, comment, reclip "NO", situationType, inReplyToSeq?, basedOnUserId?}` - ZAPIS. Walidacja jak strona portalu:
+  TAK wymaga opisu, oceny decyzji i kryteriów, a wysłanie (nie szkic) na klipie niewyciętym ponownie także potwierdzenia
+  „klip NIE wymaga ponownego cięcia”; „Niemożliwe - dlaczego?” wymaga komentarza. Odpowiedź `{result:{status, updated,
+  reclip_pending}, clip}` (klip odczytany po zapisie).
+- `POST /bastion/clips/{id}/agree {concurs_with_user_id, seq?, comment?, situationType?}` (zgoda z oceną z pary),
+  `POST /bastion/clips/{id}/push` (moja propozycja dalej bez uzgodnienia) - ZAPISY, ta sama odpowiedź.
+- Odmowy portalu: 409 `CL_CONFLICT` / 422 `CL_INVALID` / 410 `CL_GONE` z `portal_error` (np. `partner_proposed`,
+  `with_partner`, `reclip_unconfirmed`) i `stale` (klient odświeża klip); komunikaty po polsku jak w portalu.
+- **Para**: `GET /pairs/{p}/bastion/clips-status` -> `{people:[{judge_id, name, photo_url, seen_at}], items:[{clip_id,
+  clip_code, game_code, date, home_team, away_team, by:{judge_id:{my_status, my_task, review_state}}}]}` - stan z ostatniego
+  odczytu Klipoteki każdego sędziego pary (zapis przy liście i po każdej ocenie), nigdy treść ocen.
+

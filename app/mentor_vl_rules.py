@@ -270,3 +270,196 @@ def frame_ok(secret: str, path: str, scope: str, judge: str, exp: int, sig: str,
     if not secret or exp < (now if now is not None else time.time()):
         return False
     return hmac.compare_digest(sign_frame(secret, path, scope, judge, exp), sig or "")
+
+
+# ─── Handball Bastion 2.0 (06.12.2026): kafle, wyszukiwanie, mapa aktywności, wyścig ─────
+
+import datetime as _dt
+import json as _json
+import unicodedata as _ud
+
+#: Temat pytania z treści odpowiedzi do wyboru (pytanie bywa ogólne: „Jaka decyzja jest prawidłowa?”).
+#: Odpowiedzi są widoczne przed rozwiązaniem, więc temat niczego nie zdradza. Kolejność = ważność.
+TOPICS = (
+    ("dyskwalifikac", "Dyskwalifikacja"),
+    ("wykluczeni", "Wykluczenie"),
+    ("ostrzezeni", "Ostrzeżenie"),
+    ("rzut karny", "Rzut karny"),
+    ("rzut wolny", "Rzut wolny"),
+    ("faul w ataku", "Faul w ataku"),
+    ("gra pasywn", "Gra pasywna"),
+    ("pasywn", "Gra pasywna"),
+    ("krok", "Błąd kroków"),
+    ("podwojn", "Podwójny kozioł"),
+    ("pole bramkowe", "Pole bramkowe"),
+    ("obszar bramkow", "Pole bramkowe"),
+    ("bramkarz", "Bramkarz"),
+    ("zmian", "Zmiany"),
+    ("rzut od bramki", "Rzut od bramki"),
+    ("rzut z autu", "Rzut z autu"),
+    ("rzut sedziowski", "Rzut sędziowski"),
+    ("time-out", "Time-out"),
+    ("czas gry", "Czas gry"),
+    ("gol", "Bramka"),
+    ("bramka", "Bramka"),
+    ("korzysc", "Korzyść"),
+    ("grac dalej", "Gra dalej"),
+)
+QUESTION_GENERIC = ("jaka decyzja jest prawidlowa", "jaka decyzja jest prawidłowa")
+
+
+def fold(text: Any) -> str:
+    """Małe litery bez polskich znaków (wyszukiwanie „wykluczenie” = „WYKLUCZENIE” = „wykluczenie”)."""
+    t = str(text or "").replace("ł", "l").replace("Ł", "L")
+    t = _ud.normalize("NFKD", t)
+    return "".join(c for c in t if not _ud.combining(c)).lower()
+
+
+def topics(options: List[str], question: Optional[str] = None, limit: int = 3) -> List[str]:
+    """Do trzech tematów z odpowiedzi (i pytania, gdy nie jest ogólne)."""
+    hay = " | ".join(fold(o) for o in options)
+    q = fold(question)
+    if q and q.strip(" ?") not in QUESTION_GENERIC:
+        hay = q + " | " + hay
+    out: List[str] = []
+    for key, label in TOPICS:
+        if key in hay and label not in out:
+            out.append(label)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def json_list(raw: Any) -> List[str]:
+    if isinstance(raw, list):
+        return [str(x) for x in raw if isinstance(x, str)]
+    try:
+        v = _json.loads(raw) if raw else []
+    except (TypeError, ValueError):
+        return []
+    return [str(x) for x in v if isinstance(x, str)] if isinstance(v, list) else []
+
+
+def cache_from_clip(body: Mapping[str, Any]) -> Dict[str, Any]:
+    """Pola pamięci podręcznej z odczytu klipu (kształt `clip_view` albo surowy portalu). Wykładnia tylko z odczytu
+    po rozwiązaniu - przed nim portal jej nie wysyła."""
+    subs = [s.get("text") for s in (body.get("subanswers") or []) if isinstance(s, Mapping) and _s(s.get("text"))]
+    if not subs:
+        subs = [r.get("text") for r in (body.get("results") or []) if isinstance(r, Mapping) and _s(r.get("text"))]
+    out: Dict[str, Any] = {"clip_code": _s(body.get("clip_code"), 40), "question": _s(body.get("question"), 600),
+                           "options": _json.dumps([_s(x, 600) for x in subs][:12], ensure_ascii=False)}
+    reveal = body.get("reveal") if isinstance(body.get("reveal"), Mapping) else None
+    if reveal:
+        g = reveal.get("game") if isinstance(reveal.get("game"), Mapping) else {}
+        out.update(has_reveal=True, description=_s(reveal.get("description"), 8000),
+                   interpretation=_s(reveal.get("interpretation"), 8000),
+                   correct_decision=_s(reveal.get("correct_decision"), 2000),
+                   video_tags=_json.dumps(_keys(reveal.get("video_tags"))),
+                   educational_level=_s(reveal.get("educational_level"), 40),
+                   game_code=_s(g.get("game_code"), 40), date=_s(g.get("date"), 40),
+                   home_team=_s(g.get("home_team"), 120), away_team=_s(g.get("away_team"), 120))
+    return out
+
+
+def tile(row: Mapping[str, Any], cache: Optional[Mapping[str, Any]], solved: bool,
+         thumb_url: Optional[str]) -> Dict[str, Any]:
+    """Dodatki kafla: pytanie, skrót odpowiedzi, tematy, miniatura; przy rozwiązanym zajawka prawidłowej decyzji."""
+    cache = cache or {}
+    options = json_list(cache.get("options"))
+    question = _s(cache.get("question"), 600)
+    out: Dict[str, Any] = {
+        "question": question, "options": [o[:140] for o in options[:6]], "topics": topics(options, question),
+        "thumb_url": thumb_url, "info_pending": cache.get("info_status") in (None, "pending"),
+    }
+    if solved and cache.get("has_reveal"):
+        out["correct_decision"] = _s(cache.get("correct_decision"), 280)
+    return out
+
+
+def _snippet(text: str, at: int, width: int = 90) -> str:
+    start = max(0, at - width // 3)
+    end = min(len(text), start + width)
+    return ("…" if start else "") + text[start:end].strip() + ("…" if end < len(text) else "")
+
+
+def search_match(q: str, row: Mapping[str, Any], cache: Optional[Mapping[str, Any]], solved: bool) -> Optional[Dict[str, str]]:
+    """Czy wiersz pasuje do frazy (wszystkie słowa, bez polskich znaków). Szuka w kodach i drużynach, w pytaniu
+    i odpowiedziach, a w rozwiązanych także w opisie, wykładni i prawidłowej decyzji. Zwraca, gdzie trafiło."""
+    words = [w for w in fold(q).split() if w]
+    if not words:
+        return {"field": "all", "snippet": ""}
+    cache = cache or {}
+    fields: List[tuple] = [
+        ("code", " ".join(str(x or "") for x in (row.get("clip_code"), row.get("game_code"), row.get("home_team"),
+                                                   row.get("away_team"), row.get("nominees")))),
+        ("question", str(cache.get("question") or "")),
+        ("options", " · ".join(json_list(cache.get("options")))),
+    ]
+    if solved and cache.get("has_reveal"):
+        fields += [("correct_decision", str(cache.get("correct_decision") or "")),
+                   ("interpretation", str(cache.get("interpretation") or "")),
+                   ("description", str(cache.get("description") or "")),
+                   ("tags", " ".join(json_list(cache.get("video_tags")) + list(row.get("video_tags") or [])))]
+    whole = fold(" ".join(t for _, t in fields))
+    if not all(w in whole for w in words):
+        return None
+    for name, text in fields:
+        ft = fold(text)
+        at = ft.find(words[0])
+        if at >= 0:
+            return {"field": name, "snippet": "" if name in ("code", "tags") else _snippet(text, at)}
+    return {"field": "all", "snippet": ""}
+
+
+def activity_plan(known: Mapping[int, Any], solved: List[Mapping[str, Any]], today: _dt.date) -> List[Dict[str, Any]]:
+    """Nowe wpisy dziennika: pierwszy odczyt w historii osoby = linia bazowa bez dnia (stare rozwiązania nie zasilają
+    mapy), każdy kolejny nowy rozwiązany klip = dziś. Klipy już znane pomija."""
+    base = not known
+    out = []
+    for r in solved:
+        cid = r.get("clip_id")
+        res = r.get("result") or {}
+        if cid is None or cid in known or not res:
+            continue
+        out.append({"clip_id": int(cid), "day": None if base else today, "hits": res.get("right"), "marks": res.get("total"),
+                    "source": "baseline" if base else "sync"})
+    return out
+
+
+def heatmap(entries: List[Mapping[str, Any]], today: _dt.date, weeks: int = 53) -> Dict[str, Any]:
+    """Mapa jak w GitHubie: dni od poniedziałku sprzed `weeks` tygodni do dziś, z liczbą rozwiązań i pełnych wyników.
+    Seria = kolejne dni z rozwiązaniem kończące się dziś albo wczoraj."""
+    start = today - _dt.timedelta(days=today.weekday() + 7 * (weeks - 1))
+    per: Dict[_dt.date, Dict[str, int]] = {}
+    for e in entries:
+        d = e.get("day")
+        if isinstance(d, _dt.datetime):
+            d = d.date()
+        if not isinstance(d, _dt.date) or d < start or d > today:
+            continue
+        cell = per.setdefault(d, {"n": 0, "full": 0})
+        cell["n"] += 1
+        if e.get("marks") and e.get("hits") == e.get("marks"):
+            cell["full"] += 1
+    days = []
+    d = start
+    while d <= today:
+        c = per.get(d, {"n": 0, "full": 0})
+        days.append({"d": d.isoformat(), "n": c["n"], "full": c["full"]})
+        d += _dt.timedelta(days=1)
+    best = run = 0
+    for x in days:
+        run = run + 1 if x["n"] else 0
+        best = max(best, run)
+    streak = 0
+    tail = days[::-1]
+    if tail and not tail[0]["n"]:
+        tail = tail[1:]  # dziś jeszcze nic: seria liczy się do wczoraj
+    for x in tail:
+        if not x["n"]:
+            break
+        streak += 1
+    week = sum(x["n"] for x in days[-7:])
+    return {"start": start.isoformat(), "days": days, "total": sum(x["n"] for x in days),
+            "active_days": sum(1 for x in days if x["n"]), "streak": streak, "best_streak": best, "last7": week,
+            "max": max((x["n"] for x in days), default=0)}

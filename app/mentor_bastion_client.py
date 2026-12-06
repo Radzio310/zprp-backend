@@ -235,6 +235,26 @@ class ConnectorClient:
         return res.status_code, res.content, (res.headers.get("content-type") or "").split(";")[0].strip()
 
 
+    async def vl_thumb(self, scope: str, judge_id: Optional[str], clip_id: int) -> Reply:
+        """Miniatura klipu Wideoteki (JPEG base64, klatka z połowy klipu)."""
+        body = {**_scope_params(scope, judge_id), "clip_id": int(clip_id)}
+        return await self.request("POST", "/video-library/thumb", json=body, timeout=80.0)
+
+    # Klipoteka (clip_library portalu); zapisy tylko kontem osobistym (connector odmawia innym).
+    async def cl_list(self, scope: str, judge_id: Optional[str], query: Dict[str, Any]) -> Reply:
+        return await self.request("GET", "/clip-library", params={**_scope_params(scope, judge_id), **query}, timeout=20.0)
+
+    async def cl_context(self, scope: str, judge_id: Optional[str], clip_id: int) -> Reply:
+        return await self.request("GET", "/clip-library/context",
+                                  params={**_scope_params(scope, judge_id), "clip_id": int(clip_id)}, timeout=20.0)
+
+    async def cl_write(self, scope: str, judge_id: Optional[str], what: str, body: Dict[str, Any]) -> Reply:
+        """ZAPIS w portalu: `review` (szkic / wysłanie / do uzgodnienia), `agree` (zgoda), `push` (bez uzgodnienia)."""
+        if what not in ("review", "agree", "push"):
+            raise ValueError(what)
+        return await self.request("POST", f"/clip-library/{what}", json={**_scope_params(scope, judge_id), "body": body},
+                                  timeout=25.0)
+
 def _scope_params(scope: str, judge_id: Optional[str]) -> Dict[str, Any]:
     params: Dict[str, Any] = {"scope": scope}
     if scope == "personal":
