@@ -142,4 +142,39 @@ def define_tables(metadata):
         Column("finished_at", DateTime(timezone=True), nullable=True),
     )
     Index("ix_mentor_vl_lessons_judge_created", lessons.c.judge_id, lessons.c.created_at)
-    return (shares, cache, activity, user_stats, klip, answers, lessons)
+
+    # Runda 3 (06.12.2026). Podgląd kafla Klipoteki: skrót kontekstu klipu (arkusz delegata, inne oceny) z ostatniego
+    # odczytu TEJ osoby (to, co portal pokazuje jej kontu) - stąd klucz (osoba, klip). Pobierany w tle po odczycie listy.
+    klip_preview = Table(
+        "mentor_klip_preview",
+        metadata,
+        Column("judge_id", String, nullable=False),
+        Column("clip_id", Integer, nullable=False),
+        #: JSON: {sheet, verdict_text, requester, reviews:[{role, name, decision, text}], has_video}
+        Column("preview", Text, nullable=True),
+        #: pending / ready / failed
+        Column("status", String, nullable=False, server_default="pending"),
+        Column("attempts", Integer, nullable=False, server_default="0"),
+        Column("error", String, nullable=True),
+        Column("next_attempt_at", DateTime(timezone=True), nullable=True),
+        Column("fetched_at", DateTime(timezone=True), nullable=True),
+        Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+        PrimaryKeyConstraint("judge_id", "clip_id", name="pk_mentor_klip_preview"),
+    )
+    Index("ix_mentor_klip_preview_status", klip_preview.c.status)
+
+    # Kadr klipu Klipoteki (film ten sam dla każdego): plik w magazynie BAZY, zlecający = czyje połączenie użyć.
+    klip_thumbs = Table(
+        "mentor_klip_thumbs",
+        metadata,
+        Column("clip_id", Integer, primary_key=True, autoincrement=False),
+        Column("status", String, nullable=False, server_default="pending"),
+        Column("thumb_key", String, nullable=True),
+        Column("requested_by", String, nullable=True),
+        Column("attempts", Integer, nullable=False, server_default="0"),
+        Column("error", String, nullable=True),
+        Column("next_attempt_at", DateTime(timezone=True), nullable=True),
+        Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    )
+    Index("ix_mentor_klip_thumbs_status", klip_thumbs.c.status)
+    return (shares, cache, activity, user_stats, klip, answers, lessons, klip_preview, klip_thumbs)

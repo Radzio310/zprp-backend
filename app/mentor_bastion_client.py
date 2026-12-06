@@ -248,6 +248,11 @@ class ConnectorClient:
         return await self.request("GET", "/clip-library/context",
                                   params={**_scope_params(scope, judge_id), "clip_id": int(clip_id)}, timeout=20.0)
 
+    async def cl_thumb(self, scope: str, judge_id: Optional[str], clip_id: int) -> Reply:
+        """Kadr klipu Klipoteki (JPEG base64)."""
+        body = {**_scope_params(scope, judge_id), "clip_id": int(clip_id)}
+        return await self.request("POST", "/clip-library/thumb", json=body, timeout=80.0)
+
     async def cl_write(self, scope: str, judge_id: Optional[str], what: str, body: Dict[str, Any]) -> Reply:
         """ZAPIS w portalu: `review` (szkic / wysłanie / do uzgodnienia), `agree` (zgoda), `push` (bez uzgodnienia)."""
         if what not in ("review", "agree", "push"):

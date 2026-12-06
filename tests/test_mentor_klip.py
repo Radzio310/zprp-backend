@@ -164,3 +164,39 @@ def test_zgoda_z_para(env):
     out, calls, bad = env.run(go)
     assert calls[0][2]["body"] == {"clip_id": 3821, "concurs_with_user_id": 501, "seq": 3}
     assert out["clip"]["pair"]["proposal"]["by"] == "Jan Nowak" and bad[1] == "CL_INVALID"
+
+
+def test_podglad_kafla_z_kontekstu():
+    ctx = KR.context_view({**CTX, "other_reviews": CTX["other_reviews"] + [
+        {"own": True, "role": "referee", "verdict": {"description": "moja"}},
+        {"role": "committee", "reviewer_name": "Komisja", "comment": "  Za  późno   zatrzymany czas.  " + "x" * 400}]})
+    prev = KR.preview_from_context(ctx)
+    assert prev["sheet"] == "Faul na rozgrywającym" and prev["requester"] == "Marcin Zubek" and prev["has_video"] is True
+    assert [r["role"] for r in prev["reviews"]] == ["delegate", "committee"]  # własna ocena nie trafia na kafel
+    assert prev["reviews"][0] == {"role": "delegate", "name": "Marcin Zubek", "decision": "BAD", "text": "x"}
+    assert prev["reviews"][1]["text"].startswith("Za późno zatrzymany czas.") and len(prev["reviews"][1]["text"]) <= 220
+
+
+def test_lista_dostaje_podglad_kadr_i_herby_w_tle(env):
+    async def go():
+        real = await actor(env, A)
+        env.fake.klist[f"personal-{A}"] = (200, LIST)
+        env.fake.kctx[f"personal-{A}"] = (200, CTX)
+        call = lambda: env.klip.klip_list(Response(), section="", season_id=None, q="", offset=0, limit=50, my_task=[],  # noqa: E731
+                                          done_state=[], situation_type=[], video_tags=[], real=real)
+        first = await call()
+        for _ in range(4):
+            await env.klip.run_preview_once("preview")
+        env.mp.setattr(env.media, "storage_ready", lambda: True)
+        env.mp.setattr(env.media, "put_file", lambda path, key, ctype: 4)
+        env.mp.setattr(env.media, "object_key", lambda *parts: "/".join(("t",) + parts))
+        await env.klip.run_preview_once("thumb")
+        second = await call()
+        return first, second
+
+    first, second = env.run(go)
+    assert first["items"][0]["preview"] is None and first["items"][0]["thumb_url"] is None
+    assert "home_crest" in first["items"][0]
+    tile = second["items"][0]
+    assert tile["preview"]["sheet"] == "Faul na rozgrywającym" and tile["preview"]["reviews"][0]["decision"] == "BAD"
+    assert tile["thumb_url"].startswith("/mentor-panel/bastion/clip-thumb/")

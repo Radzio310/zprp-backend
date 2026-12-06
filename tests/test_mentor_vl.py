@@ -139,6 +139,8 @@ class FakeConnector:
         if path == "/clip-library/context":
             http, b = self.kctx.get(self.key(params), not_conn)
             return httpx.Response(http, json=b)
+        if path == "/clip-library/thumb":
+            return httpx.Response(self.thumb[0], json=self.thumb[1])
         if path.startswith("/clip-library/"):
             http, b = self.kwrite.get(path.rsplit("/", 1)[1], (200, {"status": "DRAFT"}))
             return httpx.Response(http, json=b)

@@ -355,3 +355,35 @@ def refusal_message(portal_error: Optional[str], portal_message: Optional[str], 
     if portal_message and len(portal_message) <= 300:
         return portal_message
     return MSG_GENERIC
+
+
+# --- Podglad kafla (runda 3, 06.12.2026) ---
+
+PREVIEW_TTL_S = 6 * 3600
+
+
+def _short(v: Any, limit: int) -> Optional[str]:
+    s = _s(v, 4000)
+    if not s:
+        return None
+    s = " ".join(s.split())
+    return s if len(s) <= limit else s[: limit - 1].rstrip() + "…"
+
+
+def preview_from_context(ctx: Mapping[str, Any]) -> Dict[str, Any]:
+    """Skrot kontekstu klipu na kafel: opis z arkusza, stan oceny, zglaszajacy i cudze oceny (rola, osoba, decyzja,
+    pierwsze zdania). Wlasna ocena osoby nie wchodzi (jej tresc widac po otwarciu klipu)."""
+    sheet = ctx.get("sheet") if isinstance(ctx.get("sheet"), Mapping) else {}
+    reviews: List[Dict[str, Any]] = []
+    for r in ctx.get("other_reviews") or []:
+        if not isinstance(r, Mapping) or r.get("own"):
+            continue
+        v = r.get("verdict") if isinstance(r.get("verdict"), Mapping) else {}
+        text = _short(v.get("description") or v.get("criteriaMet") or r.get("comment") or v.get("comment") or r.get("reason"), 220)
+        reviews.append({"role": _key(r.get("role")), "name": _s(r.get("reviewer_name"), 120),
+                        "decision": v.get("decisionEvaluation") if v.get("decisionEvaluation") in DECISIONS else None,
+                        "text": text})
+        if len(reviews) >= 3:
+            break
+    return {"sheet": _short(sheet.get("description"), 260), "verdict_text": _short(sheet.get("evaluation_status"), 120),
+            "requester": _s(sheet.get("requester_name"), 120), "reviews": reviews, "has_video": bool(ctx.get("embed_url"))}

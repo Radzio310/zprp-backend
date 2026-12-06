@@ -1090,6 +1090,11 @@ Zawsze OSOBISTE konto prawdziwego użytkownika (także admin); connector odmawia
   game_code, date, home_team, away_team, score, review_state, my_task (write|agree), awaiting_role, done_state, flow,
   situation_type, video_tags, requested_by, version_count, new, unread, text, comment, my_status, state_label`.
   `my_status`: `todo` (moja kolej), `with_pair` (wysłana do uzgodnienia w parze), `sent` (czeka na drugą stronę), `done`.
+  Runda 3 (06.12.2026): wiersz ma też `home_crest`/`away_crest` (herby po nazwie drużyny), `preview` (`{sheet, verdict_text,
+  requester, reviews:[{role, name, decision, text}], has_video}` albo null - skrót kontekstu z ostatniego odczytu tej osoby,
+  tabela `mentor_klip_preview`, odświeżany w tle co 6 h) i `thumb_url` (kadr klipu, `mentor_klip_thumbs`, podpisany
+  `GET /bastion/clip-thumb/{id}.jpg?s=`; connector `POST /clip-library/thumb`). Kolejka w tle: skróty Klipoteki, potem
+  pytania i kadry Wideoteki, potem kadry Klipoteki (jedna klatka naraz).
 - `GET /bastion/clips/{id}` (no-store) -> `{clip_id, clip_code, embed_url, match, sheet:{description, game_sec, clock,
   evaluation_status, requester_name}, review_form ('nominee' = mój formularz), review_stage, outward_state, review_path,
   slot_taken_by, situation_type, video_tags, version_count, range_asked, existing_review:{status DRAFT|FINAL, kind,

@@ -348,6 +348,32 @@ class Service:
         return {"jpeg_b64": base64.b64encode(jpeg).decode("ascii"), "at_s": round(at or 0, 1),
                 "duration_s": round(duration, 1) if duration else None, "bytes": len(jpeg)}
 
+    async def _thumb_from_embed(self, scope: str, judge_id: str | None, embed: str | None, what: str) -> dict:
+        if not embed:
+            raise ConnectorError("BASTION_NO_EMBED", 404)
+        if not hasattr(self, "_frame_sem"):
+            self._frame_sem = asyncio.Semaphore(1)
+        loaded = self.store.load(conn_key_for(scope, judge_id))
+        if loaded is None:
+            raise ConnectorError("BASTION_NOT_CONNECTED", 409)
+        state, _meta = loaded
+        try:
+            async with self._frame_sem:
+                jpeg, at, duration = await self._frame_capture(state, embed, None, at_ratio=0.45, prefer_poster=True)
+        except ConnectorError as e:
+            log.warning("%s: %s %s", what, e.code, getattr(e, "detail", "") or "")
+            raise
+        if not jpeg or len(jpeg) < 1000:
+            raise ConnectorError("BASTION_FRAME_FAILED", 502, "screenshot:pusta klatka")
+        return {"jpeg_b64": base64.b64encode(jpeg).decode("ascii"), "at_s": round(at or 0, 1),
+                "duration_s": round(duration, 1) if duration else None, "bytes": len(jpeg)}
+
+    async def cl_thumb(self, scope: str, judge_id: str | None, clip_id: int) -> dict:
+        """Kadr klipu Klipoteki (06.12.2026, runda 3): kontekst klipu + klatka z odtwarzacza Bunny. Tylko odczyt."""
+        ctx = await self.cl_context(scope, judge_id, clip_id)
+        video = ctx.get("video") if isinstance(ctx.get("video"), dict) else {}
+        return await self._thumb_from_embed(scope, judge_id, video.get("embed_url"), f"cl_thumb {clip_id}")
+
     # ---------- Klipoteka (clip_library portalu) ----------
     async def _cl(self, scope: str, judge_id: str | None, method: str, url: str, params=None, body=None,
                   _renewed: bool = False):

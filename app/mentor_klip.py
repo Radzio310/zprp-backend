@@ -8,12 +8,21 @@ Para widzi stan klipów drugiej strony z ostatniego odczytu (`mentor_klip_status
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
 import logging
-from typing import Any, Dict, List, Optional
+import os
+import tempfile
+from datetime import timedelta
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, Query, Response
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
-from sqlalchemy import and_, delete, select
+from sqlalchemy import and_, delete, or_, select, update
 
 from app import mentor_bastion as MB
 from app import mentor_bastion_client as CL
@@ -21,13 +30,15 @@ from app import mentor_bastion_rules as BR
 from app import mentor_klip_rules as KR
 from app import mentor_panel_core as C
 from app import mentor_panel_rules as R
-from app.db import mentor_klip_status
+from app.db import mentor_klip_preview, mentor_klip_status, mentor_klip_thumbs
 from app.mentor_panel_auth import base_actor, mentor_actor
 
 logger = logging.getLogger("app.mentor_klip")
 router = APIRouter(prefix="/mentor-panel", tags=["Mentor Klipoteka"])
 Actor = C.MentorActor
 KS = mentor_klip_status
+KP = mentor_klip_preview
+KT = mentor_klip_thumbs
 
 
 def _need_scope() -> None:
@@ -111,6 +122,7 @@ async def klip_list(response: Response, section: str = "", season_id: Optional[i
         raise C.err(exc.status, exc.code, exc.message) from exc
     reply = await _call(real, lambda cl, s, o: cl.cl_list(s, o, query))
     view = KR.list_view(reply.body)
+    await _decorate(real.judge_id, view["items"])
     await _remember(real.judge_id, [r for r in view["items"] if r.get("review_state")],
                     full_section=not section and not q and not offset and not (my_task or done_state or situation_type or video_tags)
                     and len(view["items"]) < limit)
@@ -122,6 +134,7 @@ async def _context(real: Actor, clip_id: int) -> Dict[str, Any]:
         raise C.err(404, "CL_NOT_FOUND", KR.MSG_NOT_FOUND)
     reply = await _call(real, lambda cl, s, o: cl.cl_context(s, o, clip_id))
     ctx = KR.context_view(reply.body)
+    await _store_preview(real.judge_id, clip_id, ctx)
     return {**ctx, "can_edit": KR.can_edit(ctx), "connection_scope": "personal"}
 
 
@@ -253,3 +266,193 @@ async def pair_clips_status(pair_id: str, actor: Actor = Depends(mentor_actor)):
     ids = list(ctx["judge_ids"])
     rows = await C.rows(select(KS).where(KS.c.judge_id.in_(ids)).order_by(KS.c.updated_at.desc()).limit(600))
     return pair_board(ids, rows, await _names(ids))
+
+
+# ─── Podgląd kafli: skrót kontekstu i kadr klipu (runda 3, 06.12.2026) ─────────
+
+
+def _thumb_sig(clip_id: int) -> str:
+    from app.mentor_panel_auth import _secret
+
+    return hmac.new(_secret().encode(), f"klthumb:{int(clip_id)}".encode(), hashlib.sha256).hexdigest()[:20]
+
+
+THUMB_PATH = "/mentor-panel/bastion/clip-thumb"
+
+
+def thumb_url(clip_id: int) -> str:
+    return f"{THUMB_PATH}/{int(clip_id)}.jpg?s={_thumb_sig(clip_id)}"
+
+
+@router.get("/bastion/clip-thumb/{clip_id}.jpg")
+async def klip_thumb(clip_id: int, s: str = ""):
+    """Kadr klipu Klipoteki: podpis w `s`, przekierowanie na krótko ważny adres pliku (obrazek w `<img>`)."""
+    from app import mentor_panel_media as M
+
+    if not hmac.compare_digest(s or "", _thumb_sig(clip_id)):
+        return Response(status_code=404)
+    row = await C.one(select(KT.c.status, KT.c.thumb_key).where(KT.c.clip_id == clip_id))
+    url = M.presign_get(row.get("thumb_key"), 3600) if row and row.get("status") == "ready" else None
+    if not url:
+        return Response(status_code=404)
+    return RedirectResponse(url, status_code=302, headers={"Cache-Control": "public, max-age=1800"})
+
+
+async def _store_preview(judge_id: str, clip_id: int, ctx: Dict[str, Any]) -> None:
+    """Po każdym odczycie kontekstu: świeży skrót na kafel i kolejka kadru (gdy klip ma film)."""
+    try:
+        prev = KR.preview_from_context(ctx)
+        now = C.now()
+        values = {"preview": json.dumps(prev, ensure_ascii=False), "status": "ready", "attempts": 0, "error": None,
+                  "next_attempt_at": None, "fetched_at": now, "updated_at": now}
+        if await C.one(select(KP.c.clip_id).where(KP.c.judge_id == judge_id, KP.c.clip_id == clip_id)):
+            await C.database.execute(update(KP).where(KP.c.judge_id == judge_id, KP.c.clip_id == clip_id).values(**values))
+        else:
+            await C.database.execute(KP.insert().values(judge_id=judge_id, clip_id=clip_id, **values))
+        if prev.get("has_video") and not await C.one(select(KT.c.clip_id).where(KT.c.clip_id == clip_id)):
+            await C.database.execute(KT.insert().values(clip_id=clip_id, status="pending", requested_by=judge_id, updated_at=now))
+            _wake_worker()
+    except Exception:  # noqa: BLE001 - podgląd to dodatek
+        logger.warning("klipoteka: zapis podglądu nieudany", exc_info=True)
+
+
+async def _decorate(judge_id: str, items: List[Dict[str, Any]]) -> None:
+    """Dokłada do wierszy listy herby drużyn, skrót kontekstu (`preview`) i kadr (`thumb_url`); brakujące albo stare
+    skróty idą do kolejki w tle. Nigdy nie rzuca."""
+    if not items:
+        return
+    try:
+        from app.mentor_bastion_search import attach_crests
+
+        await attach_crests(items, (("home_team", "home_crest"), ("away_team", "away_crest")))
+    except Exception:  # noqa: BLE001
+        logger.warning("klipoteka: herby nieudane", exc_info=True)
+    try:
+        ids = [int(r["clip_id"]) for r in items]
+        prev = {int(r["clip_id"]): r for r in await C.rows(select(KP).where(KP.c.judge_id == judge_id, KP.c.clip_id.in_(ids)))}
+        thumbs = {int(r["clip_id"]) for r in await C.rows(select(KT.c.clip_id).where(KT.c.clip_id.in_(ids), KT.c.status == "ready"))}
+        now = C.now()
+        missing: List[int] = []
+        stale: List[int] = []
+        for it in items:
+            cid = int(it["clip_id"])
+            row = prev.get(cid)
+            it["preview"] = None
+            it["thumb_url"] = thumb_url(cid) if cid in thumbs else None
+            if row is None:
+                missing.append(cid)
+                continue
+            if row.get("preview"):
+                try:
+                    it["preview"] = json.loads(row["preview"])
+                except ValueError:
+                    pass
+            fetched = R.aware(row["fetched_at"]) if row.get("fetched_at") else None
+            if row.get("status") == "ready" and (fetched is None or (now - fetched).total_seconds() > KR.PREVIEW_TTL_S):
+                stale.append(cid)
+        if missing:
+            await C.database.execute_many(KP.insert(), [{"judge_id": judge_id, "clip_id": c, "status": "pending", "updated_at": now}
+                                                        for c in missing[:200]])
+        if stale:
+            await C.database.execute(update(KP).where(KP.c.judge_id == judge_id, KP.c.clip_id.in_(stale))
+                                     .values(status="pending", attempts=0, next_attempt_at=None))
+        if missing or stale:
+            _wake_worker()
+    except Exception:  # noqa: BLE001
+        logger.warning("klipoteka: podglądy listy nieudane", exc_info=True)
+
+
+def _wake_worker() -> None:
+    try:
+        from app import mentor_vl
+
+        mentor_vl.wake()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+PREVIEW_ATTEMPTS = 4
+PREVIEW_BACKOFF_S = 120
+
+
+async def _next(table, *cond):
+    now = C.now()
+    return await C.one(select(table).where(*cond, or_(table.c.next_attempt_at.is_(None), table.c.next_attempt_at <= now))
+                       .order_by(table.c.updated_at.asc()).limit(1))
+
+
+async def _failed(table, where, attempts: int, error: str, status_col: str, final: bool) -> None:
+    values: Dict[str, Any] = {"attempts": attempts, "error": (error or "")[:200], "updated_at": C.now(),
+                              "next_attempt_at": C.now() + timedelta(seconds=PREVIEW_BACKOFF_S * (2 ** min(attempts, 6)))}
+    if final:
+        values[status_col] = "failed"
+    await C.database.execute(update(table).where(*where).values(**values))
+
+
+async def run_preview_once(kind: str = "preview") -> bool:
+    """Jeden krok kolejki Klipoteki: `preview` = skrót kontekstu (szybki odczyt), `thumb` = kadr (zrzut klatki).
+    True = była praca."""
+    flags = BR.load_flags()
+    if not flags.enabled or not flags.configured or not flags.scope_on("personal"):
+        return False
+    row = await (_next(KP, KP.c.status == "pending") if kind == "preview" else _next(KT, KT.c.status == "pending"))
+    if row is None:
+        return False
+    try:
+        client = CL.get_client()
+    except CL.ConnectorUnavailable:
+        return False
+    try:
+        if kind == "preview":
+            ok, err = await _fetch_preview(client, row)
+        else:
+            ok, err = await _fetch_thumb(client, row)
+    except CL.ConnectorUnavailable:
+        ok, err = False, "BASTION_UNAVAILABLE"
+    except Exception:  # noqa: BLE001
+        logger.warning("klipoteka: kolejka podglądu %s (%s)", row.get("clip_id"), kind, exc_info=True)
+        ok, err = False, "ERROR"
+    if not ok:
+        attempts = int(row.get("attempts") or 0) + 1
+        final = attempts >= PREVIEW_ATTEMPTS or err in ("CL_NOT_FOUND", "CL_GONE", "BASTION_NO_EMBED", "BASTION_RESOURCE_FORBIDDEN")
+        logger.info("klipoteka: %s klipu %s nieudany: %s", kind, row.get("clip_id"), err)
+        if kind == "preview":
+            await _failed(KP, (KP.c.judge_id == row["judge_id"], KP.c.clip_id == row["clip_id"]), attempts, err or "", "status", final)
+        else:
+            await _failed(KT, (KT.c.clip_id == row["clip_id"],), attempts, err or "", "status", final)
+    return True
+
+
+async def _fetch_preview(client: CL.ConnectorClient, row: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+    judge = R.s(row.get("judge_id"))
+    reply = await client.cl_context("personal", judge, int(row["clip_id"]))
+    if reply.status != 200:
+        return False, str((reply.body or {}).get("error") or reply.status)[:80]
+    ctx = KR.context_view(reply.body)
+    await _store_preview(judge, int(row["clip_id"]), ctx)
+    return True, None
+
+
+async def _fetch_thumb(client: CL.ConnectorClient, row: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+    from app import mentor_panel_media as M
+
+    judge = R.s(row.get("requested_by"))
+    if not judge or not M.storage_ready():
+        return False, "NO_STORAGE" if judge else "NO_REQUESTER"
+    reply = await client.cl_thumb("personal", judge, int(row["clip_id"]))
+    if reply.status != 200 or not isinstance((reply.body or {}).get("jpeg_b64"), str):
+        return False, str((reply.body or {}).get("error") or reply.status)[:80]
+    key = M.object_key("bastion", "klip-thumbs", f"{int(row['clip_id'])}.jpg")
+    fd, path = tempfile.mkstemp(suffix=".jpg")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(base64.b64decode(reply.body["jpeg_b64"]))
+        await asyncio.to_thread(M.put_file, path, key, "image/jpeg")
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    await C.database.execute(update(KT).where(KT.c.clip_id == row["clip_id"]).values(
+        status="ready", thumb_key=key, error=None, attempts=0, next_attempt_at=None, updated_at=C.now()))
+    return True, None

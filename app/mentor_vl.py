@@ -522,9 +522,10 @@ async def run_once() -> bool:
     if not flags.enabled or not flags.configured or not flags.scope_on("personal"):
         return False
     now = C.now()
-    rows = await C.rows(select(VC).where((VC.c.info_status == "pending") | (VC.c.thumb_status == "pending"))
-                        .order_by(VC.c.updated_at.asc()).limit(20))
-    row = next((r for r in rows if r.get("next_attempt_at") is None or R.aware(r["next_attempt_at"]) <= now), None)
+    # Termin ponowienia filtruje SQL (wcześniej 20 najstarszych w odstępie blokowało resztę kolejki - pętla stała).
+    row = await C.one(select(VC).where((VC.c.info_status == "pending") | (VC.c.thumb_status == "pending"))
+                      .where((VC.c.next_attempt_at.is_(None)) | (VC.c.next_attempt_at <= now))
+                      .order_by(VC.c.info_status.asc(), VC.c.updated_at.asc()).limit(1))
     if row is None:
         return False
     try:
@@ -574,7 +575,11 @@ async def run_vl_cache_worker() -> None:
     await _retry_failed_thumbs()
     while True:
         try:
-            busy = await run_once()
+            from app import mentor_klip
+
+            # Kolejność: skróty Klipoteki (szybki odczyt) -> pytania i kadry Wideoteki -> kadry Klipoteki.
+            busy = (await mentor_klip.run_preview_once("preview") or await run_once()
+                    or await mentor_klip.run_preview_once("thumb"))
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001

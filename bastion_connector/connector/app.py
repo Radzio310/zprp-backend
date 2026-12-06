@@ -405,6 +405,15 @@ async def cl_context(scope: str, clip_id: int, judge_id: str | None = None):
     return JSONResponse(await svc.cl_context(scope, judge_id, clip_id), headers={"Cache-Control": "no-store"})
 
 
+@app.post("/clip-library/thumb", dependencies=[Depends(auth)])
+async def cl_thumb(body: VlThumbIn):
+    """Kadr klipu Klipoteki (klatka z polowy klipu). Tylko odczyt w portalu."""
+    _scope(body.scope, body.judge_id)
+    if not 0 < body.clip_id < 10**12:
+        raise ConnectorError("BAD_CLIP_ID", 400)
+    return JSONResponse(await svc.cl_thumb(body.scope, body.judge_id, body.clip_id), headers={"Cache-Control": "no-store"})
+
+
 class ClWriteIn(BaseModel):
     scope: str
     judge_id: str | None = None
