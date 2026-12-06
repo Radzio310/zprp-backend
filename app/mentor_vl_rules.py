@@ -35,14 +35,10 @@ class VlRuleError(ValueError):
         self.code, self.message, self.status = code, message, status
 
 
-def scopes_for(*, is_admin: bool, default_on: bool, personal_on: bool) -> List[str]:
-    """Kolejność kont: admin - domyślne (jego konto), potem własne; reszta - tylko własne (nigdy cudze wyniki)."""
-    out = []
-    if is_admin and default_on:
-        out.append("default")
-    if personal_on:
-        out.append("personal")
-    return out
+def scopes_for(*, personal_on: bool) -> List[str]:
+    """Wideoteka działa wyłącznie na osobistym koncie Bastionu - także u admina (decyzja właściciela 06.12.2026):
+    połączenie domyślne nigdy nie odpowiada w quizie ani nie czyta cudzych wyników."""
+    return ["personal"] if personal_on else []
 
 
 def list_query(tab: str, season_id: Optional[int], q: str, favourite: bool, quiz: List[str],

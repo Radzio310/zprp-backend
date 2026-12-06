@@ -1,7 +1,7 @@
 """Wideoteka Bastionu w Mentorze (06.12.2026, za flagą `BASTION_ENABLED`). Kontrakt: `docs/mentor-panel.md` §19.
 
 Wideoteka czyta i zapisuje przez connector sesją konta Bastionu PRAWDZIWEGO użytkownika (`base_actor`, nigdy `act_as`):
-administrator najpierw połączeniem domyślnym (to jego konto), każdy inny wyłącznie swoim osobistym - wyniki
+zawsze osobistym połączeniem (także admin; domyślne nigdy nie odpowiada, 06.12.2026) - wyniki
 i lista „Do rozwiązania” są per konto, a odpowiedź jest jednorazowa. Błędy Bastionu nigdy nie są 401.
 Polecenia klipów parze (`mentor_vl_shares`) trzymają tylko id i kod klipu; każdy rozwiązuje go swoim kontem.
 """
@@ -44,8 +44,7 @@ ERRORS = {
 def _scopes(real: Actor) -> List[str]:
     flags = MB._flags()
     MB._need_enabled(flags)
-    scopes = VR.scopes_for(is_admin=bool(real.is_admin), default_on=flags.scope_on("default"),
-                           personal_on=flags.scope_on("personal"))
+    scopes = VR.scopes_for(personal_on=flags.scope_on("personal"))
     if not scopes:
         raise MB.berr(404, "BASTION_SCOPE_DISABLED", BR.MSG_SCOPE_OFF["personal"])
     if not flags.configured:
@@ -56,7 +55,7 @@ def _scopes(real: Actor) -> List[str]:
 def _need_auth(real: Actor, tried: List[str]) -> Exception:
     return MB.berr(409, "BASTION_AUTH_REQUIRED", VR.MSG_CONNECT, connections={s: "auth_required" for s in tried},
                    can_connect_personal=MB._flags().scope_on("personal"),
-                   can_renew_default=bool(real.is_admin and "default" in tried))
+                   can_renew_default=False)
 
 
 async def _call(real: Actor, op) -> Tuple[CL.Reply, str]:

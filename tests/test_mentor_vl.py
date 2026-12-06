@@ -39,10 +39,9 @@ CLIP_SOLVED = {**CLIP_TODO, "solved": True, "subanswers": [], "next_clip_id": 7,
 # ─── Reguły ────────────────────────────────────────────────────────────────
 
 
-def test_scopes_admin_default_then_personal_others_only_personal():
-    assert VR.scopes_for(is_admin=True, default_on=True, personal_on=True) == ["default", "personal"]
-    assert VR.scopes_for(is_admin=False, default_on=True, personal_on=True) == ["personal"]
-    assert VR.scopes_for(is_admin=False, default_on=True, personal_on=False) == []
+def test_scopes_tylko_osobiste():
+    assert VR.scopes_for(personal_on=True) == ["personal"]
+    assert VR.scopes_for(personal_on=False) == []
 
 
 def test_list_query_solved_filters_only_on_solved():
@@ -194,15 +193,16 @@ def test_sedzia_bez_polaczenia_dostaje_zaproszenie(env):
     assert detail["can_renew_default"] is False
 
 
-def test_admin_domyslnym_potem_wlasnym(env):
+def test_admin_tylko_wlasnym_nigdy_domyslnym(env):
     async def go():
+        env.fake.lists["default"] = (200, TODO)
         env.fake.lists[f"personal-{ADMIN}"] = (200, SOLVED)
         out = await lst(env, await actor(env, ADMIN), tab="solved", quiz=["correct"])
         return out, [c for c in env.fake.calls if c[1] == "/video-library"]
 
     out, calls = env.run(go)
     assert out["connection_scope"] == "personal"
-    assert [c[2]["scope"] for c in calls] == ["default", "personal"] and calls[0][2]["quiz"] == "correct"
+    assert [c[2]["scope"] for c in calls] == ["personal"] and calls[0][2]["quiz"] == "correct"
 
 
 def test_act_as_nie_pozycza_konta_mentora(env):

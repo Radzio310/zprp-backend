@@ -1014,8 +1014,8 @@ prawidłowe odpowiedzi, odpowiada się RAZ), po odpowiedzi wynik i wykładnia. K
 tabela `mentor_vl_shares` (`app/mentor_vl_tables.py`), connector `bastion_connector/connector/video_library.py`.
 
 - **Konto** (decyzja właściciela 05.12.2026): wyniki i lista „Do rozwiązania” są per konto Bastionu, więc zawsze konto
-  PRAWDZIWEGO użytkownika (`base_actor`, `act_as` nie pożycza sesji). Administrator: domyślne, potem własne; każdy inny tylko
-  własne (osobiste). Brak połączenia = 409 `BASTION_AUTH_REQUIRED` z `can_connect_personal` (klient pokazuje „Połącz Bastion”).
+  PRAWDZIWEGO użytkownika (`base_actor`, `act_as` nie pożycza sesji). Każdy, także administrator, tylko
+  własnym (osobistym) połączeniem - domyślne nie odpowiada w Wideotece (decyzja 06.12.2026). Brak połączenia = 409 `BASTION_AUTH_REQUIRED` z `can_connect_personal` (klient pokazuje „Połącz Bastion”).
 - `GET /bastion/video-library?tab=todo|solved&season_id&q&favourite&quiz*&video_tags*&educational_level*` ->
   `{tab, counts:{todo,solved}, filters:{seasons[{id,name}], quiz, video_tags, educational_levels}, items[], connection_scope}`.
   Wiersz: `{clip_id, clip_code, favourite, game_code, date, home_team, away_team, score:"29:27"|null, nominees, video_tags,
