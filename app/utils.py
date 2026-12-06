@@ -63,6 +63,7 @@ async def fetch_with_correct_encoding(
     json: Optional[dict] = None,
     cookies: Optional[dict] = None,
     headers: Optional[dict] = None,
+    timeout: Optional[httpx.Timeout] = None,
 ) -> Tuple[httpx.Response, str]:
     """
     Wysyła żądanie i zwraca (response, text) z poprawnym dekodowaniem.
@@ -84,6 +85,8 @@ async def fetch_with_correct_encoding(
         # strona ZPRP odpowiada na XMLHttpRequest i patrzy na `Referer`.
         headers=headers,
         follow_redirects=True,
+        # None = limit klienta bez zmian (httpx: 5 s).
+        **({"timeout": timeout} if timeout is not None else {}),
     )
 
     raw = resp.content
