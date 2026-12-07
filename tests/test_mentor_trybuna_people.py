@@ -49,13 +49,15 @@ def test_os_kariery_od_najstarszego_z_rola_partnerem_i_sygnalami(env):
         await env.ins("match_streams", match_id="m5", url="https://youtu.be/xyzxyzxyz12", platform="youtube", video_id="xyzxyzxyz12",
                       title="A - B", state="vod", confidence="official", source="test")
         resp = _Resp()
-        out = await env.people.referee_timeline(resp, "", JUDGES[0], "", a)
-        pair = await env.people.referee_timeline(_Resp(), "", JUDGES[0], JUDGES[1], a)
-        unknown = await env.people.referee_timeline(_Resp(), "Nikt Nieznany", "", "", a)
-        empty = await code_of(env.people.referee_timeline(_Resp(), "", "", "", a))
-        return resp.headers, out, pair, unknown, empty
+        out = await env.people.referee_timeline(resp, "", JUDGES[0], "", "", a)
+        pair = await env.people.referee_timeline(_Resp(), "", JUDGES[0], JUDGES[1], "", a)
+        unknown = await env.people.referee_timeline(_Resp(), "Nikt Nieznany", "", "", "", a)
+        empty = await code_of(env.people.referee_timeline(_Resp(), "", "", "", "", a))
+        current = await env.people.referee_timeline(_Resp(), "", JUDGES[0], "", "current", a)
+        older = await env.people.referee_timeline(_Resp(), "", JUDGES[0], "", "older", a)
+        return resp.headers, out, pair, unknown, empty, current, older
 
-    headers, out, pair, unknown, empty = env.run(go)
+    headers, out, pair, unknown, empty, current, older = env.run(go)
     assert headers["Cache-Control"] == "no-store"
     ids = [i["id"] for i in out["items"]]
     assert set(ids) == {"m1", "m2", "m5"} and ids.index("m1") < ids.index("m2")   # od najstarszego, nadchodzący na końcu
@@ -66,6 +68,10 @@ def test_os_kariery_od_najstarszego_z_rola_partnerem_i_sygnalami(env):
     assert by["m1"]["day"] and len(by["m1"]["day"]) == 10
     assert {i["id"] for i in pair["items"]} == {"m1", "m2"} and pair["partner_id"] == JUDGES[1]   # m5: inny partner
     assert unknown["unresolved"] is True and unknown["items"] == [] and empty == (422, "BAD_QUERY")
+    # Bieżący sezon najpierw, starsze w tle: razem dokładnie cała oś, bez powtórek; nadchodzące w bieżącym.
+    cur, old = [i["id"] for i in current["items"]], [i["id"] for i in older["items"]]
+    assert sorted(cur + old) == sorted(ids) and not set(cur) & set(old) and "m2" in cur
+    assert all(i["day"] >= current["season_start"] for i in current["items"]) and all(i["day"] < older["season_start"] for i in older["items"])
 
 
 def test_karta_pary_wspolne_mecze_twarze_i_obserwowanie(env):

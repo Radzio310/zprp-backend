@@ -42,6 +42,9 @@ W = mentor_watched_matches
 
 #: Najwięcej punktów osi (kariera dłuższa = najnowsze).
 TIMELINE_MAX = 3000
+#: Kolumny meczu potrzebne osi i karcie pary - bez `source_json` (ciężki zrzut strony ZPRP: przy setkach meczów to on
+#: zjadał czas odpowiedzi).
+LEAN = [c for c in M.c if c.name not in ("source_json", "source_hash", "comment", "tickets_url")]
 ROLE_LABELS = {"referee": "sędzia", "delegate": "delegat"}
 
 
@@ -199,11 +202,19 @@ async def partner_names(items: List[Dict[str, Any]]) -> None:
             i["partner"] = T.display_name(full)
 
 
+def season_start(now: datetime) -> datetime:
+    """1 września bieżącego sezonu (czas polski bez strefy, jak `scheduled_at` w hurtowni)."""
+    return datetime(now.year if now.month >= 9 else now.year - 1, 9, 1)
+
+
 @router.get("/trybuna/referees/timeline")
 async def referee_timeline(response: Response, name: str = Query("", max_length=80), judge_id: str = Query("", max_length=20),
-                           partner_id: str = Query("", max_length=20), real: Actor = Depends(base_actor)):
+                           partner_id: str = Query("", max_length=20), part: str = Query("", pattern="^(|current|older)$"),
+                           real: Actor = Depends(base_actor)):
     """Cała kariera osoby (albo wspólne mecze pary z `partner_id`) jako punkty osi, od najstarszego. Nadchodzące też
-    (`upcoming`). Bez numeru sędziego hurtownia nic nie powie: `unresolved: true` i pusta oś."""
+    (`upcoming`). Bez numeru sędziego hurtownia nic nie powie: `unresolved: true` i pusta oś.
+    `part`: `current` - tylko bieżący sezon (od 1 września, z nadchodzącymi; szybki pierwszy obraz), `older` - reszta
+    (doczytywana w tle); pusty - całość."""
     response.headers["Cache-Control"] = "no-store"
     if not R.plain(name, 80) and not R.s(judge_id):
         raise C.err(422, "BAD_QUERY", "Podaj nazwisko albo numer sędziego.")
@@ -213,10 +224,17 @@ async def referee_timeline(response: Response, name: str = Query("", max_length=
     if not me["judge_id"]:
         out["unresolved"] = True
         return out
-    cond = both_refs(me["judge_id"], partner_id) if partner_id else anyone(me["judge_id"])
-    rows = await C.rows(select(M).where(cond).where(M.c.scheduled_at.isnot(None)).order_by(M.c.scheduled_at.desc()).limit(TIMELINE_MAX + 1))
-    out["truncated"] = len(rows) > TIMELINE_MAX
     now = FD._naive_local_now()
+    cond = [both_refs(me["judge_id"], partner_id) if partner_id else anyone(me["judge_id"]), M.c.scheduled_at.isnot(None)]
+    start = season_start(now)
+    if part == "current":
+        cond.append(M.c.scheduled_at >= start)
+    elif part == "older":
+        cond.append(M.c.scheduled_at < start)
+    out["part"] = part or None
+    out["season_start"] = start.strftime("%Y-%m-%d")
+    rows = await C.rows(select(*LEAN).where(*cond).order_by(M.c.scheduled_at.desc()).limit(TIMELINE_MAX + 1))
+    out["truncated"] = len(rows) > TIMELINE_MAX
     items = [point(r, me, now) for r in rows[:TIMELINE_MAX]][::-1]
     await partner_names(items)
     await signals(real, items)
@@ -245,7 +263,7 @@ async def pair_card(response: Response, judge_ids: str = Query("", max_length=60
     zprp: Dict[str, Any] = {"matches": 0, "season_matches": 0, "seasons": [], "recent": [], "upcoming": []}
     comps: Dict[str, int] = {}
     if a["judge_id"] and b["judge_id"]:
-        rows = await C.rows(select(M).where(both_refs(a["judge_id"], b["judge_id"])).where(M.c.scheduled_at.isnot(None))
+        rows = await C.rows(select(*LEAN).where(both_refs(a["judge_id"], b["judge_id"])).where(M.c.scheduled_at.isnot(None))
                             .order_by(M.c.scheduled_at.desc()).limit(TIMELINE_MAX))
         now = FD._naive_local_now()
         current = R.season_key(datetime.now(timezone.utc))
