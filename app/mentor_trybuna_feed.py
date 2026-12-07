@@ -437,7 +437,10 @@ class FollowBody(BaseModel):
 
 
 async def my_follows(judge_id: str) -> List[Dict[str, Any]]:
-    return [T.follow_shape(r) for r in await C.rows(select(F).where(F.c.judge_id == judge_id).order_by(F.c.created_at.asc()))]
+    """Obserwowani z `people` (zdjęcia osób w kolejności nazwisk - pas twarzy na Trybunie)."""
+    from app.mentor_trybuna_people import follow_people
+
+    return await follow_people([T.follow_shape(r) for r in await C.rows(select(F).where(F.c.judge_id == judge_id).order_by(F.c.created_at.asc()))])
 
 
 @router.get("/trybuna/follows")
@@ -468,7 +471,9 @@ async def follow(body: FollowBody, real: Actor = Depends(base_actor)):
     row = {"id": R.new_id(), "judge_id": real.judge_id, "kind": body.kind, "ref_key": key, "name": " + ".join(names),
            "judge_ids": C.dumps([i for i in ids if i]), "names": C.dumps(names), "created_at": C.now()}
     await database.execute(F.insert().values(**row))
-    return {"follow": T.follow_shape(row), "created": True, "follows": await my_follows(real.judge_id)}
+    from app.mentor_trybuna_people import follow_people
+
+    return {"follow": (await follow_people([T.follow_shape(row)]))[0], "created": True, "follows": await my_follows(real.judge_id)}
 
 
 @router.delete("/trybuna/follows/{follow_id}")
@@ -1221,6 +1226,9 @@ async def referee_card(response: Response, name: str = Query("", max_length=80),
 
     # Moje klipy z udziałem sędziego.
     my_clips = await clips_with_referee(real, me, key)
+    from app.mentor_trybuna_people import faces
+
+    await faces([me])
     return {"referee": me, "follow": mine, "zprp": zprp, "available": available, "my_clips": my_clips, "cache": cache_info, **extras,
             **({"bastion_error": "BASTION_AUTH_REQUIRED"} if auth_lost else {})}
 

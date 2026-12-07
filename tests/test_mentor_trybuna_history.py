@@ -33,10 +33,10 @@ def env(monkeypatch, tmp_path):
 
 
 def call(env, actor, **kw):
-    args = {"name": "", "judge_id": "", "offset": 0, "limit": 30, "season": "", "role": "", "scope": "past"}
+    args = {"name": "", "judge_id": "", "offset": 0, "limit": 30, "season": "", "role": "", "scope": "past", "partner_id": ""}
     args.update(kw)
     return env.history.referee_history(_Resp(), args["name"], args["judge_id"], args["offset"], args["limit"], args["season"],
-                                       args["role"], args["scope"], actor)
+                                       args["role"], args["scope"], args["partner_id"], actor)
 
 
 async def code_of(coro):
@@ -151,7 +151,7 @@ def test_odczyt_nie_zmienia_bazy_i_naglowek_no_store(env):
         a = await env.actor(STRANGER)
         resp = _Resp()
         before = len(await env.db.fetch_all(select(env.T["mentor_watched_matches"])))
-        out = await env.history.referee_history(resp, "", JUDGES[0], 0, 5, "", "", "past", a)
+        out = await env.history.referee_history(resp, "", JUDGES[0], 0, 5, "", "", "past", "", a)
         after = len(await env.db.fetch_all(select(env.T["mentor_watched_matches"])))
         return resp.headers, out, before, after
 

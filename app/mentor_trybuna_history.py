@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from fastapi import APIRouter, Depends, Query, Response
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 
 from app import mentor_bastion_search as S
 from app import mentor_panel_core as C
@@ -180,10 +180,12 @@ async def attach_signals(real: Actor, items: List[Dict[str, Any]], raw: Dict[str
 async def referee_history(response: Response, name: str = Query("", max_length=80), judge_id: str = Query("", max_length=20),
                           offset: int = Query(0, ge=0, le=20000), limit: int = Query(PAGE_DEFAULT, ge=1, le=PAGE_MAX),
                           season: str = Query("", max_length=20), role: str = Query("", pattern="^(|referee|delegate)$"),
-                          scope: str = Query("past", pattern="^(past|all)$"), real: Actor = Depends(base_actor)):
+                          scope: str = Query("past", pattern="^(past|all)$"), partner_id: str = Query("", max_length=20),
+                          real: Actor = Depends(base_actor)):
     """Cała historia meczów osoby z hurtowni ZPRP (najnowsze najpierw), stronami: `offset`/`limit` -> `next_offset` (null = koniec).
     Filtry: `season` („2025/2026"), `role` (`referee` | `delegate`), `scope` (`past` - rozegrane, domyślnie; `all` - też nadchodzące).
-    Pierwsza strona (`offset=0`) niesie też `seasons` (liczby meczów w sezonach, przy wybranej roli) i `roles` (liczby w rolach)."""
+    Pierwsza strona (`offset=0`) niesie też `seasons` (liczby meczów w sezonach, przy wybranej roli) i `roles` (liczby w rolach).
+    `partner_id`: tylko wspólne mecze pary (obie osoby w obsadzie sędziowskiej; karta pary)."""
     response.headers["Cache-Control"] = "no-store"
     name, judge_id = R.plain(name, 80), R.s(judge_id)
     if not name and not judge_id:
@@ -207,7 +209,9 @@ async def referee_history(response: Response, name: str = Query("", max_length=8
         out["unresolved"] = True
         return out
     now = FD._naive_local_now()
-    cond = [role_condition(judge_id, role)]
+    partner_id = R.s(partner_id)
+    pair = [and_(or_(M.c.referee_1_id == judge_id, M.c.referee_2_id == judge_id), or_(M.c.referee_1_id == partner_id, M.c.referee_2_id == partner_id))] if partner_id else []
+    cond = [role_condition(judge_id, role), *pair]
     if bounds:
         cond += [M.c.scheduled_at >= bounds[0], M.c.scheduled_at < bounds[1]]
     if scope == "past":
@@ -223,7 +227,7 @@ async def referee_history(response: Response, name: str = Query("", max_length=8
     out.update({"items": items, "total": total, "next_offset": offset + len(items) if offset + len(items) < total else None})
     if offset == 0:
         # Słupki sezonów i liczby ról: wszystkie mecze osoby (bez filtra sezonu), żeby filtry pokazały, co jest do wyboru.
-        base = [role_condition(judge_id, role)] + ([M.c.scheduled_at < now] if scope == "past" else [])
+        base = [role_condition(judge_id, role), *pair] + ([M.c.scheduled_at < now] if scope == "past" else [])
         seasons: Dict[str, int] = {}
         for r in await C.rows(select(M.c.scheduled_at).where(*base)):
             key = R.season_key(R._local_naive_to_utc(r["scheduled_at"])) if r.get("scheduled_at") else ""
@@ -233,7 +237,7 @@ async def referee_history(response: Response, name: str = Query("", max_length=8
         roles = {}
         for key in ("referee", "delegate"):
             extra = [M.c.scheduled_at < now] if scope == "past" else []
-            roles[key] = int(await database.fetch_val(select(func.count()).select_from(M).where(role_condition(judge_id, key), *extra)) or 0)
+            roles[key] = int(await database.fetch_val(select(func.count()).select_from(M).where(role_condition(judge_id, key), *pair, *extra)) or 0)
         out["roles"] = roles
     out["generated_at"] = datetime.now(timezone.utc).isoformat()
     return out

@@ -123,6 +123,13 @@ async def fill_crests(cards: List[Dict[str, Any]]) -> None:
                 team["logo_url"] = logo
 
 
+async def _faces(cards: List[Dict[str, Any]]) -> None:
+    """Zdjęcia obsady (sędziowie, delegaci, stolik) - kafle meczów na Trybunie pokazują twarze."""
+    from app.mentor_trybuna_people import faces
+
+    await faces([r for c in cards for k in ("referees", "delegates", "tables") for r in c.get(k) or []])
+
+
 async def watched_card(ctx: Dict[str, Any], match_id: str, *, required: bool = True) -> Optional[Dict[str, Any]]:
     """Karta meczu z Trybuny (wzbogacona jak karta meczu pary); wołana z `mentor_panel_core.match_card`."""
     row = await watched_row(ctx["pair_id"], match_id)
@@ -133,6 +140,7 @@ async def watched_card(ctx: Dict[str, Any], match_id: str, *, required: bool = T
     card = T.card_from_snapshot(row["match_id"], _snap(row), title=row.get("title"))
     card.update(extras_of(row))
     await fill_crests([card])
+    await _faces([card])
     out = (await C.enrich_cards(ctx, [card]))[0]
     out["has_proel"] = bool(row.get("proel_key"))
     out["sheets"] = {"delegate": None, "mentor": None}
@@ -150,6 +158,7 @@ async def watched_cards(ctx: Dict[str, Any], *, ids: Optional[List[str]] = None)
         card.update(extras_of(row))
         cards.append(card)
     await fill_crests(cards)
+    await _faces(cards)
     cards = await C.enrich_cards(ctx, cards)
     by_id = {r["match_id"]: r for r in found}
     for card in cards:
