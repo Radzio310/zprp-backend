@@ -4851,7 +4851,7 @@ from app.mentor_bastion_tables import define_tables as _define_mentor_bastion_ta
 from app.mentor_vl_tables import define_tables as _define_mentor_vl_tables
 (mentor_vl_shares, mentor_vl_clip_cache, mentor_vl_activity, mentor_vl_user_stats,
  mentor_klip_status, mentor_vl_answers, mentor_vl_lessons, mentor_klip_preview,
- mentor_klip_thumbs) = _define_mentor_vl_tables(metadata)
+ mentor_klip_thumbs, mentor_nudges) = _define_mentor_vl_tables(metadata)
 
 # Trybuna Mentora (28.10.2026): cudze mecze oglądane przez parę, obserwowani, kolejka, półki (`app/mentor_trybuna_tables.py`).
 from app.mentor_trybuna_tables import define_tables as _define_mentor_trybuna_tables

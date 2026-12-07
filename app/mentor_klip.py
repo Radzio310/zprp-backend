@@ -123,10 +123,25 @@ async def klip_list(response: Response, section: str = "", season_id: Optional[i
     reply = await _call(real, lambda cl, s, o: cl.cl_list(s, o, query))
     view = KR.list_view(reply.body)
     await _decorate(real.judge_id, view["items"])
-    await _remember(real.judge_id, [r for r in view["items"] if r.get("review_state")],
-                    full_section=not section and not q and not offset and not (my_task or done_state or situation_type or video_tags)
-                    and len(view["items"]) < limit)
+    full = not q and not offset and not (my_task or done_state or situation_type or video_tags) and len(view["items"]) < limit
+    await _remember(real.judge_id, [r for r in view["items"] if r.get("review_state")], full_section=not section and full)
+    turn = next((s["count"] for s in view["sections"] if s["key"] == "my_action"), None)
+    if section == "my_action" and full:
+        await _settle_todo(real.judge_id, [r["clip_id"] for r in view["items"]])
+    elif turn == 0:
+        await _settle_todo(real.judge_id, [])
     return {**view, "connection_scope": "personal"}
+
+
+async def _settle_todo(judge_id: str, my_turn: List[int]) -> None:
+    """„Do zrobienia” w stanie pary = dokładnie sekcja „Moja kolej” portalu. Klip zapamiętany jako `todo`, którego
+    portal już tam nie pokazuje, traci ten stan (dokładny poznamy przy następnym odczycie „Wszystkich”)."""
+    try:
+        await C.database.execute(KS.update().where(and_(KS.c.judge_id == judge_id, KS.c.my_status == "todo",
+                                                        KS.c.clip_id.notin_(my_turn or [-1])))
+                                 .values(my_status=None, my_task=None))
+    except Exception:  # noqa: BLE001 - stan dla pary to dodatek
+        logger.warning("klipoteka: uzgodnienie stanu nieudane", exc_info=True)
 
 
 async def _context(real: Actor, clip_id: int) -> Dict[str, Any]:

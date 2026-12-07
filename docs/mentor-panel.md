@@ -1124,3 +1124,14 @@ Zawsze OSOBISTE konto prawdziwego użytkownika (także admin); connector odmawia
   clip_code, game_code, date, home_team, away_team, by:{judge_id:{my_status, my_task, review_state}}}]}` - stan z ostatniego
   odczytu Klipoteki każdego sędziego pary (zapis przy liście i po każdej ocenie), nigdy treść ocen.
 
+  `todo` = dokladnie sekcja "Moja kolej" portalu: pelna lista tej sekcji (albo licznik 0) zdejmuje `todo` z klipow,
+  ktorych tam juz nie ma (07.12.2026).
+
+### Szturchnij partnera (07.12.2026)
+
+- `GET /pairs/{p}/nudge?area=vl|klip&seed=` -> `{area, targets:[{judge_id, name, photo_url, cooldown_s, suggestions:[{id,
+  emoji, text}]}], emojis, text_max, sent_today, day_max, can_send, recent}`. Podpowiedzi ze stanu wyscigu Wideoteki albo
+  tablicy Klipoteki pary (`app/mentor_nudge_rules.py`), `seed` = "Losuj".
+- `POST /pairs/{p}/nudge` `{to, area, text, key}` -> `{nudge, created, recent}`. Uprawnienie `create`, adresat = sedzia
+  pary, 160 znakow, raz na 10 min tej osobie w dziale, 12 na dobe; ten sam `key` = to samo szturchniecie bez pusha.
+  Push `target=video_library`, `dzial=wideoteka|klipoteka`, `nudge=1`. Tabela `mentor_nudges`.

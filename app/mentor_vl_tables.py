@@ -177,4 +177,24 @@ def define_tables(metadata):
         Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     )
     Index("ix_mentor_klip_thumbs_status", klip_thumbs.c.status)
-    return (shares, cache, activity, user_stats, klip, answers, lessons, klip_preview, klip_thumbs)
+
+    # Szturchnij partnera (07.12.2026): krótka zaczepka z Wideoteki albo Klipoteki do osoby z pary (push). Wiersz służy
+    # limitom (raz na 10 min tej osobie w dziale, 12 na dobę), idempotencji (`key` od klienta) i ostatnim szturchnięciom.
+    nudges = Table(
+        "mentor_nudges",
+        metadata,
+        Column("id", String, primary_key=True),
+        Column("pair_id", String, nullable=False),
+        Column("from_id", String, nullable=False),
+        Column("to_id", String, nullable=False),
+        #: vl (Wideoteka) / klip (Klipoteka)
+        Column("area", String, nullable=False),
+        Column("text", Text, nullable=False),
+        Column("key", String, nullable=True),
+        Column("acted_by", String, nullable=True),
+        Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+        UniqueConstraint("from_id", "key", name="uq_mentor_nudges_from_key"),
+    )
+    Index("ix_mentor_nudges_pair_created", nudges.c.pair_id, nudges.c.created_at)
+    Index("ix_mentor_nudges_from_created", nudges.c.from_id, nudges.c.created_at)
+    return (shares, cache, activity, user_stats, klip, answers, lessons, klip_preview, klip_thumbs, nudges)

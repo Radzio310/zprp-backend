@@ -37,7 +37,7 @@ MODULES = (
     "app.mentor_panel_media", "app.mentor_upload_groups", "app.mentor_youtube_copy", "app.mentor_clip_download", "app.mentor_panel_reports", "app.mentor_panel_notify", "app.mentor_evaluations",
     "app.mentor_panel_handoff", "app.mentor_bastion", "app.mentor_bastion_jobs", "app.mentor_bastion_client",
     "app.mentoring", "app.proel_auth", "app.streams.store", "app.streams.worker", "app.mentor_panel_streams", "app.mentor_video_trash",
-    "app.mentor_bastion_search", "app.mentor_vl", "app.mentor_klip", "app.mentor_vl_pair", "app.mentor_trybuna", "app.mentor_trybuna_rules", "app.mentor_trybuna_feed", "app.mentor_trybuna_thumbs", "app.mentor_trybuna_rank", "app.mentor_trybuna_suggest",
+    "app.mentor_bastion_search", "app.mentor_vl", "app.mentor_klip", "app.mentor_vl_pair", "app.mentor_nudge", "app.mentor_trybuna", "app.mentor_trybuna_rules", "app.mentor_trybuna_feed", "app.mentor_trybuna_thumbs", "app.mentor_trybuna_rank", "app.mentor_trybuna_suggest",
     "app.delegate_sharing", "app.mentor_auto_found", "app.mentor_auto_found_rules",
     "app.mentor_drive", "app.mentor_drive_google", "app.mentor_drive_transfer", "app.mentor_shots", "app.mentor_watch",
     "app.shared_matches", "app.shared_match_pdf", "app.shared_match_pair", "app.shared_match_link", "app.shared_match_notify", "app.shared_match_rules", "app.mentor_proel_link", "app.mentor_veo",
@@ -164,6 +164,7 @@ class Env:
         self.vl = importlib.import_module("app.mentor_vl")
         self.klip = importlib.import_module("app.mentor_klip")
         self.vl_pair = importlib.import_module("app.mentor_vl_pair")
+        self.nudge = importlib.import_module("app.mentor_nudge")
         self.trybuna = importlib.import_module("app.mentor_trybuna")
         self.trybuna_feed = importlib.import_module("app.mentor_trybuna_feed")
         self.trybuna_rules = importlib.import_module("app.mentor_trybuna_rules")
