@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import random
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from app import mentor_vl_rules as VR
@@ -151,10 +152,11 @@ def weakest(accuracy: Mapping[str, float], k: int = 3) -> List[str]:
 
 def pick_daily(todo: Sequence[Mapping[str, Any]], cache: Mapping[int, Mapping[str, Any]],
                accuracy: Mapping[str, float], size: int = DAILY_SIZE,
-               topics: Sequence[str] = ()) -> Tuple[List[Dict[str, Any]], List[str]]:
+               topics: Sequence[str] = (), draw: Optional[random.Random] = None) -> Tuple[List[Dict[str, Any]], List[str]]:
     """Lekcja dnia: klipy „Do rozwiązania” z tematów o najniższej skuteczności (nieznany temat = 0,6), reszta po
     kolejności listy. `topics` zawęża do klipów z tych tematów (wtedy kolejność także od najsłabszego).
-    Zwraca klipy i do trzech tematów do tytułu (najsłabsze albo wybrane)."""
+    Zwraca klipy i do trzech tematów do tytułu (najsłabsze albo wybrane). `draw` (09.12.2026, „Losuj klipy”):
+    losowe klipy zamiast od najsłabszego, bez tematów w tytule."""
     want = set(topics)
     scored = []
     for idx, r in enumerate(todo):
@@ -173,6 +175,9 @@ def pick_daily(todo: Sequence[Mapping[str, Any]], cache: Mapping[int, Mapping[st
         if want:
             raise PairRuleError(409, "VL_DAILY_TOPICS", MSG_DAILY_TOPICS)
         raise PairRuleError(409, "VL_DAILY_EMPTY", MSG_DAILY_EMPTY)
+    if draw is not None:
+        chosen = draw.sample(scored, min(size, len(scored)))
+        return [{"clip_id": cid, "clip_code": code} for _w, _i2, cid, code, _ts in chosen], []
     scored.sort()
     chosen = scored[:size]
     weak_topics: List[str] = []

@@ -10,6 +10,7 @@ Zapisy dotyczą wyłącznie bazy BAZY; Bastion jest tu tylko czytany.
 from __future__ import annotations
 
 import logging
+import random
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Response
@@ -127,6 +128,7 @@ async def create_lesson(body: LessonBody, real: Actor = Depends(base_actor)):
 class DailyBody(BaseModel):
     topics: List[str] = Field(default_factory=list, max_length=30)
     size: Optional[int] = None
+    random: bool = False
 
 
 @router.get("/bastion/video-library/topics")
@@ -141,17 +143,19 @@ async def topic_stats(response: Response, real: Actor = Depends(base_actor)):
 @router.post("/bastion/video-library/lessons/daily")
 async def daily_lesson(real: Actor = Depends(base_actor), body: Optional[DailyBody] = None):
     """Lekcja dnia: klipy „Do rozwiązania” z tematów o najniższej skuteczności (czyta listę osobistym kontem).
-    Okno wyboru (08.12.2026): `{topics, size}` - tylko te tematy, 5/7/10 klipów; puste = jak dotąd."""
+    Okno wyboru (08.12.2026): `{topics, size, random}` - tylko te tematy, 5/7/10 klipów; puste = jak dotąd;
+    `random` bez tematów = losowe klipy ze wszystkich (domyślny tryb okna od 09.12.2026)."""
     topics, size = PR.daily_args(body.topics if body else [], body.size if body else None)
     reply, _scope = await V._call(real, lambda cl, s, o: cl.vl_list(s, o, {"tab": "todo"}))
     todo = VR.list_view(reply.body)["items"]
     solved = await C.rows(select(VA.c.clip_id, VA.c.hits, VA.c.marks).where(VA.c.judge_id == real.judge_id))
     cache = await V._cache_rows({int(r["clip_id"]) for r in todo} | {int(r["clip_id"]) for r in solved})
     try:
-        clips, weak = PR.pick_daily(todo, cache, PR.topic_accuracy(solved, cache), size=size, topics=topics)
+        draw = random.Random() if body and body.random and not topics else None
+        clips, weak = PR.pick_daily(todo, cache, PR.topic_accuracy(solved, cache), size=size, topics=topics, draw=draw)
     except PR.PairRuleError as exc:
         raise _rule(exc) from exc
-    title = "Lekcja dnia" + (f": {', '.join(weak)}" if weak else "")
+    title = "Lekcja dnia" + (": losowe klipy" if draw else f": {', '.join(weak)}" if weak else "")
     return await _insert_lesson(real.judge_id, clips, title[:PR.TITLE_MAX], "daily")
 
 

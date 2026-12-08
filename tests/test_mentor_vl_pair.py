@@ -53,6 +53,11 @@ def test_check_lesson_and_daily_pick():
         assert exc.code == "VL_DAILY_TOPICS"
     else:
         raise AssertionError("bez klipów w temacie")
+    import random as _r
+    many = [{"clip_id": i, "clip_code": f"C{i}"} for i in range(20)]
+    drawn, none = PR.pick_daily(many, {}, {}, size=5, draw=_r.Random(3))
+    assert len(drawn) == 5 and none == [] and len({c["clip_id"] for c in drawn}) == 5
+    assert [c["clip_id"] for c in drawn] != [c["clip_id"] for c in PR.pick_daily(many, {}, {}, size=5)[0]]
     assert PR.daily_args(["Rzut karny", "Rzut karny", "Nieznany", 3], 10) == (["Rzut karny"], 10)
     assert PR.daily_args(None, 8) == ([], PR.DAILY_SIZE) and PR.daily_args([], True)[1] == PR.DAILY_SIZE
     assert PR.weakest({"Gra dalej": 1.0, "Rzut karny": 0.0, "Obce": 0.0}) == ["Rzut karny", "Gra dalej"]
