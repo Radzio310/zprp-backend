@@ -39,6 +39,7 @@ import hashlib
 import logging
 import random
 import re
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
@@ -171,6 +172,38 @@ LIST_TIMEOUT = httpx.Timeout(50.0, connect=10.0)
 
 _jobs: Dict[str, Tuple[asyncio.Task, float]] = {}
 
+#: PAMIĘĆ SESJI (08.12.2026, decyzja właściciela). Logowanie do baza.zprp.pl
+#: to osobne żądanie przed każdym kliknięciem. Po udanym logowaniu trzymamy
+#: ciasteczka konta przez SESSION_TTL_S i kolejne włączenie idzie od razu
+#: kliknięciem. Z zapamiętanej sesji przyjmujemy WYŁĄCZNIE odpowiedź „OK" -
+#: cokolwiek innego (wygasła sesja, odmowa, czkawka) kasuje wpis i całe
+#: podejście idzie po staremu, świeżym logowaniem. Dzięki temu wygasła sesja
+#: nigdy nie trafi do listy meczów i nie udaje „meczu spoza listy".
+SESSION_TTL_S = 10 * 60
+_sessions: Dict[str, Tuple[Dict[str, str], float]] = {}
+
+
+def _session_key(user: str, password: str) -> str:
+    raw = "\x1f".join([user, password])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _session_cookies(key: str) -> Optional[Dict[str, str]]:
+    entry = _sessions.get(key)
+    if entry is None:
+        return None
+    cookies, born = entry
+    if time.monotonic() - born > SESSION_TTL_S:
+        _sessions.pop(key, None)
+        return None
+    return cookies
+
+
+def _remember_session(key: str, client: httpx.AsyncClient) -> None:
+    cookies = {c.name: c.value for c in client.cookies.jar}
+    if cookies:
+        _sessions[key] = (cookies, time.monotonic())
+
 
 def _job_key(user: str, password: str, judge: str, match_id: str, enabled: bool) -> str:
     # Hasło w kluczu: do cudzego zadania nie dołączy ktoś bez tych samych danych.
@@ -216,10 +249,62 @@ class _ClickRefused(Exception):
     """ZPRP odpowiedział na klik czymś innym niż OK, a lista pokazuje stary stan."""
 
 
+async def _click(client, settings: Settings, match_id: str, enabled: bool,
+                 list_path: str) -> str:
+    """Klik przełącznika ProEl. `ad3` to `this.value` checkboxa (na stronie
+    zawsze "1"), `ad4` to `this.checked` - żądanie jest jawne, nie przełącza
+    w ciemno."""
+    _, body = await _get(
+        client,
+        "/zawody_zapisz3.php",
+        method="POST",
+        data={
+            "ad1": match_id,
+            "ad2": "ProEl",
+            "ad3": "1",
+            "ad4": "true" if enabled else "false",
+            "sid": str(random.random()),
+        },
+        headers={
+            "X-Requested-With": "XMLHttpRequest",
+            "Referer": f"{settings.ZPRP_BASE_URL.rstrip('/')}{list_path}",
+        },
+        timeout=CLICK_TIMEOUT,
+    )
+    return (body or "").strip()
+
+
+def _ok_result(text: str, enabled: bool) -> Optional[Dict[str, Any]]:
+    if not text.upper().startswith("OK"):
+        return None
+    parts = text.split("|")
+    token = parts[1].strip() if len(parts) > 1 else ""
+    # Przy wyłączaniu strona czyści miejsce na kod - pusty jest poprawny.
+    return {"success": True, "enabled": enabled,
+            "token": token if enabled else "", "changed": True}
+
+
 async def _attempt(settings: Settings, user: str, password: str, judge: str,
                    match_id: str, enabled: bool) -> Dict[str, Any]:
-    """Jedno podejście świeżą sesją. Rzuca _Transient albo _Terminal."""
+    """Jedno podejście. Rzuca _Transient albo _Terminal."""
     list_path = f"/index.php?a=statystyki&b=sedzia&NrSedzia={judge}&Filtr_sezon="
+    skey = _session_key(user, password)
+
+    # 0) Zapamiętana sesja: sam klik, bez logowania. Tylko „OK" się liczy.
+    cached = _session_cookies(skey)
+    if cached:
+        text = ""
+        async with _client(settings) as client:
+            client.cookies.update(cached)
+            try:
+                text = await _click(client, settings, match_id, enabled, list_path)
+            except _Transient:
+                text = ""
+        result = _ok_result(text, enabled)
+        if result is not None:
+            return result
+        _sessions.pop(skey, None)
+
     async with _client(settings) as client:
         resp_login, _ = await _get(
             client,
@@ -236,34 +321,13 @@ async def _attempt(settings: Settings, user: str, password: str, judge: str,
             )
         # Sesja powstaje w PRZEKIEROWANIU, a `resp_login` to już strona docelowa.
         client.cookies.update(resp_login.cookies)
+        _remember_session(skey, client)
 
         # 1) Najpierw klik: lekki POST zamiast ciężkiej listy całego sezonu.
-        #    `ad3` to `this.value` checkboxa (na stronie zawsze "1"), `ad4` to
-        #    `this.checked` - żądanie jest jawne, nie przełącza w ciemno.
-        _, body = await _get(
-            client,
-            "/zawody_zapisz3.php",
-            method="POST",
-            data={
-                "ad1": match_id,
-                "ad2": "ProEl",
-                "ad3": "1",
-                "ad4": "true" if enabled else "false",
-                "sid": str(random.random()),
-            },
-            headers={
-                "X-Requested-With": "XMLHttpRequest",
-                "Referer": f"{settings.ZPRP_BASE_URL.rstrip('/')}{list_path}",
-            },
-            timeout=CLICK_TIMEOUT,
-        )
-        text = (body or "").strip()
-        if text.upper().startswith("OK"):
-            parts = text.split("|")
-            token = parts[1].strip() if len(parts) > 1 else ""
-            # Przy wyłączaniu strona czyści miejsce na kod - pusty jest poprawny.
-            return {"success": True, "enabled": enabled,
-                    "token": token if enabled else "", "changed": True}
+        text = await _click(client, settings, match_id, enabled, list_path)
+        result = _ok_result(text, enabled)
+        if result is not None:
+            return result
 
         # 2) Odmowa. ZPRP mówi ERROR także wtedy, gdy przełącznik JUŻ stoi
         #    tam, gdzie chcemy - dopiero lista mówi prawdę i daje kod.

@@ -51,6 +51,12 @@ def _clean_player(raw: Any) -> Dict[str, Any]:
             out["number"] = number
     except (TypeError, ValueError):
         pass
+    try:
+        zprp_id = int(value.get("zprpId"))
+        if zprp_id > 0:
+            out["zprpId"] = zprp_id
+    except (TypeError, ValueError):
+        pass
     if surname:
         out["surname"] = surname
     if photo.startswith(("https://", "http://")):
@@ -124,7 +130,7 @@ def exam_confirmations(
       pierwszym gwizdkiem.
     """
     # Import w funkcji: reguły migawki zostają lekkie dla testów i tras.
-    from app.proel_fields import blob_exam_cards, live_exam_entries
+    from app.proel_fields import blob_exam_cards, live_exam_entries, live_for_card
 
     day = ""
     try:
@@ -146,6 +152,7 @@ def exam_confirmations(
             {
                 "team": item["team"],
                 "number": item["number"],
+                "pid": item.get("pid"),
                 "name": item["name"],
                 "mark": item["mark"],
                 "by": str(((entry.get("by") or {}).get("name")) or "").strip()[:80],
@@ -155,12 +162,13 @@ def exam_confirmations(
         )
     blob = {"matchConfig": blob_config} if isinstance(blob_config, dict) else None
     for card in blob_exam_cards(blob):
-        if card["mark"] != "manual" or card["path"] in live:
+        if card["mark"] != "manual" or live_for_card(live, card)[1] is not None:
             continue
         out.append(
             {
                 "team": card["team"],
                 "number": card["number"],
+                "pid": card.get("pid"),
                 "name": card["name"],
                 "mark": "manual",
                 "by": "",
@@ -196,8 +204,12 @@ def merge_exam_confirmations(
             continue
         want = player.get("fullName") or ""
         number = player.get("number")
+        pid = player.get("zprpId")
         hit = None
-        if number is not None:
+        # ID ZPRP najpierw: jedyny klucz pewny przy zdublowanym numerze.
+        if pid:
+            hit = next((c for c in mine if c.get("pid") and c.get("pid") == pid), None)
+        if hit is None and number is not None:
             hit = next(
                 (
                     c

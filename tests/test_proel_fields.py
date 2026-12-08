@@ -46,7 +46,7 @@ def blob_with_cards(host=None, guest=None):
 def test_parse_path_exam():
     spec, params = parse_path("exam.host.#7")
     assert spec.name == "exam"
-    assert params == {"team": "host", "num": "7"}
+    assert params == {"team": "host", "num": "7", "pid": None}
 
 
 def test_parse_path_official():

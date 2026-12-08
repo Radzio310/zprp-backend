@@ -289,6 +289,8 @@ def describe_field(path: str) -> str:
 
     if head == "exam" and len(parts) == 3:
         team = _TEAM_NAMES.get(parts[1], parts[1])
+        if parts[2].startswith("@"):
+            return f"badania zawodnika o ID ZPRP {parts[2][1:]} ({team})"
         number = parts[2].lstrip("#")
         return f"badania zawodnika nr {number} ({team})"
 
@@ -439,7 +441,8 @@ def exam_events_from_ops(changed: List[Tuple[str, Any]]) -> List[Tuple[str, Dict
         v = value if isinstance(value, dict) else {}
         player = {
             "team": params.get("team", ""),
-            "number": params.get("num", ""),
+            # Ścieżka po ID ZPRP nie ma numeru - aplikacja dokłada go w wartości.
+            "number": params.get("num") or str(v.get("number") or ""),
             "name": str(v.get("name") or "").strip(),
         }
         mark = str(v.get("mark") or "none").strip().lower()

@@ -10,7 +10,7 @@ from typing import List, Tuple, Optional
 from urllib.parse import urlparse
 
 import httpx
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
 from PIL import Image, ImageOps
 from reportlab.lib.pagesizes import A4
@@ -309,6 +309,7 @@ def _draw_prepared_jpeg_as_a4_page(
     summary="Konwertuj wiele obrazów (JPG/PNG) do jednego PDF (A4), każda grafika jako osobna strona",
 )
 async def convert_images_to_pdf(
+    request: Request,
     images: List[UploadFile] = File(..., description="Lista obrazów w kolejności stron PDF"),
 ):
     """
@@ -379,6 +380,17 @@ async def convert_images_to_pdf(
 
         filename = "protocol_images.pdf"
         headers = {"Content-Disposition": f'inline; filename="{filename}"'}
+
+        # Ten sam PDF odkładamy na chwilę pod linkiem do pobrania: „Pobierz PDF"
+        # w aplikacji otwiera go w przeglądarce i plik ląduje w Pobranych bez
+        # ponownego wysyłania. Awaria odkładania nie psuje konwersji.
+        try:
+            from app.judge_documents import stash_pdf
+
+            stashed = stash_pdf(out.getvalue(), request.query_params.get("filename"), request)
+            headers["X-Download-Url"] = stashed["download_url"]
+        except Exception as e:  # noqa: BLE001
+            logger.warning("convert_images_to_pdf: link do pobrania nieudany: %s", e)
 
         return StreamingResponse(
             out,

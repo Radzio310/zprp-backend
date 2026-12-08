@@ -276,6 +276,9 @@ def project_exam(blob: dict, params: Dict[str, str], value: Any) -> None:
     zmiana numeru koszulki między zgłoszeniem a meczem nie może gubić
     potwierdzenia (a numery bywają zmieniane tuż przed gwizdkiem).
 
+    Ścieżka z ID ZPRP (`@<id>`) dopasowuje NAJPIERW po `zprpId` karty - to
+    jedyny klucz, który nie myli dwóch zawodników z tym samym numerem.
+
     Karty NIE tworzymy: jeśli zawodnika nie ma w blobie, nie ma czego oznaczać.
     Wpis w overlayu zostaje i zaprojektuje się, gdy skład dojdzie.
     """
@@ -287,9 +290,15 @@ def project_exam(blob: dict, params: Dict[str, str], value: Any) -> None:
     mark = str((value or {}).get("mark") or "none")
     want_name = normalize_name((value or {}).get("name"))
     want_num = params.get("num")
+    want_pid = params.get("pid")
 
     target = None
-    if want_name:
+    if want_pid:
+        for c in cards:
+            if isinstance(c, dict) and card_pid(c) == int(want_pid):
+                target = c
+                break
+    if target is None and want_name:
         for c in cards:
             if isinstance(c, dict) and normalize_name(c.get("fullName")) == want_name:
                 target = c
@@ -481,7 +490,12 @@ def _build_registry() -> List[FieldSpec]:
     specs: List[FieldSpec] = [
         FieldSpec(
             name="exam",
-            pattern=re.compile(r"^exam\.(?P<team>host|guest)\.#(?P<num>\d{1,3})$"),
+            # `#<numer>` - stary klucz (numer koszulki); `@<id>` - ID zawodnika
+            # w bazie ZPRP (od 08.12.2026). Numery bywają puste albo
+            # zdublowane, ID nie - zapis po ID nie blokuje zawodnika bez numeru.
+            pattern=re.compile(
+                r"^exam\.(?P<team>host|guest)\.(?:#(?P<num>\d{1,3})|@(?P<pid>\d{1,9}))$"
+            ),
             phases=ALL_PHASES,  # także w LIVE: spóźniony zawodnik w przerwie
             roles=ALL_ROLES,  # stolikowy robi to dziś w ekranie konfiguracji
             merge=merge_exam,
@@ -665,7 +679,16 @@ def project(overlay: Dict[str, Any], blob: dict) -> dict:
     """Nałóż CAŁY overlay na blob. Idempotentne — wołane przy każdym zapisie."""
     if not isinstance(blob, dict) or not overlay:
         return blob
-    for path, entry in overlay.items():
+    # Badania jednej osoby bywają pod dwiema ścieżkami (numer i ID ZPRP) -
+    # nakładamy je w kolejności czasu, więc wygrywa świeższa decyzja.
+    items = sorted(
+        overlay.items(),
+        key=lambda kv: (
+            str(kv[0]).startswith("exam."),
+            str((kv[1] or {}).get("at") or "") if str(kv[0]).startswith("exam.") and isinstance(kv[1], dict) else "",
+        ),
+    )
+    for path, entry in items:
         if not isinstance(entry, dict) or entry.get("superseded_at"):
             continue
         try:
@@ -783,9 +806,42 @@ def exam_mark_from_roster(raw: Any) -> str:
     return "none"
 
 
-def exam_path(team: str, number: Any) -> str:
-    """Ścieżka overlaya badań - ta sama, którą buduje `examPath` w aplikacji."""
+def exam_path(team: str, number: Any, pid: Any = None) -> str:
+    """Ścieżka overlaya badań - ta sama, którą buduje `examPath` w aplikacji.
+
+    Z ID ZPRP ścieżka idzie po ID, bez niego po numerze koszulki.
+    """
+    if pid:
+        return f"exam.{team}.@{int(pid)}"
     return f"exam.{team}.#{str(number).strip()}"
+
+
+def card_pid(card: Any) -> Optional[int]:
+    """ID zawodnika w bazie ZPRP z karty bloba (`zprpId`) albo `None`."""
+    raw = card.get("zprpId") if isinstance(card, dict) else None
+    try:
+        pid = int(str(raw or "").strip())
+    except (TypeError, ValueError):
+        return None
+    return pid if pid > 0 else None
+
+
+def live_for_card(
+    live: Dict[str, Dict[str, Any]], card: Dict[str, Any]
+) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+    """Żywy wpis overlaya dla karty: po ścieżce z ID, potem po starej z numerem.
+
+    Starsze wersje aplikacji zapisują badania po numerze, nowsze po ID - ta
+    sama osoba bywa więc pod dwiema ścieżkami. Gdy są obie, wygrywa świeższa.
+    """
+    hits = [
+        (path, live[path])
+        for path in (card.get("path"), card.get("alt_path"))
+        if path and path in live
+    ]
+    if not hits:
+        return None, None
+    return max(hits, key=lambda hit: str((hit[1].get("entry") or {}).get("at") or ""))
 
 
 def card_number(card: Any) -> Optional[int]:
@@ -816,11 +872,10 @@ def _player_name(card: Any) -> str:
 
 
 def blob_exam_cards(blob: Any) -> List[Dict[str, Any]]:
-    """Karty zawodników z numerem: `{path, team, number, name, mark}`.
+    """Karty zawodników: `{path, alt_path, team, number, pid, name, mark}`.
 
-    Karta bez numeru nie ma ścieżki w overlayu, więc zostaje poza tym
-    mechanizmem - dokładnie tak, jak w arkuszu, który bez numeru zapisuje
-    badanie wyłącznie u siebie.
+    Karta z ID ZPRP ma ścieżkę po ID (`alt_path` - stara, po numerze, gdy
+    numer jest). Karta bez ID i bez numeru nie ma ścieżki w overlayu.
     """
     if not isinstance(blob, dict):
         return []
@@ -834,14 +889,17 @@ def blob_exam_cards(blob: Any) -> List[Dict[str, Any]]:
         cards = config.get(f"{team}PlayerCards")
         for card in cards if isinstance(cards, list) else []:
             number = card_number(card)
-            if number is None:
+            pid = card_pid(card)
+            if number is None and pid is None:
                 continue
             mark = str((card or {}).get("exam") or "none").strip().lower()
             out.append(
                 {
-                    "path": exam_path(team, number),
+                    "path": exam_path(team, number, pid),
+                    "alt_path": exam_path(team, number) if pid and number is not None else None,
                     "team": team,
                     "number": number,
+                    "pid": pid,
                     "name": _player_name(card),
                     "mark": mark if mark in EXAM_RANK else "none",
                 }
@@ -911,9 +969,12 @@ def live_exam_entries(overlay: Any) -> Dict[str, Dict[str, Any]]:
             continue
         value = entry.get("v") if isinstance(entry.get("v"), dict) else {}
         mark = str(value.get("mark") or "none").strip().lower()
+        # Ścieżka po ID nie niesie numeru - ten (do dziennika) jedzie w wartości.
+        number = card_number({"number": params["num"] if params.get("num") else value.get("number")})
         out[str(path)] = {
             "team": params["team"],
-            "number": int(params["num"]),
+            "number": number,
+            "pid": int(params["pid"]) if params.get("pid") else None,
             "name": str(value.get("name") or "").strip(),
             "mark": mark if mark in EXAM_RANK else "none",
             "entry": entry,
@@ -936,17 +997,19 @@ def manual_exam_candidates(overlay: Any, blob: Any) -> List[Dict[str, Any]]:
             continue
         seen.add(path)
         out.append(
-            {"path": path, "team": item["team"], "number": item["number"], "name": item["name"]}
+            {"path": path, "team": item["team"], "number": item["number"],
+             "pid": item.get("pid"), "name": item["name"]}
         )
     for card in blob_exam_cards(blob):
-        if card["mark"] != "manual" or card["path"] in seen:
+        if card["mark"] != "manual" or card["path"] in seen or card.get("alt_path") in seen:
             continue
-        current = live.get(card["path"])
+        _, current = live_for_card(live, card)
         if current is not None and exam_rank(current["mark"]) > exam_rank("manual"):
             continue  # overlay już wie lepiej
         seen.add(card["path"])
         out.append(
-            {"path": card["path"], "team": card["team"], "number": card["number"], "name": card["name"]}
+            {"path": card["path"], "team": card["team"], "number": card["number"],
+             "pid": card.get("pid"), "name": card["name"]}
         )
     return out
 
@@ -958,17 +1021,19 @@ def roster_marks(payload: Any) -> Dict[str, List[Dict[str, Any]]]:
         return out
     for team, key in ROSTER_KEY_BY_TEAM.items():
         roster = payload.get(key)
+        # Klucz słownika rosteru to ID zawodnika w bazie ZPRP (`id_zawodnik`).
         if isinstance(roster, dict):
-            players = list(roster.values())
+            players = list(roster.items())
         elif isinstance(roster, list):
-            players = roster
+            players = [(None, raw) for raw in roster]
         else:
             players = []
-        for raw in players:
+        for key_id, raw in players:
             if not isinstance(raw, dict):
                 continue
             out[team].append(
                 {
+                    "pid": card_pid({"zprpId": key_id}),
                     "number": card_number(raw),
                     "name": _player_name(raw),
                     "mark": exam_mark_from_roster(raw),
@@ -1009,7 +1074,10 @@ def promotions_for(
         hit = None
         number = cand.get("number")
         want = str(cand.get("name") or "")
-        if number is not None:
+        pid = cand.get("pid")
+        if pid:
+            hit = next((p for p in players if p.get("pid") == pid), None)
+        if hit is None and number is not None:
             by_number = next((p for p in players if p.get("number") == number), None)
             # Numer to TA SAMA OSOBA tylko wtedy, gdy nazwisko sie zgadza (albo
             # ktoras strona nazwiska nie ma). Sprawdzone na SK/5: karta z
@@ -1088,7 +1156,7 @@ def adopt_blob_exams(
     live = live_exam_entries(out)
     own = str(install or "").strip()
     for card in blob_exam_cards(blob):
-        current = live.get(card["path"])
+        current_path, current = live_for_card(live, card)
         player = {"team": card["team"], "number": card["number"], "name": card["name"]}
         if card["mark"] == "manual":
             if current is not None and exam_rank(current["mark"]) >= exam_rank("manual"):
@@ -1106,7 +1174,7 @@ def adopt_blob_exams(
             author = str(((entry.get("by") or {}).get("install")) or "").strip()
             if not own or author != own:
                 continue
-            out[card["path"]] = exam_entry(
+            out[current_path or card["path"]] = exam_entry(
                 "none", card["name"], rev=rev, at=at, by=by, src=EXAM_SRC_BLOB
             )
             withdrawn.append(player)
