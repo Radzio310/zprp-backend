@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from app.match_market_access import APPROVER_BADGE, has_approver_badge
 from app.province_access import is_app_admin, judge_ids, normalize_province
+from app.province_panel_access import PANEL_ASSIGNMENTS, vip_covers_province, vip_has_panel
 
 WARSAW = ZoneInfo("Europe/Warsaw")
 
@@ -63,6 +64,27 @@ def assigner_role(
     ):
         return ROLE_OBSADOWY
     return None
+
+
+def vip_assigner_role(*, vip_province: Any, permissions: Any, province: Any) -> Optional[str]:
+    """Rola konta VIP okręgu (panel web, konto org) albo None.
+
+    Decyzja właściciela 08.12.2026: konto VIP z uprawnieniem Obsada (albo admin
+    VIP-a) we WŁASNYM województwie (lub z listy `provinces`) wpisuje niedyspozycje
+    tak jak obsadowy - ta sama reguła co bramka zapisów panelu Obsady.
+    """
+    if not normalize_province(province):
+        return None
+    if vip_covers_province(vip_province, permissions, province) and vip_has_panel(
+        permissions, PANEL_ASSIGNMENTS
+    ):
+        return ROLE_OBSADOWY
+    return None
+
+
+def vip_actor_id(login: Any) -> str:
+    """Autor wpisu z konta VIP: `vip:<login>`, żeby nie zderzył się z numerem sędziego."""
+    return f"vip:{str(login or '').strip()}"
 
 
 def short_name(full_name: Any) -> str:

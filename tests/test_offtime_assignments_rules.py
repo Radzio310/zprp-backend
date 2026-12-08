@@ -11,6 +11,8 @@ from app.offtime_assignments_rules import (
     push_text,
     short_name,
     strip_assigned,
+    vip_actor_id,
+    vip_assigner_role,
 )
 
 OBSADOWY = {"Obsadowy": True}
@@ -126,3 +128,21 @@ def test_zly_zakres_odrzucony():
     with pytest.raises(ValueError):
         normalize_fields({"from": ""})
     assert normalize_fields({"from": "2026-11-15T10:00:00Z", "info": "  "})["info"] is None
+
+
+def test_vip_z_obsada_we_wlasnym_okregu_wpisuje_jak_obsadowy():
+    perms = {"assignments": True}
+    assert vip_assigner_role(vip_province="DOLNOŚLĄSKIE", permissions=perms, province="DOLNOSLASKIE") == "obsadowy"
+    assert vip_assigner_role(vip_province="dolnośląskie", permissions={"admin": True}, province="DOLNOŚLĄSKIE") == "obsadowy"
+
+
+def test_vip_bez_obsady_albo_z_innego_okregu_nie_wpisuje():
+    assert vip_assigner_role(vip_province="DOLNOŚLĄSKIE", permissions={"settlements": True}, province="DOLNOŚLĄSKIE") is None
+    assert vip_assigner_role(vip_province="ŚLĄSKIE", permissions={"assignments": True}, province="DOLNOŚLĄSKIE") is None
+    assert vip_assigner_role(vip_province="DOLNOŚLĄSKIE", permissions={"assignments": True}, province="") is None
+    extra = {"assignments": True, "provinces": ["DOLNOŚLĄSKIE"]}
+    assert vip_assigner_role(vip_province="ŚLĄSKIE", permissions=extra, province="DOLNOSLASKIE") == "obsadowy"
+
+
+def test_autor_vip_nie_udaje_numeru_sedziego():
+    assert vip_actor_id(" ks_dzpr ") == "vip:ks_dzpr"
