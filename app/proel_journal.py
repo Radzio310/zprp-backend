@@ -1640,3 +1640,7 @@ async def journal_events(
 from app.proel_attempts import router as _attempts_router  # noqa: E402
 
 router.routes.extend(_attempts_router.routes)
+
+from app.safety_net_log import router as _safety_net_router  # noqa: E402
+
+router.routes.extend(_safety_net_router.routes)
