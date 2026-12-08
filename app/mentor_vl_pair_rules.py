@@ -19,6 +19,11 @@ TITLE_MAX = 80
 MSG_LESSON_CLIPS = "Lekcja potrzebuje od 1 do 30 klipów."
 MSG_LESSON_NOT_FOUND = "Nie ma takiej lekcji."
 MSG_DAILY_EMPTY = "Nie ma już klipów do rozwiązania - lekcja dnia nie ma z czego wybrać."
+MSG_DAILY_TOPICS = "W wybranych tematach nie ma klipów do rozwiązania - wybierz inne."
+#: Dozwolone długości lekcji dnia (okno wyboru: 5, 7 albo 10 klipów).
+DAILY_SIZES = (5, 7, 10)
+#: Tematy, które rozpoznaje serwer (etykiety z `mentor_vl_rules.TOPICS`).
+TOPIC_LABELS = tuple(dict.fromkeys(label for _k, label in VR.TOPICS))
 
 
 class PairRuleError(Exception):
@@ -131,10 +136,26 @@ def topic_accuracy(solved: Iterable[Mapping[str, Any]], cache: Mapping[int, Mapp
     return {t: hits[t] / marks[t] for t in marks if marks[t]}
 
 
+def daily_args(topics: Any, size: Any) -> Tuple[List[str], int]:
+    """Wybór z okna lekcji dnia: znane tematy (bez powtórek, najwyżej 12) i długość 5/7/10 (inna = 7)."""
+    chosen = [t for t in dict.fromkeys(str(x) for x in (topics or []) if isinstance(x, str)) if t in TOPIC_LABELS][:12]
+    n = size if isinstance(size, int) and not isinstance(size, bool) and size in DAILY_SIZES else DAILY_SIZE
+    return chosen, n
+
+
+def weakest(accuracy: Mapping[str, float], k: int = 3) -> List[str]:
+    """Najsłabsze tematy (najniższa skuteczność; przy remisie kolejność listy tematów)."""
+    order = {t: i for i, t in enumerate(TOPIC_LABELS)}
+    return sorted((t for t in accuracy if t in order), key=lambda t: (accuracy[t], order[t]))[:k]
+
+
 def pick_daily(todo: Sequence[Mapping[str, Any]], cache: Mapping[int, Mapping[str, Any]],
-               accuracy: Mapping[str, float], size: int = DAILY_SIZE) -> Tuple[List[Dict[str, Any]], List[str]]:
+               accuracy: Mapping[str, float], size: int = DAILY_SIZE,
+               topics: Sequence[str] = ()) -> Tuple[List[Dict[str, Any]], List[str]]:
     """Lekcja dnia: klipy „Do rozwiązania” z tematów o najniższej skuteczności (nieznany temat = 0,6), reszta po
-    kolejności listy. Zwraca klipy i do trzech najsłabszych tematów, które trafiły do lekcji."""
+    kolejności listy. `topics` zawęża do klipów z tych tematów (wtedy kolejność także od najsłabszego).
+    Zwraca klipy i do trzech tematów do tytułu (najsłabsze albo wybrane)."""
+    want = set(topics)
     scored = []
     for idx, r in enumerate(todo):
         cid = _i(r.get("clip_id"))
@@ -142,9 +163,15 @@ def pick_daily(todo: Sequence[Mapping[str, Any]], cache: Mapping[int, Mapping[st
             continue
         c = cache.get(cid) or {}
         ts = VR.topics(VR.json_list(c.get("options")), c.get("question"))
+        if want and not want.intersection(ts):
+            continue
+        if want:
+            ts = [t for t in ts if t in want]
         weak = max((1 - accuracy.get(t, 0.6) for t in ts), default=0.3)
         scored.append((-weak, idx, cid, r.get("clip_code") or c.get("clip_code"), ts))
     if not scored:
+        if want:
+            raise PairRuleError(409, "VL_DAILY_TOPICS", MSG_DAILY_TOPICS)
         raise PairRuleError(409, "VL_DAILY_EMPTY", MSG_DAILY_EMPTY)
     scored.sort()
     chosen = scored[:size]

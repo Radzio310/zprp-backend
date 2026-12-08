@@ -124,15 +124,31 @@ async def create_lesson(body: LessonBody, real: Actor = Depends(base_actor)):
     return await _insert_lesson(real.judge_id, clips, title or f"Lekcja · {len(clips)} klipów", "manual")
 
 
+class DailyBody(BaseModel):
+    topics: List[str] = Field(default_factory=list, max_length=30)
+    size: Optional[int] = None
+
+
+@router.get("/bastion/video-library/topics")
+async def topic_stats(response: Response, real: Actor = Depends(base_actor)):
+    """Skuteczność per temat z moich rozwiązań (bez Bastionu): `{topics, accuracy:{temat: 0..1}, weakest, sizes}`."""
+    response.headers["Cache-Control"] = "no-store"
+    solved = await C.rows(select(VA.c.clip_id, VA.c.hits, VA.c.marks).where(VA.c.judge_id == real.judge_id))
+    acc = PR.topic_accuracy(solved, await V._cache_rows({int(r["clip_id"]) for r in solved}))
+    return {"topics": list(PR.TOPIC_LABELS), "accuracy": acc, "weakest": PR.weakest(acc), "sizes": list(PR.DAILY_SIZES)}
+
+
 @router.post("/bastion/video-library/lessons/daily")
-async def daily_lesson(real: Actor = Depends(base_actor)):
-    """Lekcja dnia: 7 klipów „Do rozwiązania” z tematów o najniższej skuteczności (czyta listę osobistym kontem)."""
+async def daily_lesson(real: Actor = Depends(base_actor), body: Optional[DailyBody] = None):
+    """Lekcja dnia: klipy „Do rozwiązania” z tematów o najniższej skuteczności (czyta listę osobistym kontem).
+    Okno wyboru (08.12.2026): `{topics, size}` - tylko te tematy, 5/7/10 klipów; puste = jak dotąd."""
+    topics, size = PR.daily_args(body.topics if body else [], body.size if body else None)
     reply, _scope = await V._call(real, lambda cl, s, o: cl.vl_list(s, o, {"tab": "todo"}))
     todo = VR.list_view(reply.body)["items"]
     solved = await C.rows(select(VA.c.clip_id, VA.c.hits, VA.c.marks).where(VA.c.judge_id == real.judge_id))
     cache = await V._cache_rows({int(r["clip_id"]) for r in todo} | {int(r["clip_id"]) for r in solved})
     try:
-        clips, weak = PR.pick_daily(todo, cache, PR.topic_accuracy(solved, cache))
+        clips, weak = PR.pick_daily(todo, cache, PR.topic_accuracy(solved, cache), size=size, topics=topics)
     except PR.PairRuleError as exc:
         raise _rule(exc) from exc
     title = "Lekcja dnia" + (f": {', '.join(weak)}" if weak else "")

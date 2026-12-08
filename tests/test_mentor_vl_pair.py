@@ -44,6 +44,18 @@ def test_check_lesson_and_daily_pick():
     acc = PR.topic_accuracy([{"clip_id": 1, "hits": 0, "marks": 2}, {"clip_id": 2, "hits": 2, "marks": 2}], cache)
     picked, weak = PR.pick_daily([{"clip_id": 11, "clip_code": "G"}, {"clip_id": 10, "clip_code": "K"}], cache, acc, size=1)
     assert picked == [{"clip_id": 10, "clip_code": "K"}] and weak and weak[0] in ("Rzut karny",)
+    only, title = PR.pick_daily([{"clip_id": 11, "clip_code": "G"}, {"clip_id": 10, "clip_code": "K"}], cache, acc, size=5,
+                                topics=["Gra dalej"])
+    assert only == [{"clip_id": 11, "clip_code": "G"}] and title == ["Gra dalej"]
+    try:
+        PR.pick_daily([{"clip_id": 10}], cache, acc, topics=["Bramkarz"])
+    except PR.PairRuleError as exc:
+        assert exc.code == "VL_DAILY_TOPICS"
+    else:
+        raise AssertionError("bez klipów w temacie")
+    assert PR.daily_args(["Rzut karny", "Rzut karny", "Nieznany", 3], 10) == (["Rzut karny"], 10)
+    assert PR.daily_args(None, 8) == ([], PR.DAILY_SIZE) and PR.daily_args([], True)[1] == PR.DAILY_SIZE
+    assert PR.weakest({"Gra dalej": 1.0, "Rzut karny": 0.0, "Obce": 0.0}) == ["Rzut karny", "Gra dalej"]
 
 
 def test_connection_person_no_label():
@@ -78,14 +90,18 @@ def test_lekcje_reczna_dzienna_i_cudza(env):
         bad = await denied(env.vl_pair.create_lesson(env.vl_pair.LessonBody(clips=[]), real))
         env.fake.lists[f"personal-{A}"] = (200, TODO)
         daily = await env.vl_pair.daily_lesson(real)
+        picked = await denied(env.vl_pair.daily_lesson(real, env.vl_pair.DailyBody(topics=["Bramkarz"], size=5)))
+        stats = await env.vl_pair.topic_stats(Response(), real)
         listed = await env.vl_pair.list_lessons(Response(), real)
         other = await denied(env.vl_pair.delete_lesson(made["id"], await actor(env, B)))
         done = await env.vl_pair.finish_lesson(made["id"], real)
         await env.vl_pair.delete_lesson(daily["id"], real)
         after = await env.vl_pair.list_lessons(Response(), real)
-        return made, bad, daily, listed, other, done, after
+        return made, bad, daily, listed, other, done, after, stats, picked
 
-    made, bad, daily, listed, other, done, after = env.run(go)
+    made, bad, daily, listed, other, done, after, stats, picked = env.run(go)
+    assert picked[:2] == (409, "VL_DAILY_TOPICS")
+    assert stats["sizes"] == [5, 7, 10] and "Rzut karny" in stats["topics"] and isinstance(stats["accuracy"], dict)
     assert made["total"] == 1 and made["next_clip_id"] == 1691 and made["kind"] == "manual"
     assert bad[:2] == (422, "VL_LESSON_CLIPS")
     assert daily["kind"] == "daily" and daily["clips"][0]["clip_id"] == 1691 and daily["title"].startswith("Lekcja dnia")
