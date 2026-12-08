@@ -137,7 +137,7 @@ async def topic_stats(response: Response, real: Actor = Depends(base_actor)):
     response.headers["Cache-Control"] = "no-store"
     solved = await C.rows(select(VA.c.clip_id, VA.c.hits, VA.c.marks).where(VA.c.judge_id == real.judge_id))
     acc = PR.topic_accuracy(solved, await V._cache_rows({int(r["clip_id"]) for r in solved}))
-    return {"topics": list(PR.TOPIC_LABELS), "accuracy": acc, "weakest": PR.weakest(acc), "sizes": list(PR.DAILY_SIZES)}
+    return {"topics": list(PR.TOPIC_LABELS), "accuracy": acc, "weakest": PR.weakest(acc), "sizes": list(PR.DAILY_SIZES), "max": PR.DAILY_MAX}
 
 
 @router.post("/bastion/video-library/lessons/daily")

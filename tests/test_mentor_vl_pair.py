@@ -59,7 +59,7 @@ def test_check_lesson_and_daily_pick():
     assert len(drawn) == 5 and none == [] and len({c["clip_id"] for c in drawn}) == 5
     assert [c["clip_id"] for c in drawn] != [c["clip_id"] for c in PR.pick_daily(many, {}, {}, size=5)[0]]
     assert PR.daily_args(["Rzut karny", "Rzut karny", "Nieznany", 3], 10) == (["Rzut karny"], 10)
-    assert PR.daily_args(None, 8) == ([], PR.DAILY_SIZE) and PR.daily_args([], True)[1] == PR.DAILY_SIZE
+    assert PR.daily_args(None, 8) == ([], 8) and PR.daily_args(None, 31)[1] == PR.DAILY_SIZE and PR.daily_args(None, 0)[1] == PR.DAILY_SIZE and PR.daily_args([], True)[1] == PR.DAILY_SIZE
     assert PR.weakest({"Gra dalej": 1.0, "Rzut karny": 0.0, "Obce": 0.0}) == ["Rzut karny", "Gra dalej"]
 
 
@@ -106,7 +106,7 @@ def test_lekcje_reczna_dzienna_i_cudza(env):
 
     made, bad, daily, listed, other, done, after, stats, picked = env.run(go)
     assert picked[:2] == (409, "VL_DAILY_TOPICS")
-    assert stats["sizes"] == [5, 7, 10] and "Rzut karny" in stats["topics"] and isinstance(stats["accuracy"], dict)
+    assert stats["sizes"] == [5, 7, 10] and stats["max"] == 30 and "Rzut karny" in stats["topics"] and isinstance(stats["accuracy"], dict)
     assert made["total"] == 1 and made["next_clip_id"] == 1691 and made["kind"] == "manual"
     assert bad[:2] == (422, "VL_LESSON_CLIPS")
     assert daily["kind"] == "daily" and daily["clips"][0]["clip_id"] == 1691 and daily["title"].startswith("Lekcja dnia")

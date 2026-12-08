@@ -23,6 +23,8 @@ MSG_DAILY_EMPTY = "Nie ma już klipów do rozwiązania - lekcja dnia nie ma z cz
 MSG_DAILY_TOPICS = "W wybranych tematach nie ma klipów do rozwiązania - wybierz inne."
 #: Dozwolone długości lekcji dnia (okno wyboru: 5, 7 albo 10 klipów).
 DAILY_SIZES = (5, 7, 10)
+# Własna liczba klipów w oknie lekcji (09.12.2026): 1-30, jak lekcja z zaznaczonych klipów.
+DAILY_MAX = 30
 #: Tematy, które rozpoznaje serwer (etykiety z `mentor_vl_rules.TOPICS`).
 TOPIC_LABELS = tuple(dict.fromkeys(label for _k, label in VR.TOPICS))
 
@@ -138,9 +140,9 @@ def topic_accuracy(solved: Iterable[Mapping[str, Any]], cache: Mapping[int, Mapp
 
 
 def daily_args(topics: Any, size: Any) -> Tuple[List[str], int]:
-    """Wybór z okna lekcji dnia: znane tematy (bez powtórek, najwyżej 12) i długość 5/7/10 (inna = 7)."""
+    """Wybór z okna lekcji dnia: znane tematy (bez powtórek, najwyżej 12) i długość 1-30 (spoza = 7)."""
     chosen = [t for t in dict.fromkeys(str(x) for x in (topics or []) if isinstance(x, str)) if t in TOPIC_LABELS][:12]
-    n = size if isinstance(size, int) and not isinstance(size, bool) and size in DAILY_SIZES else DAILY_SIZE
+    n = size if isinstance(size, int) and not isinstance(size, bool) and 1 <= size <= DAILY_MAX else DAILY_SIZE
     return chosen, n
 
 
