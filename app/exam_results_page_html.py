@@ -1157,8 +1157,8 @@ h2{font-family:var(--voice);font-size:25px;line-height:1.3}
 .rtxt small{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin-top:2px}
 .rpool{padding:1px 9px;border-radius:999px;background:var(--track);font-size:12px;cursor:help}
 [data-tip]{cursor:help}
-.sw.multi .tk b{font-size:8.5px;letter-spacing:0}
-@media (max-width:699px){.sw.multi .tk b{display:none}}
+.sw.multi .tk b{font-size:11px;letter-spacing:-.02em}
+@media (max-width:699px){.sw.multi .tk b{font-size:9px;letter-spacing:-.04em}}
 .tg .trk{stroke:var(--track);stroke-width:5;fill:none}
 .tg .arc{stroke-width:5;stroke-linecap:round;fill:none}
 .tg.pass .arc{stroke:var(--pass)}
@@ -1193,7 +1193,7 @@ button.sw-n{text-decoration:underline;text-decoration-color:var(--line);text-und
 .tk{position:relative;display:flex;align-items:center;justify-content:center;width:calc((100% - (var(--c) - 1) * 2px) / var(--c));max-width:30px;aspect-ratio:1/1;border-radius:50%;background:var(--fail);color:#fff;overflow:hidden;font:700 10.5px/1 var(--text);flex:0 0 auto;transform-origin:50% 100%}
 .tk.ok{background:var(--pass)}
 .tk.lo{opacity:.72}
-.tk b{font-weight:700;letter-spacing:.02em}
+.tk b{font-weight:800;letter-spacing:0;color:var(--card);font-size:12.5px}
 .tk img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .tk.ok img{box-shadow:inset 0 0 0 2px var(--pass)}
 .tk.on{outline:2.5px solid var(--ink);outline-offset:1.5px;z-index:2}
@@ -1451,6 +1451,8 @@ button.sw-n{text-decoration:underline;text-decoration-color:var(--line);text-und
   .band.n1{grid-template-columns:1fr}
   .tile{padding:16px 18px 15px}
   .tk{max-width:38px}
+  .tk b{font-size:14.5px}
+  .sw.multi .tk b{font-size:14px}
   .tv .num{font-size:38px;font-size:min(38px,19cqi)}
   .sec{padding:28px 32px;margin-top:18px}
   .hist .sw,.hist .sw-leg,.hist .hist-cap{max-width:820px;margin-left:auto;margin-right:auto}
