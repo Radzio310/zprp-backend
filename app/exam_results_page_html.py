@@ -1491,8 +1491,8 @@ JS = r"""
     if(cur)cur.classList.remove('on');cur=tk;tk.classList.add('on');
     var ok=tk.dataset.ok==='1',av='';
     if(tk.dataset.i!==undefined){av='<span class="av'+(ok?' ok':'')+'"><b></b></span>'}
-    tip.innerHTML=av+'<span><b></b><small class="s"></small><small class="st '+(ok?'ok':'lo')+'"></small></span>';
-    var b=$('span>b',tip);b.textContent=tk.dataset.h||'';
+    tip.innerHTML=av+'<span><b class="nm"></b><small class="s"></small><small class="st '+(ok?'ok':'lo')+'"></small></span>';
+    var b=$('.nm',tip);b.textContent=tk.dataset.h||'';
     $('.s',tip).textContent=tk.dataset.s||'';if(!tk.dataset.s)$('.s',tip).remove();
     $('.st',tip).textContent=ok?'Zaliczone':'Bez zaliczenia';
     if(av){$('.av b',tip).textContent=tk.dataset.i;if(tk.dataset.ph){var im=d.createElement('img');im.alt='';im.referrerPolicy='no-referrer';im.onerror=function(){im.remove()};im.src=tk.dataset.ph;$('.av',tip).appendChild(im)}}
