@@ -21,7 +21,7 @@ import httpx
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response
 
 from app.admin_guard import admin_write_guard
-from app.zprp_public import event_catalog as CAT, event_rules as R, event_store as S
+from app.zprp_public import event_catalog as CAT, event_rules as R, event_stats as ES, event_store as S
 
 log = logging.getLogger(__name__)
 
@@ -235,6 +235,15 @@ async def event_calendar(slug: str, team: Optional[str] = Query(None, max_length
     name = f"{slug}{'-' + team.lower() if team else ''}.ics"
     return Response(body, media_type="text/calendar; charset=utf-8",
                     headers={"Content-Disposition": f'inline; filename="{name}"', "Cache-Control": "public, max-age=300"})
+
+
+@router.get("/events/{slug}/stats")
+async def event_stats(slug: str) -> Dict[str, Any]:
+    """Statystyki turnieju: strzelczynie, bramkarki, kary, drużyny, rekordy, frekwencja."""
+    s = await _state(slug)
+    if "stats" not in s:
+        s["stats"] = ES.build_stats(CAT.get(slug), s["full"]["matches"], s["details"])
+    return s["stats"]
 
 
 @router.get("/events/{slug}")

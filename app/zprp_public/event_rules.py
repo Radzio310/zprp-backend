@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from app.zprp_public import event_catalog as CAT
+from app.zprp_public import event_catalog as CAT, event_stats as ES
 
 WARSAW = ZoneInfo("Europe/Warsaw")
 ID_PREFIX = "ev-"
@@ -135,7 +135,11 @@ def trim_details(raw: Dict[str, Any], fetched_at: Optional[str] = None) -> Dict[
     det = md.get("details") if isinstance(md.get("details"), dict) else {}
     st = md.get("statistics") if isinstance(md.get("statistics"), dict) else {}
     home, away = _stats(st.get("homeStatistics")), _stats(st.get("guestStatistics"))
+    lu_home, lu_away = ES.trim_lineup(det.get("homeTeam")), ES.trim_lineup(det.get("guestTeam"))
     return {
+        "version": ES.DETAILS_VERSION,
+        "lineups": {"home": lu_home, "away": lu_away} if (lu_home or lu_away) else None,
+        "spectators": _int(_g(det, "venue", "place", "spectatorsCount")),
         "home": _trim_side(det.get("homeTeam")),
         "away": _trim_side(det.get("guestTeam")),
         "referees": [x for x in (_person(p) for p in md.get("referees") or []) if x],
@@ -344,7 +348,7 @@ def build_card(ev: Dict[str, Any], m: Dict[str, Any], det: Optional[Dict[str, An
         "home_team_id": None, "away_team_id": None,
         "venue_key": venue_key,
         "match_number": number,
-        "spectators": m.get("spectators"),
+        "spectators": m.get("spectators") or (det or {}).get("spectators"),
         "referees": [p["name"] for p in referees],
         "note": ov.get("note"),
         "official_url": f"{ev['source']['base']}{m['url']}" if m.get("url") else None,
@@ -740,6 +744,8 @@ def match_detail(ev: Dict[str, Any], full: Dict[str, Any], details: Dict[str, Di
         "referees": ov.get("referees") or det.get("referees") or [],
         "delegates": det.get("delegates") or [],
         "stats": det.get("stats"),
+        "lineups": det.get("lineups"),
+        "leaders": ES.match_leaders(det.get("lineups") or {}) if det.get("lineups") else None,
         "links": {"report_pdf": det.get("report_pdf"), "statistics_pdf": det.get("statistics_pdf"),
                   "play_by_play": det.get("play_by_play"), "official": card.get("official_url")},
         "venue": venue,
@@ -758,7 +764,12 @@ def details_due(m: Dict[str, Any], det: Optional[Dict[str, Any]], now: datetime)
     if now - timedelta(hours=3) <= ko <= now + timedelta(minutes=30):
         return True  # trwa albo zaraz się zacznie: co cykl
     if ko < now:
-        # Zakończony: raz po końcu meczu (wynik końcowy, raport PDF).
+        # Zakończony: raz po końcu meczu (wynik końcowy, raport PDF), i ponownie,
+        # gdy zapis jest ze starszej wersji (np. bez składów).
+        if det and _int(det.get("version")) is not None and _int(det.get("version")) < ES.DETAILS_VERSION:
+            return True
+        if det and det.get("version") is None:
+            return True
         return fetched is None or fetched < ko + MATCH_LENGTH
     if ko <= now + timedelta(hours=48) and m.get("home", {}).get("nation"):
         # Najbliższe dwa dni: obsady ogłaszane z wyprzedzeniem - co godzinę.

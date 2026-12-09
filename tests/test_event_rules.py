@@ -198,7 +198,10 @@ def test_details_due_windows():
     assert R.details_due(far, None, NOW) is False
     done = next(x for x in _matches() if x["id"] == "202612010101001")
     assert R.details_due(done, None, NOW) is True
-    assert R.details_due(done, {"fetched_at": "2026-12-09T10:00:00+00:00"}, NOW) is False
+    assert R.details_due(done, {"fetched_at": "2026-12-09T10:00:00+00:00", "version": 2}, NOW) is False
+    # Zapis sprzed składów (bez wersji albo starsza) jest pobierany ponownie.
+    assert R.details_due(done, {"fetched_at": "2026-12-09T10:00:00+00:00"}, NOW) is True
+    assert R.details_due(done, {"fetched_at": "2026-12-09T10:00:00+00:00", "version": 1}, NOW) is True
 
 
 def test_match_id_roundtrip():
