@@ -537,3 +537,72 @@ def proel_hint(timeline: Mapping[str, Any], game_sec: Optional[int], sync: Optio
     return {"events": events[:200], "half_minutes": timeline.get("half_minutes") or 30,
             "break_minutes": timeline.get("break_minutes") or 10, "teams": timeline.get("teams") or {},
             "clock": timeline.get("clock"), "available": True, "game_sec": game_sec, "sync": dict(sync) if sync else None}
+
+
+# --- Klipy meczu i indeks znacznikow (szczegoly meczu w aplikacji, 09.12.2026) ---
+
+_GAME_CODE_OK = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._- ")
+
+
+def norm_game_code(code: Any) -> str:
+    """Kod meczu do porownan: wersaliki, bez spacji; pusty, gdy nie wyglada na kod meczu."""
+    raw = str(code or "").strip().upper()
+    if not raw or len(raw) > 24 or any(c not in _GAME_CODE_OK for c in raw):
+        return ""
+    return raw.replace(" ", "")
+
+
+def of_match(items: List[Mapping[str, Any]], code: str) -> List[Dict[str, Any]]:
+    """Wiersze listy z jednego meczu (kod porownany po `norm_game_code`)."""
+    return [dict(r) for r in items if code and norm_game_code(r.get("game_code")) == code]
+
+
+def fresh_turns(items: List[Mapping[str, Any]], known: Mapping[int, Optional[str]]) -> List[Dict[str, Any]]:
+    """Klipy, ktore wlasnie trafily do mojej kolejki: teraz `todo`, a w ostatnim znanym stanie nie byly `todo`."""
+    out = []
+    for r in items:
+        if r.get("my_status") != "todo":
+            continue
+        try:
+            cid = int(r.get("clip_id"))
+        except (TypeError, ValueError):
+            continue
+        if known.get(cid) != "todo":
+            out.append(dict(r))
+    return out
+
+
+def index_view(rows: List[Mapping[str, Any]], limit: int = 200) -> List[Dict[str, Any]]:
+    """Ostatni znany stan moich klipow pogrupowany po meczach: `{game_code, date, todo, with_pair, sent, done, total}`."""
+    by: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        code = norm_game_code(r.get("game_code"))
+        if not code:
+            continue
+        m = by.setdefault(code, {"game_code": code, "date": r.get("date"), "todo": 0, "with_pair": 0, "sent": 0, "done": 0, "total": 0})
+        m["total"] += 1
+        st = r.get("my_status")
+        if st in ("todo", "with_pair", "sent", "done"):
+            m[st] += 1
+        if not m["date"] and r.get("date"):
+            m["date"] = r.get("date")
+    return sorted(by.values(), key=lambda m: str(m.get("date") or ""), reverse=True)[:limit]
+
+
+def push_text(items: List[Mapping[str, Any]]) -> Tuple[str, str]:
+    """Tekst pusha o nowych klipach do oceny (jeden klip: mecz i kto prosi; kilka: liczba i mecze)."""
+    if len(items) == 1:
+        r = items[0]
+        teams = " - ".join(t for t in (_s(r.get("home_team"), 60), _s(r.get("away_team"), 60)) if t)
+        who = _s(r.get("requested_by"), 60)
+        where = " · ".join(t for t in (_s(r.get("game_code"), 24), teams) if t)
+        return ("Handball Bastion: klip do oceny",
+                f"{where}: {who + ' prosi o ocenę' if who else 'czeka Twoja ocena'} ({_s(r.get('clip_code'), 24) or 'klip'}).")
+    codes = []
+    for r in items:
+        c = _s(r.get("game_code"), 24)
+        if c and c not in codes:
+            codes.append(c)
+    n = len(items)
+    word = "klipy" if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else "klipów"
+    return (f"Handball Bastion: {n} {word} do oceny", ("Mecze: " + ", ".join(codes[:4])) if codes else "Czekają w Klipotece.")

@@ -144,6 +144,47 @@ async def _settle_todo(judge_id: str, my_turn: List[int]) -> None:
         logger.warning("klipoteka: uzgodnienie stanu nieudane", exc_info=True)
 
 
+# ─── Klipy meczu i indeks (szczegóły meczu w aplikacji, 09.12.2026) ─────────
+
+#: Strony listy (po 100) przeglądane, gdy wyszukiwanie portalu nie znajdzie meczu po kodzie.
+MATCH_PAGES = 3
+
+
+@router.get("/bastion/clips/match")
+async def klip_match(response: Response, game_code: str = "", real: Actor = Depends(base_actor)):
+    """Klipy jednego meczu (wiersz Handball Bastion w szczegółach meczu): `{game_code, items[]}`. Najpierw wyszukiwanie
+    portalu po kodzie meczu; gdy nic nie trafi - pierwsze strony listy bieżącego sezonu. Wiersze jak w liście."""
+    response.headers["Cache-Control"] = "no-store"
+    code = KR.norm_game_code(game_code)
+    if not code:
+        raise C.err(422, "BAD_QUERY", KR.MSG_BAD_QUERY)
+    reply = await _call(real, lambda cl, s, o: cl.cl_list(s, o, KR.list_query("", None, code, 0, 100, [], [], [], [])))
+    found = KR.of_match(KR.list_view(reply.body)["items"], code)
+    page = 0
+    while not found and page < MATCH_PAGES:
+        query = KR.list_query("", None, "", page * 100, 100, [], [], [], [])
+        reply = await _call(real, lambda cl, s, o: cl.cl_list(s, o, query))
+        items = KR.list_view(reply.body)["items"]
+        found = KR.of_match(items, code)
+        if len(items) < 100:
+            break
+        page += 1
+    await _decorate(real.judge_id, found)
+    await _remember(real.judge_id, [r for r in found if r.get("review_state")], full_section=False)
+    return {"game_code": code, "items": found, "connection_scope": "personal"}
+
+
+@router.get("/bastion/clips/index")
+async def klip_index(response: Response, real: Actor = Depends(base_actor)):
+    """Ostatni znany stan moich klipów pogrupowany po meczach (znaczniki na kafelkach meczów), bez portalu:
+    `{matches:[{game_code, date, todo, with_pair, sent, done, total}]}`."""
+    response.headers["Cache-Control"] = "no-store"
+    if not MB._flags().enabled:
+        return {"matches": []}
+    rows = await C.rows(select(KS).where(KS.c.judge_id == real.judge_id))
+    return {"matches": KR.index_view(rows)}
+
+
 async def _context(real: Actor, clip_id: int) -> Dict[str, Any]:
     if not 0 < clip_id < 10**12:
         raise C.err(404, "CL_NOT_FOUND", KR.MSG_NOT_FOUND)

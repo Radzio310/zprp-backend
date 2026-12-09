@@ -1855,6 +1855,9 @@ async def startup():
         # Podtrzymanie sesji Bastionu co 3 h + cicha odnowa w connectorze + push o rozłączeniu (05.11.2026).
         from app.mentor_bastion_watch import run_bastion_keepalive
         asyncio.create_task(run_bastion_keepalive())
+        # Klipoteka: push o nowym klipie w mojej kolejce (co 30 min, 09.12.2026).
+        from app.mentor_klip_watch import run_klip_watch
+        asyncio.create_task(run_klip_watch())
     # Automat nagrań w dniu meczu (Bastion + YouTube; bez Bastionu szuka samego YouTube) - wyłącznik MENTOR_AUTO_FOUND=0.
     from app.mentor_auto_found import run_auto_found
     asyncio.create_task(run_auto_found())
