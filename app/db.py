@@ -5109,6 +5109,11 @@ from app.exam_public_tables import define_tables as _define_exam_public_tables
 
 (exam_public_links,) = _define_exam_public_tables(metadata)
 
+# Wyniki egzaminu spoza BAZA (bot na Discordzie) dołączane przez komisję - `app/exam_discord_tables.py`.
+from app.exam_discord_tables import define_tables as _define_exam_discord_tables
+
+(exam_external_results,) = _define_exam_discord_tables(metadata)
+
 # Formularze okręgowe i listy deklaracji (docs/formularze-okregowe.md) - schemat w osobnym module.
 from app.district_forms_tables import define_tables as _define_district_forms_tables
 

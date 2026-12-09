@@ -143,6 +143,12 @@ def _hardest(questions: List[Mapping[str, Any]]) -> List[Dict[str, Any]]:
              "total": int(q.get("total") or 0)} for q in questions[:HARDEST_LIMIT]]
 
 
+def _sources(raw: Any) -> Optional[Dict[str, int]]:
+    if not isinstance(raw, Mapping) or not raw.get("any_discord"):
+        return None
+    return {k: int(raw.get(k) or 0) for k in ("baza", "discord", "both", "guests")}
+
+
 def public_payload(report: Mapping[str, Any], link: Mapping[str, Any], *, backend_crest: Optional[str] = None) -> Dict[str, Any]:
     """Odpowiedź publiczna z raportu komisji, przycięta do poziomu linku. Lista pól jest JAWNA."""
     level = str(link.get("level") or "stats")
@@ -163,6 +169,8 @@ def public_payload(report: Mapping[str, Any], link: Mapping[str, Any], *, backen
         "histogram_10pct": list(s.get("histogram_10pct") or [0] * 10),
         # Najlepszy wynik obok rankingu bez punktów zdradziłby procent zwycięzcy.
         "best_percent": s.get("best_percent") if exact else None,
+        #: Kto pisał gdzie (09.12.2026): {baza, discord, both, guests} - None, gdy nikt nie pisał na Discordzie.
+        "sources": _sources(s.get("sources")),
     }
     ranking_src = list(report.get("ranking") or [])
     dots = sorted((_num(r.get("percent")) for r in ranking_src if r.get("percent") is not None), reverse=True) if exact else None
@@ -174,6 +182,11 @@ def public_payload(report: Mapping[str, Any], link: Mapping[str, Any], *, backen
         ranking = []
         for r in ranking_src:
             row: Dict[str, Any] = {"place": r.get("place"), "passed": bool(r.get("passed"))}
+            if r.get("sources"):
+                # Znaczek: baza | discord | both (gdzie osoba pisała); `counted` - który wynik się liczy.
+                srcs = list(r["sources"])
+                row["source"] = "both" if len(srcs) > 1 else srcs[0]
+                row["counted"] = r.get("source") or "baza"
             name = r.get("judge_name") or ""
             if level == "initials":
                 row["initials"] = initials(name)

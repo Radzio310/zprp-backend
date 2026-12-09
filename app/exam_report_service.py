@@ -34,6 +34,15 @@ async def build_report(st: S.Store, who: S.Who, exam_id: str, now: Optional[date
         S.attempts_list(st, who, exam_id), S.exam_stats(st, who, exam_id), S.missing(st, who, exam_id),
         S.load_bank(st, exam["bank_version"]))
     attempts, missing = listed["attempts"], missed["missing"]
+    # Wyniki z Discorda dołączone przez komisję: podejścia ze źródłem `discord` (najlepszy wynik osoby
+    # liczy się z obu miejsc). `S.missing` już pomija osoby z wynikiem z Discorda.
+    from app import exam_discord as DC
+    from app import exam_discord_rules as DR
+
+    for a in attempts:
+        a.setdefault("source", "baza")
+    external = await DC.report_attempts(st, exam)
+    attempts = attempts + external
     # Zdjęcia także dla nieobecnych - kartoteka Zdających pokazuje twarze wszystkich zaproszonych.
     photos = await _photos(st, [cut] if cut else S._exam_provinces(exam),
                            {a["judge_id"] for a in attempts} | {S._s(m.get("judge_id")) for m in missing})
@@ -81,6 +90,11 @@ async def build_report(st: S.Store, who: S.Who, exam_id: str, now: Optional[date
     summary = R.summary(attempts, len(missing), pass_percent, guests)
     web = await _web_judges(st, exam_id, {a["judge_id"] for a in attempts})
     summary["web_people"] = None if web is None else len(web)
+    #: Kto pisał gdzie (BAZA / Discord / oba, goście z Discorda) - pasek liczb i strona publiczna.
+    summary["sources"] = DR.source_split(attempts) if external else None
+    ranking = R.ranking(attempts)
+    if external:
+        DR.annotate_sources(ranking, attempts)
     from app import exam_results_actions as A
 
     reminders = await A.reminder_status(st, exam_id)
@@ -93,7 +107,7 @@ async def build_report(st: S.Store, who: S.Who, exam_id: str, now: Optional[date
         "weakest_rules": R.weakest_rules(questions, limit=0),
         "violations": R.violation_map(attempts),
         "provinces": R.province_comparison(attempts, missing) if national or (not cut and len(provinces_seen) > 1) else [],
-        "ranking": R.ranking(attempts),
+        "ranking": ranking,
         "missing": missing,
         "attempts": attempts,
         #: Zdjęcia sędziów z listy okręgu (`province_judges.photo_url`) - podium, rozkład, kartoteka.
@@ -102,6 +116,8 @@ async def build_report(st: S.Store, who: S.Who, exam_id: str, now: Optional[date
         "web_judges": None if web is None else sorted(web),
         #: Ostatnie ręczne przypomnienie komisji (licznik przy „Przypomnij niepiszącym").
         "reminders": reminders,
+        #: Stan importu z Discorda (przycisk w teczce): ile osób, kiedy, kto.
+        "discord": DC._status([e for e in await DC._rows(st, [exam_id]) if S._in_cut(e.get("province"), cut)]),
     }
 
 

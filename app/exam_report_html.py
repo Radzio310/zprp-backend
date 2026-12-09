@@ -302,6 +302,14 @@ def _violations(no: int, report: Mapping[str, Any], th: Mapping[str, Any]) -> st
                     '<p class="note">Wskaźnik rzetelności jest sygnałem dla komisji. Nic nie dyskwalifikuje automatycznie.</p>')
 
 
+def _where(r: Mapping[str, Any]) -> str:
+    """Kolumna „Podejście": numer z BAZA, a gdy osoba pisała na Discordzie - skąd wynik (09.12.2026)."""
+    srcs = r.get("sources") or []
+    if r.get("source") == "discord":
+        return "Discord" + (" (też BAZA)" if "baza" in srcs else "")
+    return str(r.get("attempt_no") or "-") + (" (też Discord)" if "discord" in srcs else "")
+
+
 def _ranking(no: int, rows: Sequence[Mapping[str, Any]], options: Mapping[str, Any], th: Mapping[str, Any], progress: Progress) -> str:
     out = []
     total = len(rows)
@@ -312,7 +320,7 @@ def _ranking(no: int, rows: Sequence[Mapping[str, Any]], options: Mapping[str, A
         out.append(
             f'<tr><td class="num">{_e(r.get("place") or "-")}</td><td>{_e(r.get("judge_name"))}</td>'
             f'<td>{_e(r.get("province") or "")}</td><td class="r">{_pct(r.get("percent"), 1)}</td><td>{badge}</td>'
-            f'<td class="r">{_e(integ.get("score", "-"))}</td><td class="r">{_e(r.get("attempt_no"))}</td></tr>')
+            f'<td class="r">{_e(integ.get("score", "-"))}</td><td class="r">{_e(_where(r))}</td></tr>')
     scope = f'<p class="note filter">Kogo obejmuje lista: {_e(R.describe_people(options, total))}. Równe wyniki = wspólne miejsce.</p>'
     if not out:
         return _section(no, "ranking", scope + '<p class="note">Nikt w tym zakresie nie oddał jeszcze arkusza.</p>')
@@ -352,7 +360,7 @@ def _cards(no: int, rows: Sequence[Mapping[str, Any]], th: Mapping[str, Any], pr
         out.append(
             f'<article class="card"><header><b>{_e(r.get("judge_name"))}</b><span>{_e(r.get("province") or "")}</span>'
             f'<span class="score">{_pct(r.get("percent"), 1)}</span></header>'
-            f'<div class="meta">Podejście {_e(r.get("attempt_no"))} · start {_when(r.get("started_at"))} · oddano {_when(r.get("finished_at"))}'
+            f'<div class="meta">{"Discord" if r.get("source") == "discord" else "Podejście " + _e(r.get("attempt_no"))} · start {_when(r.get("started_at"))} · oddano {_when(r.get("finished_at"))}'
             f' · rzetelność {_e(integ.get("score", "-"))}/100</div><div class="strip">{strip}</div>'
             + (f'<ul class="br">{br}</ul>' if br else "") + "</article>")
     return _section(no, "cards", "".join(out) or '<p class="note">Brak kart w tym zakresie.</p>', cls="cards")

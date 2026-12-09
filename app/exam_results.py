@@ -12,6 +12,10 @@ Egzamin z przepisów - wyniki komisji i eksport (etap 4, 16.10.2026). Trasy cien
   GET  /exams/{id}/signals                     sygnały rzetelności z czasem (kto, co, kiedy)
   POST /exams/{id}/remind                      przypomnienie push do niepiszących (okno otwarte)
   POST /exams/{id}/results/{judge_id}/extra-attempt  kolejne podejście ponad limit
+  GET  /exams/{id}/discord                     stan importu wyników z Discorda
+  POST /exams/{id}/discord/preview             plik z bota -> podgląd dopasowań (nic nie zapisuje)
+  POST /exams/{id}/discord/import              ten sam plik + decyzje komisji -> zapis (zastępuje poprzedni)
+  DELETE /exams/{id}/discord                   cofnięcie importu
 
 Uprawnienia jak w komisji (`_managed_exam`): krajowy: admin (całość) albo komisja/Teach Master
 okręgu (odczyt przycięty do jego okręgu, bez unieważniania); okręgowy admin / komisja TEGO okręgu / Teach Master. Kontrakt: BAZA/docs/egzamin-api.md.
@@ -22,7 +26,7 @@ import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -59,6 +63,46 @@ class ExportBody(BaseModel):
     kind: str = "exam"
     #: {judge_id, attempt_id, layout: diploma|player|analysis|sheet, blocks: [...]}
     judge: Optional[Dict[str, Any]] = None
+
+
+async def _read_upload(file: UploadFile) -> bytes:
+    from app.exam_discord_rules import MAX_BYTES
+
+    data = await file.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise HTTPException(413, detail={"code": "DISCORD_FILE", "message": "Plik jest za duży (limit 8 MB)."})
+    return data
+
+
+@router.get("/exams/{exam_id}/discord", summary="Stan importu wyników z Discorda (ile osób, kiedy, kto)")
+async def discord_status(exam_id: str, who: S.Who = Depends(_who)) -> Dict[str, Any]:
+    from app import exam_discord as DC
+
+    return await _run(DC.status(_store(), who, exam_id))
+
+
+@router.post("/exams/{exam_id}/discord/preview", summary="Podgląd importu z Discorda: dopasowanie osób, nic nie zapisuje")
+async def discord_preview(exam_id: str, file: UploadFile = File(...), who: S.Who = Depends(_who)) -> Dict[str, Any]:
+    from app import exam_discord as DC
+
+    data = await _read_upload(file)
+    return await _run(DC.preview(_store(), who, exam_id, data, file.filename or ""))
+
+
+@router.post("/exams/{exam_id}/discord/import", summary="Zatwierdzenie importu z Discorda (zastępuje poprzedni)")
+async def discord_import(exam_id: str, file: UploadFile = File(...), decisions: str = Form("{}"),
+                         who: S.Who = Depends(_who)) -> Dict[str, Any]:
+    from app import exam_discord as DC
+
+    data = await _read_upload(file)
+    return await _run(DC.confirm(_store(), who, exam_id, data, file.filename or "", decisions))
+
+
+@router.delete("/exams/{exam_id}/discord", summary="Cofnięcie importu z Discorda")
+async def discord_remove(exam_id: str, who: S.Who = Depends(_who)) -> Dict[str, Any]:
+    from app import exam_discord as DC
+
+    return await _run(DC.remove(_store(), who, exam_id))
 
 
 @router.get("/exams/{exam_id}/report", summary="Wyniki egzaminu dla komisji: agregaty, ranking ex aequo, okręgi")

@@ -1520,6 +1520,10 @@ async def missing(st: Store, who: Who, exam_id: str) -> Dict[str, Any]:
     rows = await st.database.fetch_all(select(st.t.attempts.c.judge_id).where(and_(
         st.t.attempts.c.exam_id == exam_id, _live(st.t.attempts))))
     attended = {r["judge_id"] for r in rows}
+    # Wynik z Discorda dołączony przez komisję to też przystąpienie (`app/exam_discord.py`).
+    from app import exam_discord as DC
+
+    attended |= await DC.judge_ids(st, exam_id)
     out = []
     for prov in ([exam["cut_province"]] if exam["cut_province"] else _exam_provinces(exam)):
         judges = await st.judges(prov)
