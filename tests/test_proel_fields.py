@@ -441,6 +441,21 @@ def test_jersey_colors_are_writable_in_every_phase():
     assert set(spec.phases) == {"pre", "live", "post"}
 
 
+def test_kickoff_team_is_in_the_registry():
+    """Kto zaczyna mecz - wybierane w przygotowaniu, przy stoliku.
+
+    Pole tylko w blobie zginęłoby przy pełnym zapisie z drugiego urządzenia.
+    Pusty napis to cofnięty wybór i musi dojechać tak samo jak wybór.
+    """
+    spec, _ = parse_path("cfg.firstHalfStarterTeam")
+    assert spec.name == "cfg.firstHalfStarterTeam"
+    assert {"secretary", "timekeeper"} <= spec.roles
+    for value in ("guest", ""):
+        blob: dict = {"matchConfig": {}}
+        project({"cfg.firstHalfStarterTeam": entry(value)}, blob)
+        assert blob["matchConfig"]["firstHalfStarterTeam"] == value
+
+
 def test_phase_refusal_speaks_polish():
     """Odmowa mówi, kiedy wolno - nie „(faza: live)"."""
     post_only, _ = parse_path("post.spectatorsCount")

@@ -378,6 +378,7 @@ async def announce_change(
                     change_types=event.get("change_types"),
                     preference_keys=event.get("preference_keys"),
                     match_at=event.get("match_at"),
+                    only_judge_ids=event.get("only_judge_ids"),
                 )
 
         # Historia zmian: tylko wtedy, gdy wiemy, z którego przebiegu pochodzą.

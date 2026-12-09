@@ -5214,6 +5214,8 @@ with engine.connect() as _conn:
     _conn.execute(text("ALTER TABLE calendar_secondary ADD COLUMN IF NOT EXISTS job_note text"))
     _conn.execute(text("ALTER TABLE calendar_secondary ADD COLUMN IF NOT EXISTS legacy_left boolean NOT NULL DEFAULT false"))
     _conn.execute(text("ALTER TABLE calendar_secondary ADD COLUMN IF NOT EXISTS color_pending varchar"))
+    # Strona wyników egzaminu (08.12.2026): ustawienia strony publicznej {audience, level, theme, sections}.
+    _conn.execute(text("ALTER TABLE exam_public_links ADD COLUMN IF NOT EXISTS page_json text"))
     # Globalna polityka zewnętrznych pushy i identyfikator konkretnego buildu.
     # Obie tabele istnieją na produkcji, więc samo metadata.create_all nie
     # dołoży nowych kolumn przy wdrożeniu.

@@ -203,6 +203,7 @@ _CFG_NAMES: Dict[str, str] = {
     "timekeeper": "mierzący czas",
     "secretary": "sekretarz",
     "venueAddress": "adres hali",
+    "firstHalfStarterTeam": "drużyna rozpoczynająca mecz",
 }
 
 _EXTRAS_NAMES: Dict[str, str] = {

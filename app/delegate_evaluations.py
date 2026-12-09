@@ -204,6 +204,11 @@ async def upsert_evaluation(item: EvaluationIn, actor: str) -> str:
         ).on_conflict_do_nothing()
     )
     if not existing:
+        # Pierwsza ocena tego meczu: zdarzenie dla pary (jedno na mecz, także
+        # gdy tę samą ocenę zgłosi później druga droga albo monitor).
+        from app.delegate_evaluation_notice import notify_first_evaluation
+
+        await notify_first_evaluation(item)
         return "inserted"
     return "updated" if existing["content_hash"] != content_hash else "unchanged"
 

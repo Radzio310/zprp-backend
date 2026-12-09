@@ -483,6 +483,10 @@ _CFG_FIELDS = {
 _CFG_OPEN_FIELDS = {
     "hostJerseyColor": "hostJerseyColor",
     "guestJerseyColor": "guestJerseyColor",
+    # Kto zaczyna mecz, wybrane w przygotowaniu ("host" | "guest" | "" = cofnięte).
+    # Ta sama grupa i ten sam powód co koszulki: ustawia to stolik, a pole tylko
+    # w blobie zginęłoby przy pełnym zapisie z drugiego urządzenia.
+    "firstHalfStarterTeam": "firstHalfStarterTeam",
 }
 
 

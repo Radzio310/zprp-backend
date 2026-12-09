@@ -40,7 +40,8 @@ JOB_TTL_S = 60 * 60
 MAX_RUNNING = 2
 MAX_PER_OWNER = 2
 TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")
-MEDIA = {"pdf": "application/pdf", "html": "text/html; charset=utf-8"}
+MEDIA = {"pdf": "application/pdf", "html": "text/html; charset=utf-8",
+         "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
 
 STAGE_LABELS = {
     "queued": "Czeka w kolejce - składamy najwyżej dwa raporty naraz.",
@@ -48,6 +49,7 @@ STAGE_LABELS = {
     "rows": "Wpisujemy wyniki na listę.",
     "cards": "Wypełniamy karty zdających.",
     "pdf": "Składamy strony PDF.",
+    "xlsx": "Układamy arkusze Excela.",
     "seal": "Przybijamy pieczęć i odkładamy plik.",
     "done": "Gotowe.",
 }
@@ -217,8 +219,8 @@ def render_pdf(html: str, on_pages: Optional[Callable[[int], None]] = None) -> b
     return document.write_pdf()
 
 
-async def run(job: ExportJob, compose: Callable[[Callable[[str, int, int, Optional[str]], None]], Awaitable[Tuple[str, str]]]) -> ExportJob:
-    """Wykonuje zadanie z limitem 2 naraz. `compose(progress)` zwraca (html, nazwa bez rozszerzenia)."""
+async def run(job: ExportJob, compose: Callable[[Callable[[str, int, int, Optional[str]], None]], Awaitable[Tuple[Any, str]]]) -> ExportJob:
+    """Wykonuje zadanie z limitem 2 naraz. `compose(progress)` zwraca (html albo bajty XLSX, nazwa bez rozszerzenia)."""
     global _RUNNING
     cond = _cond()
     async with cond:
@@ -228,7 +230,9 @@ async def run(job: ExportJob, compose: Callable[[Callable[[str, int, int, Option
         job.status, job.stage = "working", "collect"
         job.seq += 1
         html, base = await compose(_progress(job))
-        if job.format == "pdf":
+        if isinstance(html, (bytes, bytearray)):  # XLSX: compose oddaje gotowe bajty
+            data = bytes(html)
+        elif job.format == "pdf":
             job.stage, job.seq = "pdf", job.seq + 1
 
             def pages(n: int) -> None:

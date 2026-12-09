@@ -6,9 +6,10 @@ Tabela strony publicznej wyników egzaminu (26.10.2026) - sam schemat, bez poł�
 
 Jeden AKTYWNY link na (egzamin, wycinek okręgu). Wyłączony wiersz zostaje - ponowne
 włączenie bez `new_code` przywraca TEN SAM kod (wydrukowany QR dalej działa).
-Nowa tabela powstaje przez `create_all` - bez migracji kolumn.
+Nowa tabela powstaje przez `create_all`; kolumny dołożone później mają `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`
+w bloku migracji `app/db.py` (`page_json`, 08.12.2026).
 """
-from sqlalchemy import Boolean, Column, DateTime, Index, Integer, String, Table, func
+from sqlalchemy import Boolean, Column, DateTime, Index, Integer, String, Table, Text, func
 
 
 def define_tables(metadata):
@@ -20,8 +21,11 @@ def define_tables(metadata):
         Column("exam_id", String, nullable=False, index=True),
         #: Egzamin krajowy wystawiony przez komisję okręgu: tylko ten okręg (jak jej odczyt). NULL = całość.
         Column("cut_province", String, nullable=True),
-        #: stats | initials | names | points
+        #: STARY słownik i stare znaczenie: stats | initials | names (bez procentów) | points (z procentami).
         Column("level", String, nullable=False, default="stats"),
+        #: Ustawienia strony wyników (08.12.2026) jako JSON {audience, level: names|names_nopct|initials|stats, theme, sections}.
+        #: NULL = link sprzed 08.12 - strona tłumaczy stare `level` (names -> names_nopct, points -> names).
+        Column("page_json", Text, nullable=True),
         Column("photos", Boolean, nullable=False, default=False),
         Column("hardest", Boolean, nullable=False, default=False),
         #: province | elegant | premium - motyw strony (jak plik eksportu).

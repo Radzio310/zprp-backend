@@ -4,8 +4,9 @@ Egzamin z przepisów - wyniki komisji i eksport (etap 4, 16.10.2026). Trasy cien
 
   GET  /exams/{id}/report                      obraz egzaminu (te same liczby co plik)
   GET  /exams/{id}/questions/{qid}/void-preview skutki unieważnienia w trybie drop i credit
-  POST /exams/{id}/exports                     plik HTML/PDF -> {url, name, size, expires_at}
+  POST /exams/{id}/exports                     plik HTML/PDF/XLSX -> {url, name, size, expires_at}
                                                (`background: true` -> zadanie z postępem)
+  POST /exams/{id}/exports/preview             ta sama strona wyników od razu jako text/html (WebView)
   GET  /exam-exports/jobs/{job_id}             postęp zadania (tylko zlecający)
   GET  /exam-exports/files/{token}             plik (bez logowania - token jest sekretem, 30 min)
   GET  /exams/{id}/questions/{qid}/answers     kto jak odpowiedział na pytanie
@@ -27,7 +28,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
 from app import exam_export as E
@@ -63,6 +64,9 @@ class ExportBody(BaseModel):
     kind: str = "exam"
     #: {judge_id, attempt_id, layout: diploma|player|analysis|sheet, blocks: [...]}
     judge: Optional[Dict[str, Any]] = None
+    #: Strona wyników (08.12.2026): {audience: due|all|voluntary, level: names|names_nopct|initials|stats,
+    #: theme: province|elegant|premium, sections: [attendance, scores, histogram, rules, hardest, ranking, missing, integrity]}
+    page: Optional[Dict[str, Any]] = None
 
 
 async def _read_upload(file: UploadFile) -> bytes:
@@ -203,34 +207,26 @@ def _compose_judge(st: S.Store, who: S.Who, exam_id: str, options: Dict[str, Any
 def _compose(st: S.Store, who: S.Who, exam_id: str, options: Dict[str, Any]):
     if options.get("kind") == "judge":
         return _compose_judge(st, who, exam_id, options)
+    from app import exam_report_service as RS
 
-    async def compose(progress):
-        from app import exam_report_html as H
-        from app import exam_report_service as RS
-
-        report = await RS.build_report(st, who, exam_id, with_scores="cards" in options["sections"])
-        progress("collect", 1, 1, None)
-        rows = R.select_rows(report["attempts"], options["range"])
-        missing = [dict(m) for m in report["missing"]]
-        # Kody „Zdający 001" z PEŁNEGO zakresu - filtr komisji nie przenumerowuje osób.
-        if options["anonymize"]:
-            R.anonymize(rows, missing)
-        rows = R.apply_people(rows, options["people"])
-        report = {**report, "missing": R.filter_missing(missing, options["people"])}
-        html = await asyncio.to_thread(H.render_report, report, rows, options, progress)
-        when = S.utcnow()
-        name = R.export_filename(report["exam"]["name"], options["format"], when).rsplit(".", 1)[0]
-        return html, name
-
-    return compose
+    return RS.compose_page(st, who, exam_id, options)
 
 
-@router.post("/exams/{exam_id}/exports", summary="Eksport wyników komisji do HTML/PDF")
+def _export_options(body: "ExportBody", exam: Dict[str, Any]) -> Dict[str, Any]:
+    raw = body.model_dump()
+    if body.kind == "judge":
+        return R.clean_export_options(raw, national=exam["scope"] == "national" and not exam["cut_province"])
+    from app import exam_results_page_rules as PR
+
+    return PR.clean_export(raw)
+
+
+@router.post("/exams/{exam_id}/exports", summary="Eksport wyników komisji do HTML/PDF/XLSX")
 async def create_export(exam_id: str, body: ExportBody, who: S.Who = Depends(_who)) -> Dict[str, Any]:
     st = _store()
     exam = await _run(S._managed_exam(st, who, exam_id, read=True))
     try:
-        options = R.clean_export_options(body.model_dump(), national=exam["scope"] == "national" and not exam["cut_province"])
+        options = _export_options(body, exam)
         if options["format"] == "pdf" and not E.pdf_available():
             raise ExamError("EXPORT_PDF_UNAVAILABLE",
                             "Serwer nie potrafi teraz złożyć PDF (brak biblioteki weasyprint). Wybierz HTML - da się go wydrukować do PDF.",
@@ -249,6 +245,25 @@ async def create_export(exam_id: str, body: ExportBody, who: S.Who = Depends(_wh
         raise HTTPException(500 if job.code == "EXPORT_FAILED" else 409,
                             detail={"code": job.code or "EXPORT_FAILED", "message": job.message or "Eksport nieudany."})
     return {**job.file, "job_id": job.id, "options": options}
+
+
+@router.post("/exams/{exam_id}/exports/preview", summary="Podgląd strony wyników (text/html, bez zadania)",
+             response_class=HTMLResponse)
+async def preview_export(exam_id: str, body: ExportBody, who: S.Who = Depends(_who)) -> HTMLResponse:
+    from app import exam_results_page_html as PH
+    from app import exam_results_page_rules as PR
+
+    st = _store()
+    await _run(S._managed_exam(st, who, exam_id, read=True))
+    try:
+        page = PR.clean_page(body.page) if body.page is not None else PR.legacy_page(body.model_dump())
+    except ExamError as error:
+        raise HTTPException(error.status, detail={"code": error.code, "message": error.message})
+    from app import exam_report_service as RS
+
+    model = await _run(RS.page_model(st, who, exam_id, page))
+    html = await asyncio.to_thread(PH.render, model)
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/exam-exports/jobs/{job_id}", summary="Postęp zadania eksportu")

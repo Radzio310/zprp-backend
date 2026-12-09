@@ -76,7 +76,8 @@ async def build_report(st: S.Store, who: S.Who, exam_id: str, now: Optional[date
         for a in attempts:
             sc = scores.get(a["attempt_id"]) or {}
             a["questions"] = [{"qid": q["qid"], "number": (bank.get(q["qid"]) or {}).get("number"), "correct": q.get("correct"),
-                               "voided": q.get("voided"), "points": q.get("points")} for q in sc.get("questions") or []]
+                               "voided": q.get("voided"), "points": q.get("points"), "max": q.get("max")}
+                              for q in sc.get("questions") or []]
 
     pass_percent = float(exam["config"]["pass_percent"])
     provinces_seen = {a.get("province") for a in attempts} | {m.get("province") for m in missing}
@@ -168,3 +169,36 @@ async def void_preview(st: S.Store, who: S.Who, exam_id: str, qid: str) -> Dict[
         st.t.attempts.c.exam_id == exam_id, st.t.attempts.c.status != "in_progress", S._live(st.t.attempts))))
     scores: List[Dict[str, Any]] = [s for s in (S._loads(r["score_json"], None) for r in rows) if s]
     return {"exam_id": exam_id, **R.void_preview(scores, qid, float(exam["config"]["pass_percent"]))}
+
+
+async def page_model(st: S.Store, who: S.Who, exam_id: str, page: Dict[str, Any]) -> Dict[str, Any]:
+    """Model strony wyników (08.12.2026) z raportu z wierszami pytań (przepisy i pytania per grupa)."""
+    from app import exam_results_page_rules as PR
+
+    report = await build_report(st, who, exam_id, with_scores=True)
+    return PR.build_model(report, page)
+
+
+def compose_page(st: S.Store, who: S.Who, exam_id: str, options: Dict[str, Any]):
+    """`compose(progress)` dla `exam_export.run`: strona wyników jako HTML (też źródło PDF) albo bajty XLSX."""
+
+    async def compose(progress):
+        from app import exam_results_page_html as PH
+        from app import exam_results_page_rules as PR
+
+        model = await page_model(st, who, exam_id, options["page"])
+        progress("collect", 1, 1, None)
+        names = list(PR.ranking_names(model))
+        for i, name in enumerate(names, 1):
+            progress("rows", i, len(names), name)
+        if options["format"] == "xlsx":
+            from app import exam_results_page_xlsx as PX
+
+            progress("xlsx", 0, 1, None)
+            data: Any = await asyncio.to_thread(PX.render, model)
+        else:
+            data = await asyncio.to_thread(PH.render, model)
+        name = R.export_filename(model["exam"]["name"], options["format"], S.utcnow()).rsplit(".", 1)[0]
+        return data, name
+
+    return compose
