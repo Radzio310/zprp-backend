@@ -232,6 +232,7 @@ def _rules(rates: Mapping[str, Mapping[str, Any]], qmeta: Mapping[str, Mapping[s
         except (TypeError, ValueError):
             g["title"] = None
         g["rate"] = round(p / m, 4) if m else None
+        g["points"], g["max"] = round(p, 2), round(m, 2)
         out.append(g)
 
     def key(g: Mapping[str, Any]):
@@ -297,6 +298,8 @@ def _swarm(best: Sequence[Mapping[str, Any]], level: str, photos: Mapping[str, s
             photo = photos.get(str(a.get("judge_id")))
             if photo:
                 tok["photo"] = photo
+            if a.get("source") == "discord":
+                tok["discord"] = True
         elif level == "stats":
             tok["percent"] = _r(p)
         bins[min(9, max(0, int(p // 10)))].append(tok)
@@ -308,6 +311,8 @@ def _person(r: Mapping[str, Any], level: str, *, show_province: bool, photo: Opt
     name = str(r.get("judge_name") or "").strip() or "?"
     row: Dict[str, Any] = {"place": r.get("place"), "passed": bool(r.get("passed")), "voluntary": bool(r.get("voluntary")),
                            "initials": initials(name)}
+    if r.get("source") == "discord":
+        row["discord"] = True
     if level in ("names", "names_nopct"):
         row["name"] = name
         if show_province:
@@ -342,6 +347,8 @@ def _group(report: Mapping[str, Any], audience: str, page: Mapping[str, Any], qm
         "avg_duration_s": s["avg_duration_s"], "histogram": list(s["histogram_10pct"]),
         "dots": sorted((_r(a["percent"]) for a in best), reverse=True) if exact else None,
         "swarm": _swarm(best, level, photos if level in ("names", "names_nopct") else {}),
+        # Ilu osobom grupy liczy się wynik z Discorda (BAZA zna tylko ich wynik i czas, bez arkusza).
+        "discord": sum(1 for a in best if a.get("source") == "discord"),
         "rules": None, "hardest": None, "ranking": None, "missing": None, "missing_count": None, "integrity": None,
     }
     if scored:

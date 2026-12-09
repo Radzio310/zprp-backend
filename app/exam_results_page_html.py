@@ -343,6 +343,83 @@ def gauge_svg(value_pct: Optional[float], pass_pct: Optional[float], uid: str) -
             f'stroke-dashoffset="{off:.2f}" style="--circ:{length:.2f};--off:{off:.2f}"/>{tick}</svg>')
 
 
+DISCORD_SVG = ('<svg class="dc" viewBox="0 0 20 20" aria-hidden="true"><path fill="#5865F2" d="M5.2 4.9c1-.5 2-.8 3.1-1l.4.8'
+               'c.9-.1 1.8-.1 2.7 0l.4-.8c1.1.2 2.1.5 3.1 1 1.7 2.5 2.4 5.2 2.1 8.1-1.1.8-2.3 1.4-3.5 1.7l-.7-1.2c.4-.2.8-.4 1.2-.6'
+               'l-.3-.2c-2.3 1.1-4.9 1.1-7.300 0l-.3.2c.4.3.8.5 1.2.6l-.7 1.2c-1.2-.4-2.4-.9-3.5-1.700-.4-2.900.4-5.600 2.100-8.100z"/>'
+               '<ellipse cx="7.6" cy="10.300" rx="1.300" ry="1.500" fill="#fff"/><ellipse cx="12.400" cy="10.300" rx="1.300" ry="1.500" fill="#fff"/></svg>')
+
+
+def _clamp01(v: Any) -> float:
+    return 0.0 if v is None else max(0.0, min(1.0, float(v)))
+
+
+def seats_svg(att: int, inv: int, uid: str) -> str:
+    """Frekwencja jako widownia: jedno miejsce na zobowiązanego, zajęte = przystąpił (do 72 miejsc, dalej pierścień)."""
+    if inv <= 0 or inv > 72:
+        return pass_svg(att / inv if inv else None, uid, tone="acc", mark=False)
+    cols = max(1, ceil(sqrt(inv * 64 / 48)))
+    rows = ceil(inv / cols)
+    cell = min(64 / cols, 48 / rows)
+    x0, y0, r = (64 - cols * cell) / 2, (48 - rows * cell) / 2, cell * 0.37
+    dots = []
+    for k in range(inv):
+        cx, cy = x0 + (k % cols + .5) * cell, y0 + (k // cols + .5) * cell
+        on = k < att
+        fill = f' fill="url(#{uid})"' if on else ""
+        dots.append(f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{r:.2f}" class="sd{" on" if on else ""}"{fill} style="--k:{k}"/>')
+    return f'<svg class="tg seats" viewBox="0 0 64 48" aria-hidden="true">{_grad(uid)}{"".join(dots)}</svg>'
+
+
+def dial_svg(value_pct: Optional[float], pass_pct: Optional[float], uid: str) -> str:
+    """Średni wynik jako zegar tarczowy: łuk z barw okręgu, wskazówka, kreska progu."""
+    cx, cy, r = 32.0, 41.0, 26.0
+    length = pi * r
+    v = _clamp01(None if value_pct is None else float(value_pct) / 100)
+    off = length * (1 - v)
+    tick = ""
+    if pass_pct is not None:
+        a = pi * (1 - _clamp01(float(pass_pct) / 100))
+        tick = (f'<line x1="{cx + (r - 6) * cos(a):.2f}" y1="{cy - (r - 6) * sin(a):.2f}" x2="{cx + (r + 5) * cos(a):.2f}" '
+                f'y2="{cy - (r + 5) * sin(a):.2f}" class="thr"/>')
+    a = pi * (1 - v)
+    needle = (f'<line x1="{cx}" y1="{cy}" x2="{cx + 17 * cos(a):.2f}" y2="{cy - 17 * sin(a):.2f}" class="ndl"/>'
+              f'<circle cx="{cx}" cy="{cy}" r="3.2" class="hub"/>') if value_pct is not None else ""
+    d = f"M{cx - r} {cy} A{r} {r} 0 0 1 {cx + r} {cy}"
+    return (f'<svg class="tg acc" viewBox="0 0 64 48" aria-hidden="true">{_grad(uid)}'
+            f'<path d="{d}" class="trk"/><path d="{d}" class="arc" stroke="url(#{uid})" stroke-dasharray="{length:.2f}" '
+            f'stroke-dashoffset="{off:.2f}" style="--circ:{length:.2f};--off:{off:.2f}"/>{tick}{needle}</svg>')
+
+
+def pass_svg(rate: Optional[float], uid: str, *, tone: str = "pass", mark: bool = True) -> str:
+    """Zaliczenia: pierścień z ptaszkiem w środku."""
+    cx, cy, r = 32.0, 24.0, 19.0
+    circ = 2 * pi * r
+    off = circ * (1 - _clamp01(rate))
+    sattr = f' stroke="url(#{uid})"' if tone == "acc" else ""
+    chk = '<path d="M24.5 24.5l5 5 10-10.5" class="chk"/>' if mark else ""
+    return (f'<svg class="tg {tone}" viewBox="0 0 64 48" aria-hidden="true">{_grad(uid) if tone == "acc" else ""}'
+            f'<circle cx="{cx}" cy="{cy}" r="{r}" class="trk"/>'
+            f'<circle cx="{cx}" cy="{cy}" r="{r}" class="arc"{sattr} stroke-dasharray="{circ:.2f}" stroke-dashoffset="{off:.2f}" '
+            f'style="--circ:{circ:.2f};--off:{off:.2f}" transform="rotate(-90 {cx} {cy})"/>{chk}</svg>')
+
+
+def watch_svg(frac: Optional[float], uid: str) -> str:
+    """Średni czas jako stoper: koronka, podziałka, łuk zużytego czasu i wskazówka."""
+    cx, cy, r = 32.0, 28.0, 17.0
+    circ = 2 * pi * r
+    v = _clamp01(frac)
+    off = circ * (1 - v)
+    ticks = "".join(f'<line x1="{cx}" y1="{cy - 12.5}" x2="{cx}" y2="{cy - 10.5}" class="tick2" transform="rotate({i * 30} {cx} {cy})"/>'
+                    for i in range(12))
+    hand = (f'<line x1="{cx}" y1="{cy}" x2="{cx}" y2="{cy - 10.5}" class="ndl" transform="rotate({v * 360:.1f} {cx} {cy})"/>'
+            f'<circle cx="{cx}" cy="{cy}" r="2.6" class="hub"/>')
+    return (f'<svg class="tg acc" viewBox="0 0 64 48" aria-hidden="true">{_grad(uid)}'
+            f'<rect x="{cx - 3}" y="2.5" width="6" height="5" rx="1.6" class="btnk"/><path d="M45 13l3-3" class="tick2"/>'
+            f'<circle cx="{cx}" cy="{cy}" r="{r}" class="trk"/>'
+            f'<circle cx="{cx}" cy="{cy}" r="{r}" class="arc" stroke="url(#{uid})" stroke-dasharray="{circ:.2f}" stroke-dashoffset="{off:.2f}" '
+            f'style="--circ:{circ:.2f};--off:{off:.2f}" transform="rotate(-90 {cx} {cy})"/>{ticks}{hand}</svg>')
+
+
 # ---------------------------------------------------------------------------
 # Ilustracja stanu pustego (pisze ołówek: tylko na dotknięcie i rzadko w spoczynku, bez pętli)
 # ---------------------------------------------------------------------------
@@ -403,8 +480,8 @@ def _count_attr(text: str) -> str:
 def _tile(tid: str, cls: str, art: str, main: str, alt: str, label: str, foot: str, aria: str) -> str:
     alt_html = f'<span class="v2" aria-hidden="true">{alt}</span>' if alt else ""
     return (f'<div class="tile {cls}"{tid} role="button" tabindex="0" aria-label="{_e(aria)}"'
-            f'{" data-alt=1" if alt else ""}>{art}<div class="tv"><span class="v1">{main}</span>{alt_html}</div>'
-            f'<p class="tl">{label}</p>{f"<p class=tf>{foot}</p>" if foot else ""}</div>')
+            f'{" data-alt=1" if alt else ""}><div class="tin">{art}<div class="tb"><div class="tv"><span class="v1">{main}</span>'
+            f'{alt_html}</div><p class="tl">{label}</p>{f"<p class=tf>{foot}</p>" if foot else ""}</div></div></div>')
 
 
 # ---------------------------------------------------------------------------
@@ -425,11 +502,11 @@ def _att_tiles(m: Mapping[str, Any], ids: _Ids) -> list:
         foot.append(f'<span><i class="k v"></i>{vol} dodatkowo</span>')
     if not inv:
         main = f'<b class="num gt"{_count_attr(str(vol))}>{vol}</b>'
-        return [_tile(' id="frekwencja"', "t-att wide", ring_svg(None, ids()), main, "",
+        return [_tile(' id="frekwencja"', "t-att wide", pass_svg(None, ids(), tone="acc", mark=False), main, "",
                       "Nikt nie był zobowiązany do tego egzaminu.", "".join(foot), "Frekwencja")]
     main = f'<b class="num gt"{_count_attr(str(att))}>{att}</b><span class="of">z {inv}</span>'
     alt = f'<b class="num gt">{_rate(a["rate"])}</b>'
-    return [_tile(' id="frekwencja"', "t-att", ring_svg(att / inv if inv else None, ids()), main, alt,
+    return [_tile(' id="frekwencja"', "t-att", seats_svg(att, inv, ids()), main, alt,
                   "zobowiązanych przystąpiło", "".join(foot),
                   f"Frekwencja: {att} z {inv} zobowiązanych, {_rate(a['rate'])}")]
 
@@ -442,7 +519,7 @@ def _score_tiles(m: Mapping[str, Any], g: Mapping[str, Any], ids: _Ids) -> list:
     foot = [f'mediana {_pct(g["median_percent"], 0)}']
     if g.get("best_percent") is not None:
         foot.append(f'najlepszy {_pct(g["best_percent"], 0)}')
-    tiles.append(_tile(' id="wyniki"', "t-avg", gauge_svg(g["avg_percent"], pp, ids()),
+    tiles.append(_tile(' id="wyniki"', "t-avg", dial_svg(g["avg_percent"], pp, ids()),
                        f'<b class="num gt"{_count_attr(avg)}>{avg}</b>', "", "średni wynik", " · ".join(foot),
                        f"Średni wynik {avg}"))
     main = f'<b class="num gt"{_count_attr(str(passed))}>{passed}</b><span class="of">z {fin}</span>'
@@ -451,7 +528,7 @@ def _score_tiles(m: Mapping[str, Any], g: Mapping[str, Any], ids: _Ids) -> list:
     if g["in_progress"]:
         n = g["in_progress"]
         pfoot += f'{" · " if pfoot else ""}{n} {plural(n, "pisze", "piszą", "pisze")}'
-    tiles.append(_tile("", "t-pass", ring_svg(g["pass_rate"], ids(), tone="pass"), main, alt,
+    tiles.append(_tile("", "t-pass", pass_svg(g["pass_rate"], ids()), main, alt,
                        "z zaliczeniem", pfoot,
                        f"Zdało {passed} z {fin}, {_rate(g['pass_rate'])}"))
     big, small = _split_dur(g["avg_duration_s"])
@@ -460,7 +537,9 @@ def _score_tiles(m: Mapping[str, Any], g: Mapping[str, Any], ids: _Ids) -> list:
     if limit and g["avg_duration_s"] is not None:
         frac = float(g["avg_duration_s"]) / (float(limit) * 60)
     tfoot = f'z {int(limit)} {plural(int(limit), "minuty", "minut", "minut")} na arkusz' if limit else ""
-    tiles.append(_tile("", "t-time", ring_svg(frac, ids(), ticks=12), f'<b class="num gt">{_e(big)}</b>'
+    if frac is None and g["avg_duration_s"] is not None:
+        frac = float(g["avg_duration_s"]) / 3600  # bez limitu: wskazówka jak minutowa na tarczy godziny
+    tiles.append(_tile("", "t-time", watch_svg(frac, ids()), f'<b class="num gt">{_e(big)}</b>'
                        + (f'<span class="of">{_e(small)}</span>' if small else ""), "", "średni czas", tfoot,
                        f"Średni czas {_dur(g['avg_duration_s'])}"))
     return tiles
@@ -482,6 +561,8 @@ def _token(t: Mapping[str, Any], level: str, label: str, big: bool, d: int) -> s
         head = t.get("name") or t.get("initials") or "?"
         pts = (f'{_num(t["points"])} z {_num(t["max"])} poprawnych · ' if t.get("points") is not None and t.get("max") else "")
         sub = f'{pts}{_pct(t.get("percent"))}'
+        if t.get("discord"):
+            sub += " · wynik z Discorda"
     elif level == "stats":
         head = f'Wynik {_pct(t.get("percent"))}'
         sub = ""
@@ -489,7 +570,7 @@ def _token(t: Mapping[str, Any], level: str, label: str, big: bool, d: int) -> s
         head = f"Przedział {label}"
         sub = ""
     inner = ""
-    if big and level == "names":
+    if level == "names":
         inner = f'<b>{_e(_letters(t.get("initials")))}</b>'
         if t.get("photo"):
             inner += (f'<img src="{_e(t["photo"])}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" '
@@ -499,7 +580,7 @@ def _token(t: Mapping[str, Any], level: str, label: str, big: bool, d: int) -> s
     if level == "names":
         av = f' data-i="{_e(_letters(t.get("initials")))}"' + (f' data-ph="{_e(t["photo"])}"' if t.get("photo") else "")
     return (f'<button type="button" class="tk {"ok" if ok else "lo"}" style="--d:{d}" data-h="{_e(head)}" data-s="{_e(sub)}" '
-            f'data-ok="{1 if ok else 0}"{av} title="{_e(title)}" aria-label="{_e(title)}">{inner}</button>')
+            f'data-ok="{1 if ok else 0}"{av} aria-label="{_e(title)}">{inner}</button>')
 
 
 def _histogram(m: Mapping[str, Any], g: Mapping[str, Any]) -> str:
@@ -541,7 +622,7 @@ def _histogram(m: Mapping[str, Any], g: Mapping[str, Any]) -> str:
         hint += " Liczba nad kolumną pokazuje te osoby na liście."
     legend = ('<div class="sw-leg"><span><i class="k ok"></i>zaliczone</span><span><i class="k lo"></i>bez zaliczenia</span></div>')
     return (f'<section class="sec hist rv" id="rozklad">{_h2("histogram")}'
-            f'<div class="sw" style="--c:{c};--pc:{min(14, max(4, 60 // c))}px">{thr}<div class="sw-plot">{"".join(cols)}</div>'
+            f'<div class="sw{" multi" if c > 1 else ""}" style="--c:{c};--pc:{min(14, max(4, 60 // c))}px">{thr}<div class="sw-plot">{"".join(cols)}</div>'
             f'<div class="sw-ax" aria-hidden="true">{axis}</div></div>{legend}'
             f'<p class="hist-cap" aria-live="polite">{_e(hint)}</p></section>')
 
@@ -562,7 +643,14 @@ def _rules(m: Mapping[str, Any], g: Mapping[str, Any]) -> str:
         rate = r["rate"]
         title = r.get("title") or ("Przepis " + str(r["rule"]) if r["rule"] is not None else "Bez przepisu")
         q = r["questions"]
-        meta = f'{q} {plural(q, "pytanie", "pytania", "pytań")} · {r["answers"]} {plural(r["answers"], "odpowiedź", "odpowiedzi", "odpowiedzi")}'
+        n_ans = r["answers"]
+        if r.get("max"):
+            meta = f'poprawnie {_num(r.get("points") or 0)} z {_num(r["max"])} {plural(n_ans, "odpowiedzi", "odpowiedzi", "odpowiedzi")}'
+        elif n_ans:
+            meta = f'{n_ans} {plural(n_ans, "odpowiedź", "odpowiedzi", "odpowiedzi")}'
+        else:
+            meta = "nikt nie dostał pytania z tego przepisu"
+        pool = f'{q} {plural(q, "pytanie", "pytania", "pytań")} w puli'
         worst = r.get("worst")
         more = (f'Najtrudniejsze pytanie przepisu: nr {_e(worst["number"])}, {_rate(worst["rate"])} poprawnych.'
                 if worst else "Nikt z tej grupy nie odpowiadał na pytania tego przepisu.")
@@ -575,15 +663,15 @@ def _rules(m: Mapping[str, Any], g: Mapping[str, Any]) -> str:
             f'<li class="rrow {tone}" style="--i:{i % 12}" data-rule="{rk}" data-rate="{-1 if rate is None else rate}" data-q="{q}">'
             f'<button type="button" class="rbtn" aria-expanded="false">'
             f'<span class="rno">{_e(r["rule"] if r["rule"] is not None else "-")}</span>'
-            f'<span class="rtxt"><b>{_e(title)}</b><small>{_e(meta)}</small></span>'
+            f'<span class="rtxt"><b>{_e(title)}</b><small><span>{_e(meta)}</span><span class="rpool" data-tip="Tyle pytań z tego przepisu jest w puli egzaminu. Każdy dostał z niej inne, wylosowane pytania.">{_e(pool)}</span></small></span>'
             f'<span class="rpct">{_rate(rate)}</span>'
             f'<span class="rbar"><i style="width:{0 if rate is None else rate * 100:.1f}%"></i></span></button>'
             f'<p class="rmore">{more}</p></li>')
     tools = ('<div class="seg rsort" role="group" aria-label="Sortowanie przepisów">'
              '<button type="button" data-k="rate" class="on">Od najsłabszego</button>'
              '<button type="button" data-k="rule">Numer</button>'
-             '<button type="button" data-k="q">Liczba pytań</button></div>')
-    return (f'<section class="sec rules rv" id="przepisy">{_h2("rules", "Skuteczność odpowiedzi w pytaniach z każdego przepisu. Dotknij wiersza, by zobaczyć najtrudniejsze pytanie.")}'
+             '<button type="button" data-k="q">Pytań w puli</button></div>')
+    return (f'<section class="sec rules rv" id="przepisy">{_h2("rules", "Ile odpowiedzi na pytania z danego przepisu było poprawnych. Pytania są losowane z puli, więc każdy dostał inne. Dotknij wiersza, by zobaczyć najtrudniejsze pytanie.")}'
             f'{tools}<ol class="rlist">{"".join(items)}</ol></section>')
 
 
@@ -616,7 +704,7 @@ def _options(q: Mapping[str, Any]) -> str:
         bar = shp = ""
         if share is not None:
             bar = f'<span class="shr" aria-hidden="true"><i style="width:{float(share) * 100:.1f}%"></i></span>'
-            shp = f'<em class="shp" title="Tyle zdających wybrało tę odpowiedź">{round(float(share) * 100)}%</em>'
+            shp = f'<em class="shp" data-tip="Tylu zdających wybrało tę odpowiedź">{round(float(share) * 100)}%</em>'
         items.append(
             f'<li class="opt{" c" if a.get("correct") else ""}" style="--i:{i}" data-c="{1 if a.get("correct") else 0}">'
             f'<button type="button" class="ob" aria-pressed="false"><span class="lt">{_e(a.get("letter"))}</span>'
@@ -706,6 +794,8 @@ def _ranking(m: Mapping[str, Any], g: Mapping[str, Any]) -> str:
             sub.append(f'<span>{_e(r["province"])}</span>')
         if show_vol and r.get("voluntary"):
             sub.append('<span class="tag">dodatkowo</span>')
+        if r.get("discord"):
+            sub.append(f'<span class="dtag" data-tip="Egzamin napisany na Discordzie. Znamy tylko wynik i czas, bez odpowiedzi na pytania.">{DISCORD_SVG}Discord</span>')
         pct = r.get("percent")
         if level == "names" and pct is not None:
             right = (f'<span class="res"><b>{_pct(pct)}</b><span class="mbar"><i style="width:{float(pct):.1f}%"></i></span></span>')
@@ -797,6 +887,12 @@ def _panel(m: Mapping[str, Any], aud: str, ids: _Ids) -> str:
         if tiles:
             parts.append(_band(tiles))
             tiles.clear()
+            n = int(g.get("discord") or 0)
+            if n and not any("dnote" in x for x in parts):
+                parts.append(
+                    f'<p class="dnote rv">{DISCORD_SVG}<span><b>{n} {people_word(n)} {plural(n, "pisała", "pisały", "pisało")} na Discordzie.</b> '
+                    f'Dla {plural(n, "niej", "nich", "nich")} znamy tylko wynik i czas, dlatego sekcje o pytaniach i przepisach '
+                    f'liczą wyłącznie arkusze z BAZA.</span></p>')
 
     for key in m["page"]["sections"]:
         if key in NEEDS_RESULTS and not g["finished"]:
@@ -970,7 +1066,28 @@ h2{font-family:var(--voice);font-size:25px;line-height:1.3}
 .band.n3 .tile:first-child{grid-column:1 / -1}
 .tile{container-type:inline-size;position:relative;background:var(--card);border:1px solid var(--line);border-radius:22px;padding:14px 14px 13px;min-width:0;cursor:pointer;box-shadow:0 12px 30px -20px var(--glow);-webkit-tap-highlight-color:transparent;transition:transform .2s var(--ease)}
 .tile:active{transform:scale(.97)}
-.tg{display:block;width:44px;height:44px;margin-bottom:8px;fill:none}
+.tg{display:block;width:56px;height:42px;margin-bottom:6px;fill:none;flex:0 0 auto}
+.tin{display:flex;flex-direction:column;min-width:0}
+.tb{min-width:0}
+@container (min-width:186px){.tin{flex-direction:row;align-items:center;gap:13px}.tin .tg{margin-bottom:0;width:68px;height:51px}.tin .tb{flex:1 1 auto}.tin .tv .num{font-size:min(32px,11.5cqi)}.tin .tv{min-height:0}}
+.tg .ndl{stroke:var(--ink);stroke-width:2.2;stroke-linecap:round}
+.tg .hub{fill:var(--ink)}
+.tg .chk{stroke:var(--pass);stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round;fill:none}
+.tg .tick2{stroke:var(--soft);stroke-width:1.3;stroke-linecap:round;opacity:.75;fill:none}
+.tg .btnk{fill:var(--soft)}
+.tg .sd:not(.on){fill:var(--track)}
+.js .band:not(.in) .sd.on{opacity:.12}
+.js .band.in .sd.on{transition:opacity .45s var(--out);transition-delay:calc(var(--k) * 22ms + .15s)}
+.dc{width:16px;height:16px;flex:0 0 auto}
+.dtag{display:inline-flex;align-items:center;gap:4px;font-weight:600;cursor:help}
+.dnote{display:flex;align-items:flex-start;gap:10px;margin:12px 0 0;padding:11px 14px;border-radius:16px;background:var(--card);border:1px solid var(--line);color:var(--soft);font-size:13.5px;line-height:1.45}
+.dnote .dc{width:20px;height:20px;margin-top:1px}
+.dnote b{color:var(--ink);font-weight:600}
+.rtxt small{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin-top:2px}
+.rpool{padding:1px 9px;border-radius:999px;background:var(--track);font-size:12px;cursor:help}
+[data-tip]{cursor:help}
+.sw.multi .tk b{font-size:8.5px;letter-spacing:0}
+@media (max-width:699px){.sw.multi .tk b{display:none}}
 .tg .trk{stroke:var(--track);stroke-width:5;fill:none}
 .tg .arc{stroke-width:5;stroke-linecap:round;fill:none}
 .tg.pass .arc{stroke:var(--pass)}
@@ -1027,6 +1144,7 @@ button.sw-n{text-decoration:underline;text-decoration-color:var(--line);text-und
 .tip b{display:block;font-size:14px;line-height:1.3}
 .tip small{display:block;font-size:12.5px;opacity:.82;line-height:1.35}
 .tip .st{font-weight:700;opacity:1}
+.tip .nt{font-size:13px;line-height:1.4;padding-left:4px}
 .tip .st.ok{color:#7EE2AE}.tip .st.lo{color:#F3C4A8}
 
 /* Przepisy */
@@ -1240,8 +1358,8 @@ button.sw-n{text-decoration:underline;text-decoration-color:var(--line);text-und
   .band.n3 .tile:first-child{grid-column:auto}
   .band.n3{grid-template-columns:repeat(3,1fr)}
   .band.n1{grid-template-columns:1fr}
-  .tile{padding:20px 20px 18px}
-  .tile .tg{width:52px;height:52px;margin-bottom:10px}
+  .tile{padding:16px 18px 15px}
+  .tk{max-width:38px}
   .tv .num{font-size:38px;font-size:min(38px,19cqi)}
   .sec{padding:28px 32px;margin-top:18px}
   .hist .sw,.hist .sw-leg,.hist .hist-cap{max-width:820px;margin-left:auto;margin-right:auto}
@@ -1388,7 +1506,18 @@ JS = r"""
     if(fine){tk.addEventListener('mouseenter',function(){showTip(tk)});tk.addEventListener('mouseleave',hideTip)}
     tk.addEventListener('focus',function(){showTip(tk)});tk.addEventListener('blur',hideTip);
   });
-  d.addEventListener('click',function(e){if(cur&&!e.target.closest('.tk'))hideTip()});
+  function showNote(el){
+    if(cur)cur.classList.remove('on');cur=el;
+    tip.innerHTML='<span class="nt"></span>';$('.nt',tip).textContent=el.getAttribute('data-tip');
+    var r=el.getBoundingClientRect(),w=tip.offsetWidth,hh=tip.offsetHeight,vw=root.clientWidth;
+    var x=Math.max(8,Math.min(vw-w-8,r.left+r.width/2-w/2)),y=r.top-hh-10;if(y<8)y=r.bottom+10;
+    tip.style.left=x+'px';tip.style.top=y+'px';tip.classList.add('on');
+  }
+  $$('[data-tip]').forEach(function(el){
+    if(fine){el.addEventListener('mouseenter',function(){showNote(el)});el.addEventListener('mouseleave',hideTip)}
+    el.addEventListener('click',function(){if(cur===el){hideTip()}else showNote(el)});
+  });
+  d.addEventListener('click',function(e){if(cur&&!e.target.closest('.tk,[data-tip]'))hideTip()});
   window.addEventListener('scroll',function(){if(cur)hideTip()},{passive:true});
   d.addEventListener('keydown',function(e){if(e.key==='Escape')hideTip()});
 
