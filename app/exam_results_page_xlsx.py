@@ -184,7 +184,8 @@ def render(model: Mapping[str, Any]) -> bytes:
         ws = wb.create_sheet("Najtrudniejsze")
         r = header(ws, "Najtrudniejsze pytania (bez klucza)", 4)
         data = [(q["number"], q["rule_label"], q.get("text") or "", q["rate"], q["total"]) for q in g["hardest"]]
-        table(ws, r, ["Pytanie", "Przepis", "Treść", "Poprawnych", "Odpowiedzi"], data, [10, 34, 80, 12, 12],
+        # Pytania są losowane z puli: ile osób grupy dostało to pytanie w arkuszu.
+        table(ws, r, ["Pytanie", "Przepis", "Treść", "Poprawnych", "Osoby z tym pytaniem"], data, [10, 34, 80, 12, 20],
               [None, None, None, "0%", None])
 
     # --- Nie przystąpili -------------------------------------------------------

@@ -261,7 +261,7 @@ async def preview_export(exam_id: str, body: ExportBody, who: S.Who = Depends(_w
         raise HTTPException(error.status, detail={"code": error.code, "message": error.message})
     from app import exam_report_service as RS
 
-    model = await _run(RS.page_model(st, who, exam_id, page))
+    model = await _run(RS.preview_model(st, who, exam_id, page))
     html = await asyncio.to_thread(PH.render, model)
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 

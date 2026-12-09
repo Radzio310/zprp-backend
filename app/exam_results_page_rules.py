@@ -126,7 +126,14 @@ def clean_page(raw: Any, *, public: bool = False) -> Dict[str, Any]:
             ordered.append(s)
     if not ordered:
         raise _bad("Zaznacz co najmniej jedną sekcję - pusta strona nikomu się nie przyda.")
-    return {"audience": audience, "level": level, "theme": theme, "sections": ordered}
+    out: Dict[str, Any] = {"audience": audience, "level": level, "theme": theme, "sections": ordered}
+    # Pole opcjonalne (09.12.2026): zdjęcia osób na stronie publicznej i w podglądzie. Brak = domyślnie tak
+    # (o ile poziom jawności pokazuje osoby); pole trafia do `page` tylko, gdy komisja je wysłała.
+    if raw.get("photos") is not None:
+        if not isinstance(raw.get("photos"), bool):
+            raise _bad("Zdjęcia: tak albo nie (true/false).")
+        out["photos"] = raw["photos"]
+    return out
 
 
 def legacy_page(raw: Mapping[str, Any]) -> Dict[str, Any]:
@@ -171,7 +178,9 @@ def _r(v: Any, digits: int = 2) -> Optional[float]:
 
 
 def _question_rates(best: Sequence[Mapping[str, Any]], qmeta: Mapping[str, Mapping[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """qid -> {points, max, total} z wierszy pytań najlepszych podejść (bez unieważnionych)."""
+    """qid -> {points, max, total, picks} z wierszy pytań najlepszych podejść (bez unieważnionych).
+    `total` = ile osób grupy miało to pytanie w arkuszu (pytania losowane z puli), `picks` = klucz -> ile osób
+    wybrało tę odpowiedź (z `selected`, gdy raport je niesie)."""
     out: Dict[str, Dict[str, Any]] = {}
     for a in best:
         for row in a.get("questions") or []:
@@ -179,7 +188,7 @@ def _question_rates(best: Sequence[Mapping[str, Any]], qmeta: Mapping[str, Mappi
             meta = qmeta.get(qid)
             if not meta or row.get("voided") or meta.get("voided"):
                 continue
-            g = out.setdefault(qid, {"points": 0.0, "max": 0.0, "total": 0})
+            g = out.setdefault(qid, {"points": 0.0, "max": 0.0, "total": 0, "picks": {}, "seen": 0})
             mx = row.get("max")
             mx = 1.0 if mx is None else float(mx)
             pts = row.get("points")
@@ -188,6 +197,10 @@ def _question_rates(best: Sequence[Mapping[str, Any]], qmeta: Mapping[str, Mappi
             g["points"] += float(pts)
             g["max"] += mx
             g["total"] += 1
+            if "selected" in row:
+                g["seen"] += 1
+                for key in dict.fromkeys(str(k) for k in row.get("selected") or []):
+                    g["picks"][key] = g["picks"].get(key, 0) + 1
     return out
 
 
@@ -231,18 +244,63 @@ def _rules(rates: Mapping[str, Mapping[str, Any]], qmeta: Mapping[str, Mapping[s
     return out
 
 
-def _hardest(rates: Mapping[str, Mapping[str, Any]], qmeta: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
-    """Najtrudniejsze pytania grupy: treść, przepis, skuteczność. NIGDY klucz ani rozkład odpowiedzi."""
+LETTERS = "ABCDEFGHIJ"
+
+
+def _answers(q: Mapping[str, Any], picks: Optional[Mapping[str, int]], seen: int) -> Optional[List[Dict[str, Any]]]:
+    """Odpowiedzi pytania po zakończeniu egzaminu: litera wg kolejności w banku, treść, czy poprawna,
+    jaka część osób z tym pytaniem ją wybrała (`share`, None = nie wiemy). Bez treści odpowiedzi = None."""
+    answers = q.get("answers") or []
+    if not answers:
+        return None
+    correct = {str(k) for k in q.get("correct_keys") or []}
+    out = []
+    for i, a in enumerate(answers):
+        key = str(a.get("key"))
+        share = None
+        if picks is not None and seen:
+            share = round(picks.get(key, 0) / seen, 4)
+        out.append({"key": key, "letter": LETTERS[i] if i < len(LETTERS) else str(i + 1), "text": a.get("text"),
+                    "correct": key in correct, "share": share})
+    return out
+
+
+def _hardest(rates: Mapping[str, Mapping[str, Any]], qmeta: Mapping[str, Mapping[str, Any]], reveal: bool) -> List[Dict[str, Any]]:
+    """Najtrudniejsze pytania grupy: treść, przepis, skuteczność, ile osób miało pytanie (`total`).
+    Klucz i rozkład wyborów (`answers`) TYLKO po zakończeniu egzaminu (`reveal`); wcześniej pola nie ma."""
     rows = []
     for qid, r in rates.items():
         if not r["max"]:
             continue
         q = qmeta[qid]
-        rows.append({"number": q.get("number"), "rule": q.get("rule"), "rule_label": R.rule_label(q.get("rule")),
-                     "text": q.get("text"), "multi": bool(q.get("multi")), "rate": round(r["points"] / r["max"], 4),
-                     "total": r["total"]})
+        row = {"number": q.get("number"), "rule": q.get("rule"), "rule_label": R.rule_label(q.get("rule")),
+               "text": q.get("text"), "multi": bool(q.get("multi")), "rate": round(r["points"] / r["max"], 4),
+               "total": r["total"]}
+        if reveal:
+            row["answers"] = _answers(q, r.get("picks") if r.get("seen") else None, r.get("seen") or 0)
+        rows.append(row)
     rows.sort(key=lambda q: (q["rate"], number_key(q["number"])))
     return rows[:HARDEST_LIMIT]
+
+
+def _swarm(best: Sequence[Mapping[str, Any]], level: str, photos: Mapping[str, str]) -> List[List[Dict[str, Any]]]:
+    """Rozkład „każda kropka to osoba”: 10 przedziałów po 10%, w każdym osoby od najniższego wyniku.
+    Pola z jawnej listy poziomu: `names` osoba z wynikiem; `stats` sam wynik bez osoby; `names_nopct`
+    i `initials` tylko znak zaliczenia (nazwisko lub inicjały przy przedziale zdradziłyby wynik)."""
+    bins: List[List[Dict[str, Any]]] = [[] for _ in range(10)]
+    for a in sorted(best, key=lambda a: (float(a.get("percent") or 0), str(a.get("judge_name") or "").lower())):
+        p = float(a.get("percent") or 0)
+        tok: Dict[str, Any] = {"passed": bool(a.get("passed"))}
+        if level == "names":
+            name = str(a.get("judge_name") or "").strip() or "?"
+            tok.update(name=name, initials=initials(name), percent=_r(p), points=_r(a.get("points")), max=_r(a.get("max")))
+            photo = photos.get(str(a.get("judge_id")))
+            if photo:
+                tok["photo"] = photo
+        elif level == "stats":
+            tok["percent"] = _r(p)
+        bins[min(9, max(0, int(p // 10)))].append(tok)
+    return bins
 
 
 def _person(r: Mapping[str, Any], level: str, *, show_province: bool, photo: Optional[str]) -> Dict[str, Any]:
@@ -264,7 +322,7 @@ def _person(r: Mapping[str, Any], level: str, *, show_province: bool, photo: Opt
 
 
 def _group(report: Mapping[str, Any], audience: str, page: Mapping[str, Any], qmeta: Mapping[str, Mapping[str, Any]], *,
-           public: bool, photos: Mapping[str, str], show_province: bool) -> Dict[str, Any]:
+           public: bool, photos: Mapping[str, str], show_province: bool, reveal: bool = False) -> Dict[str, Any]:
     level = page["level"]
     sections = page["sections"]
     exact = level in ("names", "stats")
@@ -283,6 +341,7 @@ def _group(report: Mapping[str, Any], audience: str, page: Mapping[str, Any], qm
         "best_percent": s["best_percent"] if exact else None,
         "avg_duration_s": s["avg_duration_s"], "histogram": list(s["histogram_10pct"]),
         "dots": sorted((_r(a["percent"]) for a in best), reverse=True) if exact else None,
+        "swarm": _swarm(best, level, photos if level in ("names", "names_nopct") else {}),
         "rules": None, "hardest": None, "ranking": None, "missing": None, "missing_count": None, "integrity": None,
     }
     if scored:
@@ -290,7 +349,7 @@ def _group(report: Mapping[str, Any], audience: str, page: Mapping[str, Any], qm
         if "rules" in sections:
             group["rules"] = _rules(rates, qmeta)
         if "hardest" in sections:
-            group["hardest"] = _hardest(rates, qmeta)
+            group["hardest"] = _hardest(rates, qmeta, reveal)
     elif audience == "all":
         # Raport bez wierszy pytań (stary serwer, testy): liczby z całego raportu - tylko dla „Wszyscy”.
         if "rules" in sections:
@@ -299,9 +358,16 @@ def _group(report: Mapping[str, Any], audience: str, page: Mapping[str, Any], qm
                                "worst": {"number": w["worst"]["number"], "rate": w["worst"]["correct_rate"]} if w.get("worst") else None}
                               for w in R.weakest_rules(report.get("questions") or [], limit=0)]
         if "hardest" in sections:
-            group["hardest"] = [{"number": q.get("number"), "rule": q.get("rule"), "rule_label": R.rule_label(q.get("rule")),
-                                 "text": q.get("text"), "multi": bool(q.get("multi")), "rate": _r(q.get("correct_rate"), 4),
-                                 "total": int(q.get("total") or 0)} for q in R.hardest_questions(report.get("questions") or [])]
+            group["hardest"] = []
+            for q in R.hardest_questions(report.get("questions") or []):
+                row = {"number": q.get("number"), "rule": q.get("rule"), "rule_label": R.rule_label(q.get("rule")),
+                       "text": q.get("text"), "multi": bool(q.get("multi")), "rate": _r(q.get("correct_rate"), 4),
+                       "total": int(q.get("total") or 0)}
+                if reveal:
+                    dist = q.get("distribution") or {}
+                    seen = int(q.get("total") or 0)
+                    row["answers"] = _answers(q, {str(k): int(v or 0) for k, v in dist.items()} if dist else None, seen)
+                group["hardest"].append(row)
     if "ranking" in sections and level != "stats":
         group["ranking"] = [_person(r, level, show_province=show_province,
                                     photo=photos.get(str(r.get("judge_id"))) if level != "initials" else None)
@@ -318,6 +384,9 @@ def _group(report: Mapping[str, Any], audience: str, page: Mapping[str, Any], qm
                     row["name"] = name
                     if show_province:
                         row["province"] = m.get("province")
+                    photo = photos.get(str(m.get("judge_id")))
+                    if photo:
+                        row["photo"] = photo
                 rows.append(row)
             group["missing"] = rows
     if "integrity" in sections and not public:
@@ -350,9 +419,11 @@ def build_model(report: Mapping[str, Any], page: Mapping[str, Any], *, public: b
     # Okręg przy osobie tylko, gdy na liście jest więcej niż jeden (egzamin krajowy bez wycinka).
     show_province = len(provinces) > 1
     qmeta = {q["qid"]: q for q in report.get("questions") or [] if q.get("qid")}
+    reveal = answers_open(report)
     audiences = list(AUDIENCES) if has_voluntary else ["due"]
     default = page["audience"] if has_voluntary else "due"
-    groups = {aud: _group(report, aud, page, qmeta, public=public, photos=photos or {}, show_province=show_province)
+    groups = {aud: _group(report, aud, page, qmeta, public=public, photos=photos or {}, show_province=show_province,
+                          reveal=reveal)
               for aud in audiences}
     if not has_voluntary:
         groups["due"]["label"] = "Wszyscy"
@@ -370,6 +441,8 @@ def build_model(report: Mapping[str, Any], page: Mapping[str, Any], *, public: b
             "state": exam.get("state"), "question_count": exam.get("question_count"),
             "time_total_min": exam.get("time_total_min"),
             "pass_percent": s.get("pass_percent") if s.get("pass_percent") is not None else exam.get("pass_percent"),
+            #: Klucz i rozkład wyborów najtrudniejszych pytań są na stronie dopiero po zakończeniu egzaminu.
+            "answers_open": reveal,
         },
         "attendance": {
             "invited": int(s.get("invited") or 0), "attended": int(s.get("people") or 0),
@@ -386,6 +459,24 @@ def build_model(report: Mapping[str, Any], page: Mapping[str, Any], *, public: b
         "default": default,
         "groups": groups,
     }
+
+
+def answers_open(report: Mapping[str, Any]) -> bool:
+    """Egzamin zakończony: okno zamknięte i nikt już nie pisze (decyzja właściciela 09.12.2026).
+    Dopiero wtedy strona niesie poprawne odpowiedzi i rozkład wyborów."""
+    if (report.get("exam") or {}).get("state") != "closed":
+        return False
+    return not any(a.get("status") == "in_progress" for a in report.get("attempts") or [])
+
+
+def public_photos(page: Mapping[str, Any], link_photos: Optional[bool] = None, *, from_page: bool = True) -> bool:
+    """Czy pokazać zdjęcia osób: poziom z nazwiskami i `page.photos` (brak = tak). Link bez `page`
+    (stara aplikacja) decyduje starym polem `photos`."""
+    if page.get("level") not in ("names", "names_nopct"):
+        return False
+    if "photos" in page:
+        return bool(page["photos"])
+    return True if from_page else bool(link_photos)
 
 
 def ranking_names(model: Mapping[str, Any]) -> Iterable[str]:

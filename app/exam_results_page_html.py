@@ -6,13 +6,16 @@ Wejście: model z `exam_results_page_rules.build_model` (już przycięty do jawn
 Wyjście: samowystarczalny napis HTML - czcionki (Fontastique PL głos, Geist treść, podzbiór
 polskich znaków), herb i logo jako data URI, wykresy inline SVG, zero CDN.
 
-Układ: najpierw telefon (jedna kolumna), od 900 px szerzej. Trzy grupy (zobowiązani /
-wszyscy / dodatkowi) są wyrenderowane po stronie serwera jako osobne panele; lekki JS tylko
-przełącza panel, liczy w górę, odsłania wykresy i obsługuje listę (szukaj, sortuj, filtruj).
-Bez JS i w druku (weasyprint, @media print) widać panel `page.audience`.
+Układ (09.12.2026, druga runda): najpierw telefon, od 900 px szerzej. Nagłówek w barwach okręgu
+(gradient z herbu, herb, chipy z ikonami), kafle liczb z pierścieniami, rozkład „każda kropka to osoba”
+z dymkiem, najtrudniejsze pytania jako slajdy z „Sprawdź się” (klucz tylko po zakończeniu egzaminu).
+Trzy grupy (zobowiązani / wszyscy / dodatkowi) są wyrenderowane na serwerze jako osobne panele; lekki
+JS przełącza panel, liczy w górę, odsłania wykresy, prowadzi slajdy i listę.
+Bez JS i w druku (weasyprint, @media print) widać panel `page.audience`, pytania jedno pod drugim.
 
-Ruch: tylko transform i opacity (wyjątek: łuk pierścienia - stroke-dashoffset, rysowania
-łuku nie da się zrobić transformem). Krzywe bez przestrzału. `prefers-reduced-motion` = zero ruchu.
+Ruch: tylko transform i opacity (wyjątek: łuki pierścieni kafli - stroke-dashoffset, rysowania
+łuku nie da się zrobić transformem). Krzywe bez przestrzału, nic w pętli: życie w spoczynku to rzadkie,
+losowe pojedyncze ruchy. `prefers-reduced-motion` = zero ruchu.
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ import logging
 from datetime import datetime
 from functools import lru_cache
 from html import escape
-from math import pi
+from math import ceil, cos, pi, sin, sqrt
 from pathlib import Path
 from string import Template
 from typing import Any, Dict, Mapping, Optional, Sequence
@@ -163,43 +166,101 @@ def crest_uri(exam: Mapping[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _rgba(hex_: str, a: float) -> str:
+    h = hex_.lstrip("#")
+    return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{a})"
+
+
+def _ink_on(colors: Sequence[str]) -> str:
+    """Biel albo czerń - ta, która ma lepszy NAJGORSZY kontrast ze wszystkimi barwami (ikona na gradiencie)."""
+    from app.exam_print_theme import contrast
+
+    white = min(contrast("#FFFFFF", c) for c in colors)
+    black = min(contrast("#111111", c) for c in colors)
+    return "#FFFFFF" if white >= black else "#111111"
+
+
+def _toward(color: str, ink: str, surface: str, minimum: float) -> str:
+    """`color` przesuwany ku bieli/czerni (przeciwnie do `ink`), aż `ink` ma na nim kontrast `minimum`."""
+    from app.exam_print_theme import contrast, luminance, mix
+
+    target = "#000000" if luminance(ink) > 0.4 else "#FFFFFF"
+    for t in (0.0, 0.15, 0.3, 0.45, 0.6, 0.75):
+        c = mix(color, target, t)
+        if contrast(ink, c) >= minimum:
+            return c
+    return mix(color, target, 0.9)
+
+
+def _title_tint(bright: str, surface: str) -> str:
+    """Koniec gradientu tytułu: jasna barwa herbu rozbielona tak, by na tle bohatera miała co najmniej 3,4:1."""
+    from app.exam_print_theme import contrast, mix
+
+    for t in (0.38, 0.5, 0.62, 0.74, 0.86):
+        c = mix(bright, "#FFFFFF", t)
+        if contrast(c, surface) >= 3.4:
+            return c
+    return "#FFFFFF"
+
+
 def palette(theme: str, exam: Mapping[str, Any]) -> Dict[str, Any]:
-    """Barwy strony: `light` (zawsze), `dark` (tylko barwy okręgu - ciemny tryb telefonu na ekranie)."""
+    """Barwy strony: `light` (zawsze), `dark` (tylko barwy okręgu - ciemny tryb telefonu na ekranie).
+
+    Klucze: tło i karty, tusz, akcent (`accent`, `accent2`), gradient liczb na karcie (`g1` -> `g2`),
+    bohater (tło `hero1/hero2`, światła `hglow1/hglow2`, gradient tytułu `ht1` -> `ht2`), chipy nagłówka
+    (`chip_bg`, `chip_line`, `chip_ink`, ikona `ic1/ic2` z tuszem `on_ic`)."""
     from app import exam_live_brand as BR
-    from app.exam_print_theme import mix, readable, luminance
+    from app.exam_print_theme import luminance, mix, readable
 
     if theme == "elegant":
-        light = {"bg": "#FBF6EC", "card": "#FFFDF8", "ink": "#2B2118", "soft": "#76664F", "line": "#E8DCC4",
-                 "accent": "#94702C", "accent2": "#B8924A", "pass": "#2E7D57", "fail": "#9A7B66", "warn": "#B9781A",
-                 "track": "#F1E7D4", "hero1": "#F4EBDA", "hero2": "#E6D3AE", "hero_ink": "#2B2118",
-                 "hero_soft": "#6F5F4C", "sash1": "#A8823A", "sash2": "#D9BE84", "on_accent": "#FFFFFF",
-                 "glow": "rgba(168,130,58,.18)"}
+        light = {"bg": "#FBF6EC", "bg2": "#F3E7CF", "card": "#FFFDF8", "ink": "#2B2118", "soft": "#6F604B", "line": "#E8DCC4",
+                 "accent": "#8A6626", "accent2": "#A0452E", "g1": "#8A6626", "g2": "#A0452E",
+                 "pass": "#2E7D57", "fail": "#9A7B66", "warn": "#B9781A", "track": "#F1E7D4",
+                 "hero1": "#FFF9EE", "hero2": "#EBD9B4", "hglow1": "rgba(212,170,92,.55)", "hglow2": "rgba(160,69,46,.16)",
+                 "hero_ink": "#2B2118", "hero_soft": "#5E4F3C", "ht1": "#2B2118", "ht2": "#8A5A1E",
+                 "chip_bg": "rgba(255,253,248,.72)", "chip_line": "rgba(43,33,24,.14)", "chip_ink": "#2B2118",
+                 "ic1": "#B8924A", "ic2": "#8A6626", "on_ic": "#FFFFFF", "on_accent": "#FFFFFF",
+                 "glow": "rgba(138,102,38,.16)"}
         return {"light": light, "dark": None, "serif": True, "dark_only": False}
     if theme == "premium":
-        light = {"bg": "#0B0D11", "card": "#14171D", "ink": "#EEF1F6", "soft": "#98A1AF", "line": "#242934",
-                 "accent": "#7FB2E8", "accent2": "#69E6AA", "pass": "#69E6AA", "fail": "#B9A193", "warn": "#F2C14E",
-                 "track": "#1D212A", "hero1": "#0E1118", "hero2": "#1A2230", "hero_ink": "#EEF1F6",
-                 "hero_soft": "#A3ACBA", "sash1": "#7FB2E8", "sash2": "#69E6AA", "on_accent": "#0B0D11",
-                 "glow": "rgba(127,178,232,.28)"}
+        light = {"bg": "#0B0D11", "bg2": "#10151F", "card": "#14171D", "ink": "#EEF1F6", "soft": "#A3ACBA", "line": "#262B36",
+                 "accent": "#7FB2E8", "accent2": "#69E6AA", "g1": "#8EC1F5", "g2": "#69E6AA",
+                 "pass": "#69E6AA", "fail": "#C2AC9E", "warn": "#F2C14E", "track": "#1F2430",
+                 "hero1": "#0D1119", "hero2": "#141C2B", "hglow1": "rgba(127,178,232,.38)", "hglow2": "rgba(105,230,170,.22)",
+                 "hero_ink": "#EEF1F6", "hero_soft": "#B4BCC9", "ht1": "#FFFFFF", "ht2": "#9CC8F5",
+                 "chip_bg": "rgba(8,10,14,.45)", "chip_line": "rgba(255,255,255,.16)", "chip_ink": "#EEF1F6",
+                 "ic1": "#7FB2E8", "ic2": "#69E6AA", "on_ic": "#0B0D11", "on_accent": "#0B0D11",
+                 "glow": "rgba(0,0,0,.45)"}
         return {"light": light, "dark": None, "serif": False, "dark_only": True}
     pal = BR.palette_for(exam.get("scope"), exam.get("province"))
     p1, p2 = pal["primary"], pal["secondary"]
     if p1 == p2:
         p2 = mix(p1, "#000000", 0.35)
     accent = readable(p1, "#FFFFFF", "#B8322A", 4.2)
-    light = {"bg": mix(p1, "#F7F6F4", 0.93), "card": "#FFFFFF", "ink": "#16171B", "soft": "#5E616A",
-             "line": mix(p1, "#E4E4E7", 0.86), "accent": accent, "accent2": readable(p2, "#FFFFFF", accent, 3.0),
-             "pass": "#1F8A55", "fail": "#8C8580", "warn": "#B97714", "track": mix(p1, "#FFFFFF", 0.87),
-             "hero1": mix(p1, "#07080B", 0.80), "hero2": mix(p2, "#07080B", 0.84), "hero_ink": "#FFFFFF",
-             "hero_soft": "rgba(255,255,255,.76)", "sash1": p1, "sash2": p2,
-             "on_accent": "#FFFFFF" if luminance(accent) < 0.4 else "#111111",
-             "glow": "rgba(0,0,0,.10)"}
+    accent2 = readable(p2, "#FFFFFF", accent, 3.4)
+    deep, bright = (p1, p2) if luminance(p1) <= luminance(p2) else (p2, p1)
+    g2 = accent2 if accent2 != accent else mix(accent, "#000000", 0.3)
+    light = {"bg": mix(p1, "#F7F6F4", 0.92), "bg2": mix(p1, "#F7F6F4", 0.78), "card": "#FFFFFF", "ink": "#16171B",
+             "soft": "#565961", "line": mix(p1, "#E4E4E7", 0.84), "accent": accent, "accent2": accent2,
+             "g1": accent, "g2": g2, "pass": "#1F8A55", "fail": "#8C8580", "warn": "#B97714",
+             "track": mix(p1, "#FFFFFF", 0.86),
+             # Tło bohatera z ciemniejszej barwy herbu (biel na niej czytelna), światło z jaśniejszej.
+             "hero1": mix(deep, "#06070A", 0.38), "hero2": mix(deep, "#06070A", 0.72),
+             "hglow1": _rgba(bright, 0.5), "hglow2": _rgba(mix(deep, "#FFFFFF", 0.2), 0.55), "hero_ink": "#FFFFFF",
+             "hero_soft": "rgba(255,255,255,.86)", "ht1": "#FFFFFF",
+             "ht2": _title_tint(bright, mix(mix(deep, "#06070A", 0.38), mix(deep, "#FFFFFF", 0.2), 0.55)),
+             "chip_bg": "rgba(6,7,10,.36)", "chip_line": "rgba(255,255,255,.2)", "chip_ink": "#FFFFFF",
+             "ic1": _toward(p1, _ink_on([p1, p2]), p1, 3.2), "ic2": _toward(p2, _ink_on([p1, p2]), p2, 3.2),
+             "on_ic": _ink_on([p1, p2]),
+             "on_accent": "#FFFFFF" if luminance(accent) < 0.4 else "#111111", "glow": "rgba(0,0,0,.10)"}
     dcard = "#17191E"
     daccent = readable(p1, dcard, "#FFFFFF", 4.2)
-    dark = {"bg": "#0E0F12", "card": dcard, "ink": "#EEF0F3", "soft": "#9CA1AA", "line": "#282B31",
-            "accent": daccent, "accent2": readable(p2, dcard, daccent, 3.0), "pass": "#5DD39B", "fail": "#A39C96",
-            "warn": "#F2C14E", "track": "#24272D", "on_accent": "#111111" if luminance(daccent) > 0.35 else "#FFFFFF",
-            "glow": "rgba(0,0,0,.4)"}
+    daccent2 = readable(p2, dcard, daccent, 3.4)
+    dark = {"bg": "#0E0F12", "bg2": mix(p1, "#0E0F12", 0.86), "card": dcard, "ink": "#EEF0F3", "soft": "#A4A9B2",
+            "line": "#2A2D33", "accent": daccent, "accent2": daccent2, "g1": readable(mix(p1, "#FFFFFF", 0.15), dcard, "#FFFFFF", 4.5),
+            "g2": daccent2 if daccent2 != daccent else mix(daccent, "#FFFFFF", 0.35),
+            "pass": "#5DD39B", "fail": "#A39C96", "warn": "#F2C14E", "track": "#25282E",
+            "on_accent": "#111111" if luminance(daccent) > 0.35 else "#FFFFFF", "glow": "rgba(0,0,0,.4)"}
     return {"light": light, "dark": dark, "serif": False, "dark_only": False}
 
 
@@ -208,83 +269,82 @@ def _vars(c: Mapping[str, Any]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Wykresy
+# Grafika
 # ---------------------------------------------------------------------------
 
+ICONS = {
+    "date": '<rect x="3" y="4.5" width="14" height="12.5" rx="3"/><path d="M3 8.5h14M7 2.5v4M13 2.5v4"/>',
+    "questions": '<rect x="4" y="2.5" width="12" height="15" rx="2.5"/><path d="M7 7h6M7 10.5h6M7 14h3.5"/>',
+    "time": '<circle cx="10" cy="10" r="7.2"/><path d="M10 6v4.3l2.8 1.8"/>',
+    "pass": '<circle cx="10" cy="10" r="7.2"/><circle cx="10" cy="10" r="3.4"/><circle cx="10" cy="10" r=".8" class="f"/>',
+    "lock": '<rect x="4" y="9" width="12" height="8.5" rx="2.5"/><path d="M7 9V6.6a3 3 0 0 1 6 0V9"/>',
+    "arrow": '<path d="M4 10h11M11 5.5l4.5 4.5-4.5 4.5"/>',
+    "back": '<path d="M16 10H5M9 5.5L4.5 10 9 14.5"/>',
+    "eye": '<path d="M2.5 10s2.8-5 7.5-5 7.5 5 7.5 5-2.8 5-7.5 5-7.5-5-7.5-5z"/><circle cx="10" cy="10" r="2.3"/>',
+    "check": '<path d="M5 10.5l3.2 3.2L15 7"/>',
+    "cross": '<path d="M6.5 6.5l7 7M13.5 6.5l-7 7"/>',
+}
 
-def ring_svg(rate: Optional[float], size: int = 168) -> str:
-    c = size / 2
-    r = size * 0.41
-    w = size * 0.085
+
+def _icon(name: str, cls: str = "i") -> str:
+    return f'<svg class="{cls}" viewBox="0 0 20 20" aria-hidden="true">{ICONS[name]}</svg>'
+
+
+class _Ids:
+    """Unikalne identyfikatory gradientów SVG w obrębie jednej strony (trzy panele = trzy komplety)."""
+
+    def __init__(self) -> None:
+        self.n = 0
+
+    def __call__(self) -> str:
+        self.n += 1
+        return f"g{self.n}"
+
+
+def _grad(uid: str, a: str = "g1", b: str = "g2") -> str:
+    return (f'<defs><linearGradient id="{uid}" x1="0" y1="0" x2="1" y2="1">'
+            f'<stop offset="0" class="s-{a}"/><stop offset="1" class="s-{b}"/></linearGradient></defs>')
+
+
+def ring_svg(rate: Optional[float], uid: str, *, tone: str = "acc", ticks: int = 0) -> str:
+    """Mały pierścień kafla (48 px). Łuk rysuje stroke-dashoffset (atrybut SVG): transform nie umie „dorysować” łuku."""
+    r = 19.0
     circ = 2 * pi * r
     value = 0.0 if rate is None else max(0.0, min(1.0, float(rate)))
     off = circ * (1 - value)
-    # Łuk rysuje stroke-dashoffset (atrybut SVG) - transform nie umie „dorysować” łuku.
-    return (f'<svg class="ring-svg" viewBox="0 0 {size} {size}" width="{size}" height="{size}" aria-hidden="true">'
-            f'<circle cx="{c}" cy="{c}" r="{r:.2f}" class="ring-track" stroke-width="{w:.2f}" fill="none"/>'
-            f'<circle cx="{c}" cy="{c}" r="{r:.2f}" class="ring-arc" stroke-width="{w:.2f}" fill="none" '
-            f'stroke-linecap="round" stroke-dasharray="{circ:.2f}" stroke-dashoffset="{off:.2f}" '
-            f'data-off="{off:.2f}" data-circ="{circ:.2f}" transform="rotate(-90 {c} {c})"/></svg>')
+    marks = ""
+    if ticks:
+        marks = "".join(
+            f'<line x1="24" y1="9.5" x2="24" y2="12" class="tick" transform="rotate({i * 360 / ticks:.1f} 24 24)"/>'
+            for i in range(ticks))
+    stroke = f'url(#{uid})' if tone == "acc" else ""
+    sattr = f' stroke="{stroke}"' if stroke else ""
+    return (f'<svg class="tg {tone}" viewBox="0 0 48 48" aria-hidden="true">{_grad(uid) if tone == "acc" else ""}'
+            f'<circle cx="24" cy="24" r="{r}" class="trk"/>'
+            f'<circle cx="24" cy="24" r="{r}" class="arc"{sattr} stroke-dasharray="{circ:.2f}" stroke-dashoffset="{off:.2f}" '
+            f'style="--circ:{circ:.2f};--off:{off:.2f}" transform="rotate(-90 24 24)"/>{marks}</svg>')
 
 
-def histogram_svg(hist: Sequence[int], pass_percent: Optional[float], clickable: bool) -> str:
-    W, H, top, bottom = 600, 210, 26, 30
-    inner = H - top - bottom
-    peak = max(1, max(hist or [0]))
-    bw = W / 10
-    parts = [f'<svg class="hist-svg" viewBox="0 0 {W} {H}" role="img" '
-             f'aria-label="Rozkład wyników w przedziałach co 10 punktów procentowych">']
-    for i in range(1, 4):
-        y = top + inner * i / 4
-        parts.append(f'<line x1="0" x2="{W}" y1="{y:.1f}" y2="{y:.1f}" class="grid"/>')
-    pp = float(pass_percent) if pass_percent is not None else None
-    for i, n in enumerate(hist):
-        lo, hi = i * 10, i * 10 + 10
-        tone = "ok" if pp is not None and lo >= pp else "lo" if pp is not None and hi <= pp else "mid"
-        h = inner * n / peak
-        x = i * bw + bw * 0.14
-        y = top + inner - h
-        label = f"{lo}-{hi if i == 9 else hi - 1}%"
-        attrs = f' data-b="{i}" data-n="{n}" data-l="{label}" tabindex="0" role="button"' if clickable else f' data-b="{i}" data-n="{n}" data-l="{label}"'
-        parts.append(f'<g class="bar {tone}"{attrs}><rect class="hit" x="{i * bw:.1f}" y="{top}" width="{bw:.1f}" height="{inner}"/>'
-                     f'<rect class="col" x="{x:.1f}" y="{y:.1f}" width="{bw * 0.72:.1f}" height="{max(h, 0.0):.1f}" rx="6"/>'
-                     f'<text x="{i * bw + bw / 2:.1f}" y="{y - 7:.1f}" class="cnt">{n if n else ""}</text></g>')
-    for i in range(0, 11, 2):
-        parts.append(f'<text x="{min(max(i * bw, 10), W - 12):.1f}" y="{H - 8}" class="ax">{i * 10}</text>')
-    if pp is not None:
-        x = W * pp / 100
-        parts.append(f'<line x1="{x:.1f}" x2="{x:.1f}" y1="{top - 14}" y2="{top + inner}" class="thr"/>'
-                     f'<text x="{min(max(x, 40), W - 40):.1f}" y="{top - 16}" class="thr-l">próg {_num(pp)}%</text>')
-    parts.append("</svg>")
-    return "".join(parts)
-
-
-def dots_svg(dots: Sequence[float], pass_percent: Optional[float]) -> str:
-    """Każda osoba jako kropka na osi 0-100% (dokładne wyniki, tylko przy jawnych procentach)."""
-    if not dots:
-        return ""
-    W, r = 600, 5.2
-    cols: Dict[int, int] = {}
-    pts = []
-    for p in sorted(dots):
-        col = int(round(float(p) / 100 * (W - 2 * r) / (2 * r)))
-        k = cols.get(col, 0)
-        cols[col] = k + 1
-        pts.append((r + col * 2 * r, k, p))
-    rows = max(cols.values())
-    H = int(rows * 2 * r + 2 * r + 4)
-    pp = float(pass_percent) if pass_percent is not None else None
-    out = [f'<svg class="dots-svg" viewBox="0 0 {W} {H}" preserveAspectRatio="xMidYMax meet" aria-hidden="true">']
-    for i, (x, k, p) in enumerate(pts):
-        y = H - r - 2 - k * 2 * r
-        tone = "ok" if pp is not None and p + 1e-9 >= pp else "lo"
-        out.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r - 0.9:.1f}" class="dot {tone}" style="--i:{i % 40}"/>')
-    out.append("</svg>")
-    return "".join(out)
+def gauge_svg(value_pct: Optional[float], pass_pct: Optional[float], uid: str) -> str:
+    """Półkole średniego wyniku z kreską progu (łuk: stroke-dashoffset, jak wyżej)."""
+    r = 19.0
+    length = pi * r
+    v = 0.0 if value_pct is None else max(0.0, min(100.0, float(value_pct))) / 100
+    off = length * (1 - v)
+    tick = ""
+    if pass_pct is not None:
+        a = pi * (1 - max(0.0, min(100.0, float(pass_pct))) / 100)
+        x1, y1 = 24 + (r - 6) * cos(a), 31 - (r - 6) * sin(a)
+        x2, y2 = 24 + (r + 5) * cos(a), 31 - (r + 5) * sin(a)
+        tick = f'<line x1="{x1:.2f}" y1="{y1:.2f}" x2="{x2:.2f}" y2="{y2:.2f}" class="thr"/>'
+    d = f"M{24 - r} 31 A{r} {r} 0 0 1 {24 + r} 31"
+    return (f'<svg class="tg acc" viewBox="0 0 48 48" aria-hidden="true">{_grad(uid)}'
+            f'<path d="{d}" class="trk"/><path d="{d}" class="arc" stroke="url(#{uid})" stroke-dasharray="{length:.2f}" '
+            f'stroke-dashoffset="{off:.2f}" style="--circ:{length:.2f};--off:{off:.2f}"/>{tick}</svg>')
 
 
 # ---------------------------------------------------------------------------
-# Ilustracja stanu pustego
+# Ilustracja stanu pustego (pisze ołówek: tylko na dotknięcie i rzadko w spoczynku, bez pętli)
 # ---------------------------------------------------------------------------
 
 
@@ -294,86 +354,201 @@ EMPTY_SVG = (
     '<g class="lines"><rect x="46" y="32" width="44" height="6" rx="3"/><rect x="46" y="48" width="52" height="6" rx="3"/>'
     '<rect x="46" y="64" width="36" height="6" rx="3"/><rect x="46" y="80" width="48" height="6" rx="3"/></g>'
     '<g class="pencil"><rect x="104" y="40" width="12" height="58" rx="3" transform="rotate(28 110 69)"/>'
-    '<path d="M95 99 l8 13 l3 -15 z" transform="rotate(0)"/></g></svg>'
+    '<path d="M95 99 l8 13 l3 -15 z"/></g></svg>'
 )
 
 
 # ---------------------------------------------------------------------------
-# Sekcje
+# Drobne części
 # ---------------------------------------------------------------------------
 
 
 def _h2(key: str, sub: str = "") -> str:
     s = f'<p class="sub">{sub}</p>' if sub else ""
-    return f'<div class="sh"><h2>{_e(SECTION_LABELS[key])}</h2>{s}</div>'
+    return f'<div class="sh"><h2 class="gt">{_e(SECTION_LABELS[key])}</h2>{s}</div>'
 
 
-def _attendance(m: Mapping[str, Any], g: Mapping[str, Any]) -> str:
+def _letters(ini: Any) -> str:
+    return "".join(ch for ch in str(ini or "?") if ch.isalpha())[:2] or "?"
+
+
+def _avatar(row: Mapping[str, Any], cls: str = "") -> str:
+    """Zdjęcie (jeśli wolno i jest) nad inicjałami w kółku; zepsute zdjęcie znika, inicjały zostają."""
+    ini = _e(_letters(row.get("initials")))
+    photo = row.get("photo")
+    img = (f'<img src="{_e(photo)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">'
+           if photo else "")
+    tone = " ok" if row.get("passed") else " no" if row.get("passed") is False else ""
+    return f'<span class="av{(" " + cls) if cls else ""}{tone}"><b>{ini}</b>{img}</span>'
+
+
+def _split_dur(seconds: Any) -> tuple:
+    """Czas do kafla: (duża część, mała część) - „12 min” + „05 s”."""
+    if seconds is None:
+        return "-", ""
+    s = int(round(float(seconds)))
+    if s >= 3600:
+        return f"{s // 3600} h", f"{(s % 3600) // 60:02d} min"
+    if s >= 60:
+        return f"{s // 60} min", f"{s % 60:02d} s"
+    return f"{s} s", ""
+
+
+def _count_attr(text: str) -> str:
+    """Liczenie w górę tylko dla liczb całkowitych (koniec zawsze na napisie z serwera)."""
+    digits = text.rstrip("%")
+    return f' data-count="{digits}"' if digits.isdigit() else ""
+
+
+def _tile(tid: str, cls: str, art: str, main: str, alt: str, label: str, foot: str, aria: str) -> str:
+    alt_html = f'<span class="v2" aria-hidden="true">{alt}</span>' if alt else ""
+    return (f'<div class="tile {cls}"{tid} role="button" tabindex="0" aria-label="{_e(aria)}"'
+            f'{" data-alt=1" if alt else ""}>{art}<div class="tv"><span class="v1">{main}</span>{alt_html}</div>'
+            f'<p class="tl">{label}</p>{f"<p class=tf>{foot}</p>" if foot else ""}</div>')
+
+
+# ---------------------------------------------------------------------------
+# Kafle liczb (frekwencja + wyniki)
+# ---------------------------------------------------------------------------
+
+
+def _att_tiles(m: Mapping[str, Any], ids: _Ids) -> list:
     a = m["attendance"]
     inv, att, miss, vol = a["invited"], a["attended"], a["missing"], a["voluntary_people"]
+    foot = []
     if inv:
-        dots = []
-        if inv <= 240:
-            fin = max(0, att - a["in_progress_due"])
-            for i in range(inv):
-                cls = "p" if i < fin else "w" if i < att else "m"
-                dots.append(f'<i class="{cls}" style="--i:{i % 60}"></i>')
-            for i in range(min(vol, 120)):
-                dots.append(f'<i class="v" style="--i:{(inv + i) % 60}"></i>')
-            field = f'<div class="field" aria-hidden="true">{"".join(dots)}</div>'
-        else:
-            field = (f'<div class="meter" aria-hidden="true"><i style="width:{att / inv * 100:.1f}%"></i></div>')
-        big = (f'<div class="big"><span class="num" data-count="{att}">{att}</span><span class="of"> z {inv}</span></div>'
-               f'<p class="cap">zobowiązanych przystąpiło do egzaminu · frekwencja {_rate(a["rate"])}</p>')
-    else:
-        field = ""
-        big = '<p class="cap lead">Nikt nie był zobowiązany do tego egzaminu.</p>'
-    facts = []
-    if inv:
-        facts.append(f'<li><i class="k m"></i><b>{miss}</b> {people_word(miss)} bez podejścia</li>')
+        foot.append(f'<span><i class="k m"></i>{miss} bez podejścia</span>')
     if a["in_progress_due"]:
         n = a["in_progress_due"]
-        facts.append(f'<li><i class="k w"></i><b>{n}</b> {people_word(n)} jeszcze {plural(n, "pisze", "piszą", "pisze")}</li>')
+        foot.append(f'<span><i class="k w"></i>{n} {plural(n, "pisze", "piszą", "pisze")}</span>')
     if vol:
-        facts.append(f'<li><i class="k v"></i><b>{vol}</b> {people_word(vol)} dodatkowo, spoza obowiązku</li>')
-    return (f'<section class="sec att rv" id="frekwencja">{_h2("attendance")}<div class="att-top">{big}</div>{field}'
-            f'<ul class="facts">{"".join(facts)}</ul></section>')
+        foot.append(f'<span><i class="k v"></i>{vol} dodatkowo</span>')
+    if not inv:
+        main = f'<b class="num gt"{_count_attr(str(vol))}>{vol}</b>'
+        return [_tile(' id="frekwencja"', "t-att wide", ring_svg(None, ids()), main, "",
+                      "Nikt nie był zobowiązany do tego egzaminu.", "".join(foot), "Frekwencja")]
+    main = f'<b class="num gt"{_count_attr(str(att))}>{att}</b><span class="of">z {inv}</span>'
+    alt = f'<b class="num gt">{_rate(a["rate"])}</b>'
+    return [_tile(' id="frekwencja"', "t-att", ring_svg(att / inv if inv else None, ids()), main, alt,
+                  "zobowiązanych przystąpiło", "".join(foot),
+                  f"Frekwencja: {att} z {inv} zobowiązanych, {_rate(a['rate'])}")]
 
 
-def _scores(m: Mapping[str, Any], g: Mapping[str, Any]) -> str:
-    fin, passed = g["finished"], g["passed"]
+def _score_tiles(m: Mapping[str, Any], g: Mapping[str, Any], ids: _Ids) -> list:
     pp = m["exam"]["pass_percent"]
-    below = g["failed"]
-    lead = f'<b>{passed} z {fin} {of_people(fin)}</b> {plural(passed, "zaliczyła", "zaliczyły", "zaliczyło")} egzamin.' if fin else ""
-    sub = f'Próg zaliczenia {_pct(pp)}.' if pp is not None else ""
-    if below:
-        sub += f' {below} {people_word(below)} poniżej progu.'
+    fin, passed = g["finished"], g["passed"]
+    tiles = []
+    avg = _pct(g["avg_percent"], 0) if g["avg_percent"] is not None else "-"
+    foot = [f'mediana {_pct(g["median_percent"], 0)}']
+    if g.get("best_percent") is not None:
+        foot.append(f'najlepszy {_pct(g["best_percent"], 0)}')
+    tiles.append(_tile(' id="wyniki"', "t-avg", gauge_svg(g["avg_percent"], pp, ids()),
+                       f'<b class="num gt"{_count_attr(avg)}>{avg}</b>', "", "średni wynik", " · ".join(foot),
+                       f"Średni wynik {avg}"))
+    main = f'<b class="num gt"{_count_attr(str(passed))}>{passed}</b><span class="of">z {fin}</span>'
+    alt = f'<b class="num gt">{_rate(g["pass_rate"])}</b>'
+    pfoot = f"próg {_pct(pp)}" if pp is not None else ""
     if g["in_progress"]:
         n = g["in_progress"]
-        sub += f' {n} {people_word(n)} jeszcze {plural(n, "pisze", "piszą", "pisze")}.'
-    kpis = [("średnia", _pct(g["avg_percent"])), ("mediana", _pct(g["median_percent"]))]
-    if g["best_percent"] is not None:
-        kpis.append(("najlepszy wynik", _pct(g["best_percent"])))
-    kpis.append(("średni czas", _dur(g["avg_duration_s"])))
-    kp = "".join(f'<div class="kpi"><dd>{_e(v)}</dd><dt>{_e(k)}</dt></div>' for k, v in kpis)
-    alt = f"{passed} z {fin}"
-    return (f'<section class="sec scores rv" id="wyniki">{_h2("scores")}<div class="score-hero">'
-            f'<button type="button" class="ring" data-alt="{_e(alt)}" aria-label="Zdawalność {_rate(g["pass_rate"])}, {alt}">'
-            f'{ring_svg(g["pass_rate"])}<span class="ring-in"><b class="ring-v">{_rate(g["pass_rate"])}</b>'
-            f'<small>zdawalność</small></span></button>'
-            f'<div class="score-side"><p class="lead">{lead}</p><p class="sub">{_e(sub.strip())}</p></div></div>'
-            f'<dl class="kpis">{kp}</dl></section>')
+        pfoot += f'{" · " if pfoot else ""}{n} {plural(n, "pisze", "piszą", "pisze")}'
+    tiles.append(_tile("", "t-pass", ring_svg(g["pass_rate"], ids(), tone="pass"), main, alt,
+                       "z zaliczeniem", pfoot,
+                       f"Zdało {passed} z {fin}, {_rate(g['pass_rate'])}"))
+    big, small = _split_dur(g["avg_duration_s"])
+    limit = m["exam"].get("time_total_min")
+    frac = None
+    if limit and g["avg_duration_s"] is not None:
+        frac = float(g["avg_duration_s"]) / (float(limit) * 60)
+    tfoot = f'z {int(limit)} {plural(int(limit), "minuty", "minut", "minut")} na arkusz' if limit else ""
+    tiles.append(_tile("", "t-time", ring_svg(frac, ids(), ticks=12), f'<b class="num gt">{_e(big)}</b>'
+                       + (f'<span class="of">{_e(small)}</span>' if small else ""), "", "średni czas", tfoot,
+                       f"Średni czas {_dur(g['avg_duration_s'])}"))
+    return tiles
+
+
+def _band(tiles: Sequence[str]) -> str:
+    return f'<section class="band rv n{len(tiles)}" aria-label="Najważniejsze liczby">{"".join(tiles)}</section>'
+
+
+# ---------------------------------------------------------------------------
+# Rozkład: każda kropka to osoba
+# ---------------------------------------------------------------------------
+
+
+def _token(t: Mapping[str, Any], level: str, label: str, big: bool, d: int) -> str:
+    ok = bool(t.get("passed"))
+    status = "Zaliczone" if ok else "Bez zaliczenia"
+    if level == "names":
+        head = t.get("name") or t.get("initials") or "?"
+        pts = (f'{_num(t["points"])} z {_num(t["max"])} poprawnych · ' if t.get("points") is not None and t.get("max") else "")
+        sub = f'{pts}{_pct(t.get("percent"))}'
+    elif level == "stats":
+        head = f'Wynik {_pct(t.get("percent"))}'
+        sub = ""
+    else:
+        head = f"Przedział {label}"
+        sub = ""
+    inner = ""
+    if big and level == "names":
+        inner = f'<b>{_e(_letters(t.get("initials")))}</b>'
+        if t.get("photo"):
+            inner += (f'<img src="{_e(t["photo"])}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" '
+                      'onerror="this.remove()">')
+    title = " · ".join(x for x in (head, sub, status) if x)
+    av = ""
+    if level == "names":
+        av = f' data-i="{_e(_letters(t.get("initials")))}"' + (f' data-ph="{_e(t["photo"])}"' if t.get("photo") else "")
+    return (f'<button type="button" class="tk {"ok" if ok else "lo"}" style="--d:{d}" data-h="{_e(head)}" data-s="{_e(sub)}" '
+            f'data-ok="{1 if ok else 0}"{av} title="{_e(title)}" aria-label="{_e(title)}">{inner}</button>')
 
 
 def _histogram(m: Mapping[str, Any], g: Mapping[str, Any]) -> str:
     level = m["page"]["level"]
+    bins = g.get("swarm") or [[] for _ in range(10)]
+    hist = g["histogram"]
+    pp = m["exam"]["pass_percent"]
+    peak = max([len(b) for b in bins] + [1])
+    c = max(1, ceil(sqrt(peak / 7)))
+    big = c == 1
     clickable = level == "names" and g.get("ranking") is not None
-    hint = "Dotknij słupka, by zobaczyć osoby z tego przedziału." if clickable else "Dotknij słupka, by zobaczyć liczbę osób."
-    dots = dots_svg(g["dots"], m["exam"]["pass_percent"]) if g.get("dots") else ""
-    dots_block = f'<div class="dots-wrap"><p class="mini">Każda kropka to jedna osoba.</p>{dots}</div>' if dots else ""
-    return (f'<section class="sec hist rv" id="rozklad">{_h2("histogram", "Ile osób uzyskało wynik w danym przedziale. Pionowa linia to próg zaliczenia.")}'
-            f'<div class="hist-box" data-click="{1 if clickable else 0}">{histogram_svg(g["histogram"], m["exam"]["pass_percent"], True)}'
-            f'<p class="hist-cap" aria-live="polite">{_e(hint)}</p></div>{dots_block}</section>')
+    cols = []
+    for i, b in enumerate(bins):
+        lo, hi = i * 10, i * 10 + 10
+        label = f"{lo}-{hi if i == 9 else hi - 1}%"
+        tone = "ok" if pp is not None and lo >= float(pp) else "lo" if pp is not None and hi <= float(pp) else "mid"
+        rows = [b[k:k + c] for k in range(0, len(b), c)]
+        rhtml = []
+        for ri, row in enumerate(reversed(rows)):
+            rr = len(rows) - 1 - ri
+            toks = "".join(_token(t, level, label, big, (i * 7 + rr * 3 + j * 5) % 23) for j, t in enumerate(row))
+            rhtml.append(f'<div class="sw-r">{toks}</div>')
+        n = hist[i] if i < len(hist) else len(b)
+        word = people_word(n)
+        cnt = (f'<button type="button" class="sw-n" data-b="{i}" data-l="{label}" aria-label="{label}: {n} {word}">{n}</button>'
+               if clickable and n else f'<span class="sw-n">{n if n else ""}</span>')
+        cols.append(f'<div class="sw-bin {tone}" data-b="{i}">{cnt}<div class="sw-col">{"".join(rhtml)}</div></div>')
+    thr = ""
+    if pp is not None:
+        thr = f'<div class="sw-thr" style="left:{float(pp):.2f}%"><span>próg {_num(pp)}%</span></div>'
+    axis = "".join(f'<span style="left:{i * 10}%">{i * 10}</span>' for i in range(0, 11, 2))
+    if level == "names":
+        hint = "Każda kropka to jedna osoba. Dotknij jej albo najedź, by zobaczyć wynik."
+    elif level == "stats":
+        hint = "Każda kropka to jedna osoba, bez nazwisk. Dotknij jej, by zobaczyć wynik."
+    else:
+        hint = "Każda kropka to jedna osoba, bez nazwisk i wyników. Dotknij jej, by zobaczyć przedział."
+    if clickable:
+        hint += " Liczba nad kolumną pokazuje te osoby na liście."
+    legend = ('<div class="sw-leg"><span><i class="k ok"></i>zaliczone</span><span><i class="k lo"></i>bez zaliczenia</span></div>')
+    return (f'<section class="sec hist rv" id="rozklad">{_h2("histogram")}'
+            f'<div class="sw" style="--c:{c};--pc:{min(14, max(4, 60 // c))}px">{thr}<div class="sw-plot">{"".join(cols)}</div>'
+            f'<div class="sw-ax" aria-hidden="true">{axis}</div></div>{legend}'
+            f'<p class="hist-cap" aria-live="polite">{_e(hint)}</p></section>')
+
+
+# ---------------------------------------------------------------------------
+# Przepisy
+# ---------------------------------------------------------------------------
 
 
 def _rules(m: Mapping[str, Any], g: Mapping[str, Any]) -> str:
@@ -383,7 +558,7 @@ def _rules(m: Mapping[str, Any], g: Mapping[str, Any]) -> str:
                 f'<p class="none">Brak odpowiedzi, z których dałoby się policzyć skuteczność przepisów.</p></section>')
     ordered = sorted(rows, key=lambda r: (r["rate"] if r["rate"] is not None else 2.0, -r["answers"]))
     items = []
-    for r in ordered:
+    for i, r in enumerate(ordered):
         rate = r["rate"]
         title = r.get("title") or ("Przepis " + str(r["rule"]) if r["rule"] is not None else "Bez przepisu")
         q = r["questions"]
@@ -397,7 +572,7 @@ def _rules(m: Mapping[str, Any], g: Mapping[str, Any]) -> str:
         except (TypeError, ValueError):
             rk = 999
         items.append(
-            f'<li class="rrow {tone}" data-rule="{rk}" data-rate="{-1 if rate is None else rate}" data-q="{q}">'
+            f'<li class="rrow {tone}" style="--i:{i % 12}" data-rule="{rk}" data-rate="{-1 if rate is None else rate}" data-q="{q}">'
             f'<button type="button" class="rbtn" aria-expanded="false">'
             f'<span class="rno">{_e(r["rule"] if r["rule"] is not None else "-")}</span>'
             f'<span class="rtxt"><b>{_e(title)}</b><small>{_e(meta)}</small></span>'
@@ -412,28 +587,87 @@ def _rules(m: Mapping[str, Any], g: Mapping[str, Any]) -> str:
             f'{tools}<ol class="rlist">{"".join(items)}</ol></section>')
 
 
+# ---------------------------------------------------------------------------
+# Najtrudniejsze pytania: slajdy, „Sprawdź się” i „Pokaż odpowiedzi” (po zakończeniu egzaminu)
+# ---------------------------------------------------------------------------
+
+
+def had_it(n: int) -> str:
+    """„miała je 1 osoba” · „miały je 3 osoby” · „miało je 5 osób”."""
+    return f'{plural(n, "miała", "miały", "miało")} je {n} {people_word(n)}'
+
+
+def _lock_text(m: Mapping[str, Any]) -> str:
+    ex = m["exam"]
+    if ex.get("state") == "closed":
+        return "Odpowiedzi i „Sprawdź się” pojawią się, gdy ostatnia osoba odda arkusz."
+    when = _stamp(ex.get("window_end"))
+    tail = f" ({when})" if when else ""
+    return f"Odpowiedzi i „Sprawdź się” pojawią się po zakończeniu egzaminu{tail}. Teraz widać tylko treść i skuteczność."
+
+
+def _options(q: Mapping[str, Any]) -> str:
+    answers = q.get("answers") or []
+    if not answers:
+        return '<p class="none">Treść odpowiedzi tego pytania nie jest dostępna.</p>'
+    items = []
+    for i, a in enumerate(answers):
+        share = a.get("share")
+        bar = shp = ""
+        if share is not None:
+            bar = f'<span class="shr" aria-hidden="true"><i style="width:{float(share) * 100:.1f}%"></i></span>'
+            shp = f'<em class="shp" title="Tyle zdających wybrało tę odpowiedź">{round(float(share) * 100)}%</em>'
+        items.append(
+            f'<li class="opt{" c" if a.get("correct") else ""}" style="--i:{i}" data-c="{1 if a.get("correct") else 0}">'
+            f'<button type="button" class="ob" aria-pressed="false"><span class="lt">{_e(a.get("letter"))}</span>'
+            f'<span class="ot">{_e(a.get("text") or "")}</span>{shp}'
+            f'<span class="om" aria-hidden="true">{_icon("check", "mk-ok")}{_icon("cross", "mk-no")}</span></button>{bar}</li>')
+    hint = ("Kilka odpowiedzi jest poprawnych. Zaznacz wszystkie, które pasują." if q.get("multi") else
+            "Jedna odpowiedź jest poprawna.")
+    return (f'<p class="hq-hint">{hint}</p><ol class="opts">{"".join(items)}</ol>'
+            f'<div class="hq-act"><button type="button" class="btn pri chk" disabled>Sprawdź się</button>'
+            f'<button type="button" class="btn ghost shw">{_icon("eye")}Pokaż odpowiedzi</button></div>'
+            f'<p class="hq-res" aria-live="polite"></p>'
+            f'<button type="button" class="btn nxt" hidden>Następne pytanie{_icon("arrow")}</button>')
+
+
 def _hardest(m: Mapping[str, Any], g: Mapping[str, Any]) -> str:
     rows = g.get("hardest") or []
     if not rows:
         return ""
-    cards = []
+    open_ = bool(m["exam"].get("answers_open"))
+    n = len(rows)
+    slides = []
     for i, q in enumerate(rows):
-        cards.append(
-            f'<li class="hq rv" style="--d:{i}"><div class="hq-rate"><b>{_rate(q["rate"])}</b><small>poprawnych</small></div>'
-            f'<div class="hq-body"><p class="hq-meta">Pytanie {_e(q["number"])} · {_e(q["rule_label"])}'
-            f'{" · wielokrotnego wyboru" if q.get("multi") else ""}</p>'
-            f'<p class="hq-text">{_e(q.get("text") or "")}</p>'
-            f'<button type="button" class="hq-more">Pokaż całe pytanie</button></div></li>')
-    return (f'<section class="sec hard rv" id="pytania">{_h2("hardest", "Pytania z najniższą skutecznością w tej grupie. Bez klucza odpowiedzi.")}'
-            f'<ol class="hqs">{"".join(cards)}</ol></section>')
+        meta = [f'Pytanie {_e(q["number"])}', _e(q["rule_label"])]
+        tags = f'<span class="tag">kilka poprawnych</span>' if q.get("multi") else ""
+        body = _options(q) if open_ and "answers" in q else ""
+        slides.append(
+            f'<li class="hq" id="hq-{g["key"]}-{i}" data-multi="{1 if q.get("multi") else 0}" aria-roledescription="slajd" '
+            f'aria-label="Pytanie {i + 1} z {n}">'
+            f'<div class="hq-top"><div class="hq-rate"><b class="gt">{_rate(q["rate"])}</b><small>poprawnie</small></div>'
+            f'<div class="hq-meta"><p>{" · ".join(meta)}</p><p class="had">{had_it(int(q.get("total") or 0))}{tags}</p></div></div>'
+            f'<p class="hq-text">{_e(q.get("text") or "")}</p>{body}</li>')
+    if open_:
+        sub = (f'{_e(n)} {plural(n, "pytanie", "pytania", "pytań")} z najniższą skutecznością w tej grupie.'
+               '<span class="jsonly"> Zaznacz odpowiedź i sprawdź się albo od razu odsłoń poprawne.</span>'
+               '<span class="nojs"> Poprawne odpowiedzi są zaznaczone, przy każdej odsetek zdających, którzy ją wybrali.</span>')
+        foot = '<p class="qs-score" hidden aria-live="polite"></p>'
+    else:
+        sub = f'{n} {plural(n, "pytanie", "pytania", "pytań")} z najniższą skutecznością w tej grupie.'
+        foot = f'<p class="lock">{_icon("lock")}<span>{_e(_lock_text(m))}</span></p>'
+    dots = "".join(f'<button type="button" class="qd{" on" if i == 0 else ""}" data-i="{i}" aria-label="Pytanie {i + 1}"></button>'
+                   for i in range(n))
+    nav = (f'<button type="button" class="qs-nav prev" aria-label="Poprzednie pytanie">{_icon("back")}</button>'
+           f'<button type="button" class="qs-nav next" aria-label="Następne pytanie">{_icon("arrow")}</button>')
+    return (f'<section class="sec hard rv{" open" if open_ else " shut"}" id="pytania">{_h2("hardest", sub)}'
+            f'<div class="qs-wrap"><ol class="qs" tabindex="0" aria-label="Najtrudniejsze pytania">{"".join(slides)}</ol>{nav}</div>'
+            f'<div class="qs-dots" role="group" aria-label="Postęp">{dots}</div>{foot}</section>')
 
 
-def _avatar(row: Mapping[str, Any]) -> str:
-    ini = _e("".join(ch for ch in str(row.get("initials") or "?") if ch.isalpha())[:2] or "?")
-    photo = row.get("photo")
-    img = (f'<img src="{_e(photo)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">'
-           if photo else "")
-    return f'<span class="av"><b>{ini}</b>{img}</span>'
+# ---------------------------------------------------------------------------
+# Lista wyników, podium, nieobecni, rzetelność
+# ---------------------------------------------------------------------------
 
 
 def _podium(m: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> str:
@@ -447,9 +681,9 @@ def _podium(m: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> str:
         names = []
         for r in who[:3]:
             label = r.get("name") or r.get("initials")
-            names.append(f'<button type="button" class="pname" data-jump="{_e(label)}">{_avatar(r)}<span>{_e(label)}</span></button>')
+            names.append(f'<button type="button" class="pname" data-jump="{_e(label)}">{_avatar(r, "lg")}<span>{_e(label)}</span></button>')
         extra = f'<small class="more">i {len(who) - 3} {plural(len(who) - 3, "osoba", "osoby", "osób")} więcej</small>' if len(who) > 3 else ""
-        pct = f'<b class="ppct">{_pct(who[0]["percent"])}</b>' if level == "names" and who[0].get("percent") is not None else ""
+        pct = f'<b class="ppct gt">{_pct(who[0]["percent"])}</b>' if level == "names" and who[0].get("percent") is not None else ""
         steps.append(f'<div class="step s{place}"><div class="who">{"".join(names)}{extra}{pct}</div>'
                      f'<div class="block"><span>{place}</span></div></div>')
     return f'<div class="podium" aria-label="Podium">{"".join(steps)}</div>'
@@ -477,8 +711,8 @@ def _ranking(m: Mapping[str, Any], g: Mapping[str, Any]) -> str:
             right = (f'<span class="res"><b>{_pct(pct)}</b><span class="mbar"><i style="width:{float(pct):.1f}%"></i></span></span>')
         else:
             right = (f'<span class="pill {"ok" if r["passed"] else "no"}">{"Zaliczenie" if r["passed"] else "Bez zaliczenia"}</span>')
-        mark = ('<svg class="mk" viewBox="0 0 20 20" aria-label="zaliczenie"><path d="M5 10.5l3.2 3.2L15 7"/></svg>' if r["passed"] else
-                '<svg class="mk no" viewBox="0 0 20 20" aria-label="bez zaliczenia"><path d="M6.5 6.5l7 7M13.5 6.5l-7 7"/></svg>')
+        mark = (f'<svg class="mk" viewBox="0 0 20 20" aria-label="zaliczenie">{ICONS["check"]}</svg>' if r["passed"] else
+                f'<svg class="mk no" viewBox="0 0 20 20" aria-label="bez zaliczenia">{ICONS["cross"]}</svg>')
         bucket = min(9, int(float(pct) // 10)) if pct is not None else -1
         items.append(
             f'<li class="row{" pass" if r["passed"] else " fail"}" data-n="{_e(name.lower())}" data-p="{r.get("place") or 0}" '
@@ -515,7 +749,8 @@ def _missing(m: Mapping[str, Any], g: Mapping[str, Any]) -> str:
     head = _h2("missing", f'{count} {plural(count, "zobowiązana osoba", "zobowiązane osoby", "zobowiązanych osób")} bez podejścia.')
     if rows is None:
         return f'<section class="sec miss rv" id="nieobecni">{head}</section>'
-    chips = "".join(f'<li>{_e(r.get("name") or r.get("initials"))}{"<small>" + _e(r["province"]) + "</small>" if r.get("province") else ""}</li>'
+    chips = "".join(f'<li>{_avatar(r, "sm")}<span>{_e(r.get("name") or r.get("initials"))}'
+                    f'{"<small>" + _e(r["province"]) + "</small>" if r.get("province") else ""}</span></li>'
                     for r in rows)
     more = f'<button type="button" class="miss-more">Pokaż wszystkich ({count})</button>' if count > 12 else ""
     return f'<section class="sec miss rv" id="nieobecni">{head}<ul class="chips{" long" if count > 12 else ""}">{chips}</ul>{more}</section>'
@@ -541,30 +776,50 @@ def _empty(g: Mapping[str, Any]) -> str:
     text = ("Jeszcze nikt z tej grupy nie ukończył egzaminu." if not g["in_progress"] else
             f'{g["in_progress"]} {people_word(g["in_progress"])} właśnie {plural(g["in_progress"], "pisze", "piszą", "pisze")}. '
             "Wyniki pojawią się po oddaniu arkuszy.")
-    return (f'<section class="sec empty rv">{EMPTY_SVG}<h3>Wyniki jeszcze się nie pojawiły</h3>'
-            f'<p>{_e(text)}</p></section>')
+    return (f'<section class="sec empty rv"><button type="button" class="art" aria-label="Ołówek">{EMPTY_SVG}</button>'
+            f'<h3 class="gt">Wyniki jeszcze się nie pojawiły</h3><p>{_e(text)}</p></section>')
 
 
-RENDER = {"attendance": _attendance, "scores": _scores, "histogram": _histogram, "rules": _rules,
-          "hardest": _hardest, "ranking": _ranking, "missing": _missing, "integrity": _integrity}
+RENDER = {"histogram": _histogram, "rules": _rules, "hardest": _hardest, "ranking": _ranking,
+          "missing": _missing, "integrity": _integrity}
 NEEDS_RESULTS = ("scores", "histogram", "rules", "hardest", "ranking")
 
 
-def _panel(m: Mapping[str, Any], aud: str) -> str:
+def _panel(m: Mapping[str, Any], aud: str, ids: _Ids) -> str:
     g = m["groups"][aud]
     parts = []
     note = (f'<p class="grp-note">Grupa: <b>{_e(g["label"])}</b> · {g["people"]} {people_word(g["people"])} z podejściem</p>'
             if m["has_voluntary"] else "")
     empty_done = False
+    tiles: list = []
+
+    def flush() -> None:
+        if tiles:
+            parts.append(_band(tiles))
+            tiles.clear()
+
     for key in m["page"]["sections"]:
         if key in NEEDS_RESULTS and not g["finished"]:
+            if key == "scores":
+                continue  # kafle wyników bez wyników nie mają sensu; stan pusty wyżej albo niżej
+            flush()
             if not empty_done:
                 parts.append(_empty(g))
                 empty_done = True
             continue
+        if key == "attendance":
+            tiles.extend(_att_tiles(m, ids))
+            continue
+        if key == "scores":
+            tiles.extend(_score_tiles(m, g, ids))
+            continue
+        flush()
         html = RENDER[key](m, g)
         if html:
             parts.append(html)
+    flush()
+    if "scores" in m["page"]["sections"] and not g["finished"] and not empty_done:
+        parts.append(_empty(g))
     return f'<main class="panel panel-{aud}" data-aud="{aud}" id="panel-{aud}">{note}{"".join(parts)}</main>'
 
 
@@ -586,28 +841,27 @@ def _hero(m: Mapping[str, Any], crest: str) -> str:
     sub = ["Egzamin krajowy" if ex["national"] else "Egzamin okręgowy"]
     if ex["province_label"] and not (ex["national"] and not ex["cut"]):
         sub.append(ex["province_label"])
-    meta = []
+    chips = []
+    if ex.get("state") == "open":
+        chips.append('<li class="chip live"><span class="ic dot" aria-hidden="true"><i></i></span><span>Egzamin trwa, wyniki cząstkowe</span></li>')
+    elif ex.get("state") == "upcoming":
+        chips.append(f'<li class="chip live"><span class="ic">{_icon("time")}</span><span>Egzamin jeszcze się nie zaczął</span></li>')
     when = date_range(ex["window_start"], ex["window_end"])
     if when:
-        meta.append(when)
+        chips.append(f'<li class="chip"><span class="ic">{_icon("date")}</span><span>{_e(when)}</span></li>')
     if ex.get("question_count"):
         n = int(ex["question_count"])
-        meta.append(f'{n} {plural(n, "pytanie", "pytania", "pytań")}')
+        chips.append(f'<li class="chip"><span class="ic">{_icon("questions")}</span><span><b>{n}</b> {plural(n, "pytanie", "pytania", "pytań")}</span></li>')
     if ex.get("time_total_min"):
         n = int(ex["time_total_min"])
-        meta.append(f'{n} {plural(n, "minuta", "minuty", "minut")}')
+        chips.append(f'<li class="chip"><span class="ic">{_icon("time")}</span><span><b>{n}</b> {plural(n, "minuta", "minuty", "minut")}</span></li>')
     if ex.get("pass_percent") is not None:
-        meta.append(f'próg {_pct(ex["pass_percent"])}')
-    live = ""
-    if ex.get("state") == "open":
-        live = '<p class="live"><span class="pulse" aria-hidden="true"></span>Egzamin trwa. To wyniki cząstkowe.</p>'
-    elif ex.get("state") == "upcoming":
-        live = '<p class="live">Egzamin jeszcze się nie zaczął.</p>'
-    img = f'<img class="crest" src="{crest}" alt="">' if crest else ""
-    return (f'<header class="hero"><div class="sash" aria-hidden="true"><i class="s1"></i><i class="s2"></i><i class="sheen"></i></div>'
-            f'<div class="hero-in"><div class="hrow">{img}<div><h1>{_e(ex["name"])}</h1>'
+        chips.append(f'<li class="chip"><span class="ic">{_icon("pass")}</span><span>próg <b>{_pct(ex["pass_percent"])}</b></span></li>')
+    img = (f'<button type="button" class="crest-btn" aria-label="Herb"><img class="crest" src="{crest}" alt=""></button>'
+           if crest else "")
+    return (f'<header class="hero"><div class="hero-in"><div class="hrow">{img}<div class="htxt"><h1 class="ht">{_e(ex["name"])}</h1>'
             f'<p class="scope">{_e(" · ".join(sub))}</p></div></div>'
-            f'<ul class="meta">{"".join(f"<li>{_e(x)}</li>" for x in meta)}</ul>{live}</div></header>')
+            f'<ul class="meta">{"".join(chips)}</ul></div></header>')
 
 
 def _footer(m: Mapping[str, Any]) -> str:
@@ -628,42 +882,58 @@ def _footer(m: Mapping[str, Any]) -> str:
 
 CSS = Template(r"""
 $fonts
-:root{$light;--voice:'BazaVoice','Geist',system-ui,sans-serif;--title:$title;--text:'Geist',system-ui,-apple-system,'Segoe UI',Roboto,'DejaVu Sans',sans-serif;--ease:cubic-bezier(.2,.8,.2,1)}
+:root{$light;--voice:'BazaVoice','Geist',system-ui,sans-serif;--title:$title;--text:'Geist',system-ui,-apple-system,'Segoe UI',Roboto,'DejaVu Sans',sans-serif;--ease:cubic-bezier(.2,.8,.2,1);--out:cubic-bezier(.16,1,.3,1)}
 $dark
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
 body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--text);font-size:16px;line-height:1.5;-webkit-font-smoothing:antialiased}
+@media screen{body{background:linear-gradient(180deg,var(--bg2) 0,var(--bg) 720px) no-repeat,var(--bg)}}
 button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;-webkit-tap-highlight-color:transparent}
 button:focus-visible,input:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 h1,h2,h3{font-weight:400;margin:0}
 .wrap{max-width:1080px;margin:0 auto;padding:0 16px 40px}
+.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:0 0 auto}
+.i .f{fill:currentColor;stroke:none}
+.gt{color:var(--accent)}
+@media screen{
+  .gt{background:linear-gradient(100deg,var(--g1) 0%,var(--g2) 100%);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;color:transparent}
+  .ht{background:linear-gradient(100deg,var(--ht1) 10%,var(--ht2) 100%);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;color:transparent}
+}
 
-/* Bohater */
-.hero{position:relative;overflow:hidden;background:linear-gradient(135deg,var(--hero1) 0%,var(--hero2) 100%);color:var(--hero-ink);border-radius:0 0 28px 28px;padding:34px 20px 84px;margin:0 -16px 0}
+/* Nagłówek: barwy okręgu, herb, chipy z ikonami */
+.hero{position:relative;background:radial-gradient(85% 75% at 100% 100%,var(--hglow1) 0%,transparent 70%),radial-gradient(90% 90% at 0% 0%,var(--hglow2) 0%,transparent 70%),linear-gradient(160deg,var(--hero1) 0%,var(--hero2) 100%);color:var(--hero-ink);border-radius:0 0 30px 30px;padding:30px 20px 58px;margin:0 -16px}
 .hero-in{position:relative;max-width:1080px;margin:0 auto}
-.sash{position:absolute;inset:0;pointer-events:none}
-.sash i{position:absolute;display:block;height:22px;width:130%;left:-15%;bottom:34px;transform:rotate(-6deg);transform-origin:50% 50%}
-.sash .s1{background:var(--sash1);opacity:.92}
-.sash .s2{background:var(--sash2);bottom:12px;opacity:.92}
-.sash .sheen{background:linear-gradient(90deg,transparent 0%,rgba(255,255,255,.55) 50%,transparent 100%);height:56px;width:28%;left:0;bottom:6px;opacity:0;transform:rotate(-6deg) translateX(-120%)}
 .hrow{display:flex;align-items:center;gap:14px}
-.crest{width:54px;height:54px;object-fit:contain;flex:0 0 auto;filter:drop-shadow(0 2px 6px rgba(0,0,0,.25))}
-h1{font-family:var(--title);font-size:30px;line-height:1.28;letter-spacing:.01em;overflow-wrap:anywhere}
-.scope{margin:4px 0 0;color:var(--hero-soft);font-size:15px;font-weight:500}
-.meta{list-style:none;margin:18px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:8px;position:relative}
-.meta li{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.22);border-radius:999px;padding:5px 12px;font-size:14px;font-weight:500;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
-.t-elegant .meta li{background:rgba(255,255,255,.55);border-color:rgba(43,33,24,.12)}
-.live{display:inline-flex;align-items:center;gap:8px;margin:14px 0 0;font-weight:700;font-size:14px;background:rgba(0,0,0,.28);padding:6px 12px;border-radius:999px;position:relative}
-.t-elegant .live{background:rgba(43,33,24,.08)}
-.pulse{width:9px;height:9px;border-radius:50%;background:var(--warn);display:inline-block}
+.crest-btn{flex:0 0 auto;display:block;border-radius:18px}
+.crest{display:block;width:62px;height:62px;object-fit:contain;filter:drop-shadow(0 4px 10px rgba(0,0,0,.3));transform-origin:50% 90%}
+.t-elegant .crest{filter:drop-shadow(0 3px 8px rgba(80,55,20,.22))}
+.htxt{min-width:0}
+h1{font-family:var(--title);font-size:31px;line-height:1.22;letter-spacing:.005em;overflow-wrap:anywhere;color:var(--hero-ink)}
+.scope{margin:6px 0 0;color:var(--hero-soft);font-size:15px;font-weight:500}
+.meta{list-style:none;margin:20px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
+.chip{display:inline-flex;align-items:center;gap:8px;background:var(--chip-bg);border:1px solid var(--chip-line);color:var(--chip-ink);border-radius:999px;padding:4px 13px 4px 4px;font-size:14px;font-weight:500;line-height:1.3}
+@media screen{.chip{-webkit-backdrop-filter:blur(10px) saturate(1.3);backdrop-filter:blur(10px) saturate(1.3)}}
+.chip b{font-weight:700}
+.chip .ic{width:28px;height:28px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:linear-gradient(135deg,var(--ic1),var(--ic2));color:var(--on-ic);flex:0 0 auto}
+.chip.live .ic{background:var(--warn);color:#111}
+.chip .ic.dot i{width:9px;height:9px;border-radius:50%;background:#111;display:block}
+.js .chip.live .ic.dot i.ping{animation:ping 1.2s var(--out)}
+@keyframes ping{0%{transform:scale(1)}40%{transform:scale(1.7);opacity:.5}100%{transform:scale(1);opacity:1}}
+.js .hero .ht,.js .hero .scope,.js .hero .chip,.js .hero .crest{animation:rise .7s var(--out) both}
+.js .hero .scope{animation-delay:.08s}
+.js .hero .chip:nth-child(1){animation-delay:.14s}.js .hero .chip:nth-child(2){animation-delay:.2s}.js .hero .chip:nth-child(3){animation-delay:.25s}
+.js .hero .chip:nth-child(4){animation-delay:.31s}.js .hero .chip:nth-child(5){animation-delay:.36s}
+@keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.crest.nod{animation:nod 1s var(--out)!important}
+@keyframes nod{0%{transform:none}30%{transform:rotate(-7deg) scale(1.04)}100%{transform:none}}
 
 /* Przełącznik grup */
-.switch-wrap{position:sticky;top:0;z-index:5;padding:12px 0 8px;margin:0 -16px;padding-left:16px;padding-right:16px;background:linear-gradient(var(--bg) 70%,transparent)}
-.switch{position:relative;display:flex;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:4px;max-width:560px;margin:0 auto;box-shadow:0 6px 22px var(--glow)}
-.switch button{position:relative;z-index:1;flex:1 1 0;min-width:0;padding:10px 6px;border-radius:12px;font-family:var(--voice);font-size:15px;line-height:1.3;color:var(--soft);transition:color .25s var(--ease)}
-.switch button em{font-style:normal;font-family:var(--text);font-weight:700;font-size:12px;margin-left:6px;opacity:.8}
+.switch-wrap{position:sticky;top:0;z-index:5;padding:10px 0 8px;margin:-26px -16px 0;padding-left:16px;padding-right:16px}
+.switch{position:relative;display:flex;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:4px;max-width:560px;margin:0 auto;box-shadow:0 10px 30px var(--glow)}
+.switch button{position:relative;z-index:1;flex:1 1 0;min-width:0;padding:10px 6px;border-radius:14px;font-family:var(--voice);font-size:15px;line-height:1.3;color:var(--soft);transition:color .25s var(--ease)}
+.switch button em{font-style:normal;font-family:var(--text);font-weight:700;font-size:12px;margin-left:6px;opacity:.85}
 .switch button.on{color:var(--on-accent)}
-.switch .thumb{position:absolute;z-index:0;top:4px;bottom:4px;left:4px;width:calc((100% - 8px)/3);border-radius:12px;background:var(--accent);transition:transform .42s var(--ease)}
+.switch .thumb{position:absolute;z-index:0;top:4px;bottom:4px;left:4px;width:calc((100% - 8px)/3);border-radius:14px;background:linear-gradient(120deg,var(--accent),var(--accent2));transition:transform .42s var(--out)}
 .switch[data-i="1"] .thumb{transform:translateX(100%)}
 .switch[data-i="2"] .thumb{transform:translateX(200%)}
 .switch:not([data-i]) .thumb{display:none}
@@ -671,150 +941,217 @@ h1{font-family:var(--title);font-size:30px;line-height:1.28;letter-spacing:.01em
 .grp-note{display:none;margin:18px 0 0;color:var(--soft);font-size:14px}
 .no-js .grp-note{display:block}
 .no-js .switch-wrap{display:none}
+.hero+.panel{margin-top:-30px}
 
 /* Panele grup: bez JS i w druku widać grupę z ustawień */
-.panel{display:none}
+.panel{display:none;position:relative}
 .aud-due .panel-due,.aud-all .panel-all,.aud-voluntary .panel-voluntary{display:block}
-.js .panel.enter{animation:pin .45s var(--ease) both}
+.js .panel.enter{animation:pin .45s var(--out) both}
 @keyframes pin{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 
 /* Sekcje */
-.sec{background:var(--card);border:1px solid var(--line);border-radius:24px;padding:22px 18px;margin-top:16px}
+.sec{background:var(--card);border:1px solid var(--line);border-radius:24px;padding:22px 18px;margin-top:14px;box-shadow:0 12px 34px -18px var(--glow)}
 .sh{margin-bottom:16px}
-h2{font-family:var(--voice);font-size:24px;line-height:1.3}
+h2{font-family:var(--voice);font-size:25px;line-height:1.3}
 .sub{margin:4px 0 0;color:var(--soft);font-size:14.5px;line-height:1.45}
 .none{color:var(--soft);margin:0}
 .none.good{color:var(--pass);font-weight:500}
-.mini{margin:0 0 6px;color:var(--soft);font-size:13px}
 .js .rv{opacity:0;transform:translateY(16px)}
-.js .rv.in{opacity:1;transform:none;transition:opacity .6s var(--ease),transform .6s var(--ease)}
-
-/* Frekwencja */
-.big{font-family:var(--voice);line-height:1.26;display:flex;align-items:baseline;gap:4px}
-.big .num{font-size:64px;color:var(--accent)}
-.big .of{font-size:30px;color:var(--ink)}
-.cap{margin:2px 0 0;color:var(--soft);font-size:15px}
-.cap.lead{color:var(--ink)}
-.field{display:flex;flex-wrap:wrap;gap:5px;margin:18px 0 4px}
-.field i{width:14px;height:14px;border-radius:4px;display:block;background:var(--accent)}
-.field i.w{background:var(--warn)}
-.field i.m{background:transparent;box-shadow:inset 0 0 0 1.5px var(--line)}
-.field i.v{background:var(--accent2);border-radius:50%}
-.js .att.in .field i{animation:pop .5s var(--ease) both;animation-delay:calc(var(--i) * 12ms)}
-.field i.tw{animation:tw 1.4s var(--ease) both!important}
-@keyframes pop{from{opacity:0;transform:scale(.3)}to{opacity:1;transform:none}}
-@keyframes tw{0%{transform:none}35%{transform:scale(1.45)}100%{transform:none}}
-.meter{height:14px;border-radius:999px;background:var(--track);margin:18px 0 4px;overflow:hidden}
-.meter i{display:block;height:100%;background:var(--accent);border-radius:999px}
-.facts{list-style:none;margin:14px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:8px 18px;font-size:14.5px;color:var(--soft)}
-.facts b{color:var(--ink);font-weight:700;margin-right:3px}
-.k{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:7px;vertical-align:0}
+.js .rv.in{opacity:1;transform:none;transition:opacity .6s var(--out),transform .6s var(--out)}
+.k{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;vertical-align:0}
 .k.m{box-shadow:inset 0 0 0 1.5px var(--soft)}
 .k.w{background:var(--warn)}
-.k.v{background:var(--accent2);border-radius:50%}
-.k.ok{background:var(--pass)}.k.warning{background:var(--warn)}.k.suspicious{background:#C2412D}
+.k.v{background:var(--accent2)}
+.k.ok{background:var(--pass)}.k.lo{background:var(--fail)}.k.warning{background:var(--warn)}.k.suspicious{background:#C2412D}
 
-/* Wyniki */
-.score-hero{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
-.ring{position:relative;width:168px;height:168px;flex:0 0 auto;border-radius:50%}
-.ring-svg{display:block;width:168px;height:168px}
-.ring-track{stroke:var(--track)}
-.ring-arc{stroke:var(--pass)}
-.js .scores:not(.in) .ring-arc{stroke-dashoffset:var(--circ)}
-.js .scores.in .ring-arc{transition:stroke-dashoffset 1.1s var(--ease) .15s}
-.ring-in{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
-.ring-v{font-family:var(--voice);font-weight:400;font-size:40px;line-height:1.26}
-.ring-in small{color:var(--soft);font-size:13px;font-weight:500}
-.ring.alt .ring-v{font-size:30px}
-.score-side{flex:1 1 200px;min-width:0}
-.lead{font-size:19px;line-height:1.4;margin:0}
-.lead b{font-weight:700}
-.kpis{display:flex;flex-wrap:wrap;margin:20px 0 0;border-top:1px solid var(--line)}
-.kpi{flex:1 1 45%;padding:14px 4px 2px}
-.kpi dd{margin:0;font-family:var(--voice);font-size:28px;line-height:1.26}
-.kpi dt{color:var(--soft);font-size:13.5px}
+/* Kafle liczb */
+.band{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+.band.n1 .tile,.band .tile.wide{grid-column:1 / -1}
+.band.n3 .tile:first-child{grid-column:1 / -1}
+.tile{container-type:inline-size;position:relative;background:var(--card);border:1px solid var(--line);border-radius:22px;padding:14px 14px 13px;min-width:0;cursor:pointer;box-shadow:0 12px 30px -20px var(--glow);-webkit-tap-highlight-color:transparent;transition:transform .2s var(--ease)}
+.tile:active{transform:scale(.97)}
+.tg{display:block;width:44px;height:44px;margin-bottom:8px;fill:none}
+.tg .trk{stroke:var(--track);stroke-width:5;fill:none}
+.tg .arc{stroke-width:5;stroke-linecap:round;fill:none}
+.tg.pass .arc{stroke:var(--pass)}
+.tg .tick{stroke:var(--card);stroke-width:1.6}
+.tg .thr{stroke:var(--ink);stroke-width:1.8;stroke-linecap:round}
+.tg stop.s-g1{stop-color:var(--g1)}.tg stop.s-g2{stop-color:var(--g2)}
+.js .band:not(.in) .arc{stroke-dashoffset:var(--circ)}
+.js .band.in .arc{transition:stroke-dashoffset 1.2s var(--out) .15s}
+.js .band.in .tile:nth-child(2) .arc{transition-delay:.27s}.js .band.in .tile:nth-child(3) .arc{transition-delay:.36s}.js .band.in .tile:nth-child(4) .arc{transition-delay:.44s}
+.tv{position:relative;font-family:var(--voice);line-height:1.2;min-height:40px}
+.tv .v1,.tv .v2{display:flex;align-items:baseline;gap:5px;transition:opacity .3s var(--ease),transform .3s var(--out)}
+.tv .v2{position:absolute;left:0;top:0;opacity:0;transform:translateY(8px)}
+.tile.alt .v1{opacity:0;transform:translateY(-8px)}
+.tile.alt .v2{opacity:1;transform:none}
+.tv .v1,.tv .v2{flex-wrap:nowrap;white-space:nowrap}
+.tv .num{font-size:34px;font-size:min(34px,20cqi);font-weight:400;line-height:1.18;white-space:nowrap}
+.tv .of{font-size:17px;font-size:min(17px,10cqi);color:var(--soft);white-space:nowrap}
+.tl{margin:1px 0 0;font-size:14px;font-weight:500;line-height:1.3;color:var(--ink)}
+.tf{margin:6px 0 0;font-size:12.5px;color:var(--soft);line-height:1.35;display:flex;flex-wrap:wrap;gap:2px 10px}
+.t-att .tf span{white-space:nowrap}
+.js .tile.pop{animation:tpop .5s var(--out)}
+@keyframes tpop{0%{transform:scale(1)}35%{transform:scale(1.035)}100%{transform:scale(1)}}
 
-/* Rozkład */
-.hist-svg{display:block;width:100%;height:auto;overflow:visible}
-.hist-svg .grid{stroke:var(--line);stroke-width:1}
-.hist-svg .col{fill:var(--accent);transform-box:fill-box;transform-origin:50% 100%}
-.hist-svg .bar.lo .col{fill:var(--fail);opacity:.55}
-.hist-svg .bar.ok .col{fill:var(--pass)}
-.hist-svg .hit{fill:transparent}
-.hist-svg .cnt{fill:var(--ink);font:700 15px var(--text);text-anchor:middle}
-.hist-svg .ax{fill:var(--soft);font:500 13px var(--text);text-anchor:middle}
-.hist-svg .thr{stroke:var(--ink);stroke-width:2;stroke-dasharray:4 4}
-.hist-svg .thr-l{fill:var(--ink);font:700 13px var(--text);text-anchor:middle}
-.hist-svg .bar{cursor:pointer}
-.hist-svg .bar.sel .col{opacity:1;fill:var(--accent)}
-.hist-svg .bar.dim .col{opacity:.25}
-.js .hist:not(.in) .col{transform:scaleY(0)}
-.js .hist.in .col{transition:transform .8s var(--ease)}
-.js .hist.in .bar:nth-child(odd) .col{transition-delay:.08s}
-.js .hist.in .bar:nth-child(3n) .col{transition-delay:.16s}
-.hist-cap{margin:8px 0 0;color:var(--soft);font-size:14px;min-height:1.5em}
-.dots-wrap{margin-top:16px;border-top:1px solid var(--line);padding-top:12px}
-.dots-svg{display:block;width:100%;height:auto;max-height:180px}
-.dots-svg .dot{fill:var(--pass)}
-.dots-svg .dot.lo{fill:var(--fail)}
-.js .hist:not(.in) .dot{opacity:0}
-.js .hist.in .dot{transition:opacity .5s var(--ease);transition-delay:calc(var(--i) * 15ms + .3s)}
+/* Rozkład: każda kropka to osoba */
+.sw{position:relative;padding-top:26px}
+.sw-plot{position:relative;display:flex;align-items:flex-end;gap:4px;min-height:150px;border-bottom:1.5px solid var(--line)}
+.sw-bin{flex:1 1 0;min-width:0;display:flex;flex-direction:column;justify-content:flex-end;align-items:stretch;padding-bottom:4px;border-radius:10px 10px 0 0;transition:opacity .3s var(--ease)}
+.sw-bin.dim{opacity:.28}
+.sw-n{display:block;text-align:center;font:700 13px var(--text);color:var(--ink);min-height:18px;margin-bottom:3px}
+button.sw-n{text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px;width:100%}
+.sw-r{display:flex;justify-content:center;gap:2px;margin-top:2px}
+.tk{position:relative;display:flex;align-items:center;justify-content:center;width:calc((100% - (var(--c) - 1) * 2px) / var(--c));max-width:30px;aspect-ratio:1/1;border-radius:50%;background:var(--fail);color:#fff;overflow:hidden;font:700 10.5px/1 var(--text);flex:0 0 auto;transform-origin:50% 100%}
+.tk.ok{background:var(--pass)}
+.tk.lo{opacity:.72}
+.tk b{font-weight:700;letter-spacing:.02em}
+.tk img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.tk.ok img{box-shadow:inset 0 0 0 2px var(--pass)}
+.tk.on{outline:2.5px solid var(--ink);outline-offset:1.5px;z-index:2}
+.js .hist:not(.in) .tk{opacity:0;transform:translateY(14px) scale(.4)}
+.js .hist.in .tk{transition:opacity .5s var(--out),transform .6s var(--out);transition-delay:calc(var(--d) * 28ms + .1s)}
+.js .hist.in .tk.lo{opacity:.72}
+.tk.blink{animation:blink .9s var(--out)}
+@keyframes blink{0%{transform:none}35%{transform:scale(1.28)}100%{transform:none}}
+.sw-thr{position:absolute;top:0;bottom:0;width:0;border-left:2px dashed var(--ink);opacity:.75;pointer-events:none;z-index:1}
+.sw-thr span{position:absolute;top:0;left:6px;white-space:nowrap;font:700 12px var(--text);color:var(--ink);background:var(--card);padding:0 4px;border-radius:6px}
+.sw-ax{position:relative;height:20px;margin-top:4px}
+.sw-ax span{position:absolute;transform:translateX(-50%);font:500 12px var(--text);color:var(--soft)}
+.sw-ax span:first-child{transform:none}.sw-ax span:last-child{transform:translateX(-100%)}
+.sw-leg{display:flex;gap:16px;margin-top:10px;font-size:13px;color:var(--soft)}
+.hist-cap{margin:6px 0 0;color:var(--soft);font-size:13.5px;min-height:1.5em}
+.tip{position:fixed;z-index:20;left:0;top:0;max-width:240px;display:flex;align-items:center;gap:10px;background:var(--ink);color:var(--card);border-radius:16px;padding:9px 13px 9px 9px;box-shadow:0 14px 34px rgba(0,0,0,.28);pointer-events:none;opacity:0;transform:translateY(6px) scale(.96);transition:opacity .18s var(--ease),transform .22s var(--out)}
+.tip.on{opacity:1;transform:none}
+.tip .av{flex:0 0 36px;width:36px;height:36px}
+.tip b{display:block;font-size:14px;line-height:1.3}
+.tip small{display:block;font-size:12.5px;opacity:.82;line-height:1.35}
+.tip .st{font-weight:700;opacity:1}
+.tip .st.ok{color:#7EE2AE}.tip .st.lo{color:#F3C4A8}
 
 /* Przepisy */
 .seg{display:inline-flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
-.seg button{padding:7px 12px;border-radius:999px;background:var(--track);font-size:13.5px;font-weight:500;color:var(--ink)}
-.seg button.on{background:var(--accent);color:var(--on-accent)}
-.seg button em{font-style:normal;font-weight:700;opacity:.75;margin-left:3px}
+.seg button{padding:7px 12px;border-radius:999px;background:var(--track);font-size:13.5px;font-weight:500;color:var(--ink);transition:background .2s var(--ease)}
+.seg button.on{background:linear-gradient(120deg,var(--accent),var(--accent2));color:var(--on-accent)}
+.seg button em{font-style:normal;font-weight:700;opacity:.8;margin-left:3px}
 .no-js .seg.rsort{display:none}
 .rlist{list-style:none;margin:0;padding:0}
 .rrow{border-top:1px solid var(--line)}
 .rbtn{display:grid;grid-template-columns:40px 1fr auto;grid-template-areas:"n t p" "n b b";column-gap:12px;row-gap:8px;width:100%;text-align:left;padding:14px 0}
-.rno{grid-area:n;align-self:start;width:40px;height:40px;border-radius:12px;background:var(--track);display:flex;align-items:center;justify-content:center;font-family:var(--voice);font-size:18px;line-height:1.3}
+.rno{grid-area:n;align-self:start;width:40px;height:40px;border-radius:13px;background:var(--track);color:var(--accent);display:flex;align-items:center;justify-content:center;font-family:var(--voice);font-size:18px;line-height:1.3}
 .rtxt{grid-area:t;min-width:0}
 .rtxt b{display:block;font-weight:500;font-size:15.5px;line-height:1.35}
 .rtxt small{color:var(--soft);font-size:13px}
 .rpct{grid-area:p;font-family:var(--voice);font-size:22px;line-height:1.3}
 .rbar{grid-area:b;height:8px;border-radius:999px;background:var(--track);overflow:hidden}
-.rbar i{display:block;height:100%;border-radius:999px;background:var(--accent);transform-origin:0 50%}
+.rbar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--accent),var(--accent2));transform-origin:0 50%}
 .rrow.ok .rbar i{background:var(--pass)}
 .rrow.lo .rbar i{background:var(--fail)}
 .js .rules:not(.in) .rbar i{transform:scaleX(0)}
-.js .rules.in .rbar i{transition:transform .9s var(--ease) .1s}
+.js .rules.in .rbar i{transition:transform .9s var(--out);transition-delay:calc(var(--i) * 40ms + .1s)}
 .rmore{display:none;margin:-4px 0 14px 52px;color:var(--soft);font-size:14px}
 .rrow.open .rmore{display:block}
 
-/* Najtrudniejsze */
-.hqs{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
-.hq{display:flex;gap:14px;padding:14px;border-radius:18px;background:var(--bg);border:1px solid var(--line)}
-.hq-rate{flex:0 0 72px;text-align:center}
-.hq-rate b{display:block;font-family:var(--voice);font-weight:400;font-size:28px;line-height:1.26;color:var(--fail)}
-.hq-rate small{color:var(--soft);font-size:12px}
-.hq-body{min-width:0}
-.hq-meta{margin:0;color:var(--soft);font-size:13px}
-.hq-text{margin:4px 0 0;font-size:15px;line-height:1.45}
-.js .hq:not(.open) .hq-text{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
-.hq-more{display:none;margin-top:6px;color:var(--accent);font-weight:500;font-size:14px}
-.js .hq.long .hq-more{display:inline-block}
-.js .hq.in{transition-delay:calc(var(--d) * 70ms)}
+/* Najtrudniejsze pytania: slajdy */
+.qs-wrap{position:relative}
+.qs{list-style:none;margin:0 -18px;padding:2px 18px 6px;display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;scroll-padding:0 18px;-webkit-overflow-scrolling:touch;scrollbar-width:none;outline:none}
+.qs::-webkit-scrollbar{display:none}
+.hq{flex:0 0 88%;scroll-snap-align:start;scroll-snap-stop:always;display:flex;flex-direction:column;gap:10px;padding:14px 12px;border-radius:20px;background:var(--bg);border:1px solid var(--line);min-width:0}
+.hq-top{display:flex;align-items:center;gap:14px}
+.hq-rate{flex:0 0 auto;text-align:center;min-width:64px}
+.hq-rate b{display:block;font-family:var(--voice);font-weight:400;font-size:34px;line-height:1.15}
+.hq-rate small{color:var(--soft);font-size:12px;font-weight:500}
+.hq-meta{min-width:0}
+.hq-meta p{margin:0;font-size:13px;color:var(--soft);line-height:1.4}
+.hq-meta .had{color:var(--ink);font-weight:500;display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}
+.tag{background:var(--track);color:var(--accent);border-radius:999px;padding:1px 8px;font-weight:700;font-size:12px}
+.hq-text{margin:0;font-size:15.5px;line-height:1.5}
+.hq-hint{margin:2px 0 0;font-size:13px;color:var(--soft)}
+.opts{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.opt{position:relative;border-radius:14px;background:var(--card);border:1.5px solid var(--line);overflow:hidden;transition:border-color .25s var(--ease)}
+.ob{position:relative;z-index:1;display:flex;align-items:flex-start;gap:9px;width:100%;text-align:left;padding:10px 10px;font-size:14.5px;line-height:1.4}
+.lt{flex:0 0 26px;height:26px;border-radius:9px;background:var(--track);color:var(--ink);display:flex;align-items:center;justify-content:center;font:700 13px var(--text);transition:background .2s var(--ease),color .2s var(--ease)}
+.ot{flex:1 1 auto;min-width:0;padding-top:2px}
+.om{flex:0 0 22px;height:22px;position:relative;margin-top:2px}
+.js .hq:not(.done) .om,.js .hq:not(.done) .shp{display:none}
+.om svg{position:absolute;inset:0;width:22px;height:22px;fill:none;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round;opacity:0;transform:scale(.5)}
+.mk-ok{stroke:var(--pass)}.mk-no{stroke:#C2412D}
+.shr{position:absolute;left:0;top:0;bottom:0;width:100%;z-index:0;pointer-events:none}
+.shr i{display:block;height:100%;background:var(--track);transform-origin:0 50%}
+.opt.c .shr i{background:color-mix(in srgb,var(--pass) 18%,var(--card))}
+.shp{flex:0 0 auto;font:700 12.5px/22px var(--text);font-style:normal;color:var(--soft);margin-top:2px}
+.opt.c .shp{color:var(--pass)}
+.opt.sel{border-color:var(--accent)}
+.opt.sel .lt{background:linear-gradient(135deg,var(--accent),var(--accent2));color:var(--on-accent)}
+.hq-act{display:flex;flex-wrap:wrap;gap:8px;margin-top:2px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;border-radius:999px;padding:10px 16px;font-weight:700;font-size:14.5px;line-height:1.2;white-space:nowrap;transition:opacity .2s var(--ease),transform .15s var(--ease)}
+.btn:active{transform:scale(.97)}
+.btn.pri{background:linear-gradient(120deg,var(--accent),var(--accent2));color:var(--on-accent)}
+.btn.pri[disabled]{opacity:.38;cursor:default}
+.btn.ghost{background:var(--track);color:var(--ink)}
+.btn.nxt{align-self:flex-start;background:var(--ink);color:var(--card)}
+.btn.nxt .i{transition:transform .3s var(--out)}
+.btn.nxt[hidden]{display:none}
+.hq-res{margin:0;font-weight:500;font-size:14.5px;min-height:0}
+.hq-res:empty{display:none}
+.hq-res.ok{color:var(--pass)}.hq-res.bad{color:#C2412D}
+/* Bez JS i w druku (po zakończeniu egzaminu): od razu klucz i rozkład */
+.no-js .hq-act,.no-js .hq-hint,.no-js .jsonly,.js .nojs,.no-js .hist-cap{display:none}
+.no-js .opt.c,.hq.done .opt.c{border-color:var(--pass)}
+.no-js .opt.c .om .mk-ok,.hq.done .opt.c .om .mk-ok{opacity:1;transform:none}
+.hq.done .opt.miss .om .mk-no{opacity:1;transform:none}
+.hq.done .opt.miss{border-color:#C2412D}
+.hq.done .opt.skip{border-style:dashed}
+.js .hq:not(.done) .shr i{transform:scaleX(0)}
+.js .hq:not(.done) .shp{opacity:0}
+.hq.done .shr i{transition:transform .8s var(--out);transition-delay:calc(var(--i) * 70ms + .1s)}
+.hq.done .shp{transition:opacity .4s var(--ease);transition-delay:calc(var(--i) * 70ms + .4s)}
+.hq.done .om svg{transition:opacity .3s var(--ease),transform .45s var(--out);transition-delay:calc(var(--i) * 70ms)}
+.hq.done .ob{cursor:default}
+.hq.done .hq-act{display:none}
+.qs-nav{display:none;position:absolute;top:50%;width:44px;height:44px;margin-top:-22px;border-radius:50%;background:var(--card);border:1px solid var(--line);color:var(--ink);align-items:center;justify-content:center;box-shadow:0 8px 22px var(--glow);z-index:2;transition:opacity .2s var(--ease)}
+.qs-nav .i{width:20px;height:20px}
+.qs-nav[disabled]{opacity:0;pointer-events:none}
+.qs-nav.prev{left:-12px}.qs-nav.next{right:-12px}
+.qs-dots{display:flex;justify-content:center;gap:7px;margin-top:12px}
+.qd{width:8px;height:8px;border-radius:999px;background:var(--line);transition:transform .3s var(--out),background .3s var(--ease)}
+.qd.on{background:var(--accent);transform:scale(1.35)}
+.qd.ok{background:var(--pass)}.qd.bad{background:#C2412D}
+.qd.on.ok,.qd.on.bad{outline:2px solid var(--accent);outline-offset:2px}
+.no-js .qs-dots,.no-js .qs-nav{display:none!important}
+.no-js .qs{display:block;overflow:visible;margin:0;padding:0}
+.no-js .hq{margin-top:10px}
+.qs-score{margin:12px 0 0;text-align:center;font-weight:700;font-size:15px}
+.qs-score[hidden]{display:none}
+.lock{display:flex;gap:10px;align-items:flex-start;margin:14px 0 0;padding:12px 14px;border-radius:16px;background:var(--track);font-size:14px;line-height:1.45}
+.lock .i{width:20px;height:20px;color:var(--accent);margin-top:1px}
 
 /* Podium */
 .podium{display:flex;align-items:flex-end;justify-content:center;gap:8px;margin:4px 0 22px}
 .step{flex:1 1 0;max-width:220px;display:flex;flex-direction:column;align-items:stretch;min-width:0}
 .step .who{display:flex;flex-direction:column;align-items:center;gap:4px;margin-bottom:8px;min-height:40px;text-align:center}
-.pname{display:flex;flex-direction:column;align-items:center;gap:4px;max-width:100%}
+.pname{display:flex;flex-direction:column;align-items:center;gap:5px;max-width:100%}
 .pname span{font-weight:500;font-size:14px;line-height:1.3;overflow-wrap:anywhere}
-.ppct{font-family:var(--voice);font-weight:400;font-size:20px;line-height:1.3;color:var(--accent)}
+.ppct{font-family:var(--voice);font-weight:400;font-size:21px;line-height:1.3}
 .step .more{color:var(--soft);font-size:12px}
 .block{border-radius:16px 16px 6px 6px;background:linear-gradient(180deg,var(--accent) 0%,var(--accent2) 140%);color:var(--on-accent);display:flex;justify-content:center;padding-top:10px;transform-origin:50% 100%}
 .block span{font-family:var(--voice);font-size:30px;line-height:1.26}
-.s1 .block{height:118px}.s2 .block{height:88px;opacity:.86}.s3 .block{height:66px;opacity:.72}
+.s1 .block{height:118px}.s2 .block{height:88px;opacity:.88}.s3 .block{height:66px;opacity:.76}
 .step.empty .block{background:var(--track);color:var(--soft);opacity:1}
 .js .rank:not(.in) .block{transform:scaleY(0)}
 .js .rank:not(.in) .step .who{opacity:0;transform:translateY(8px)}
-.js .rank.in .block{transition:transform .7s var(--ease)}
+.js .rank.in .block{transition:transform .7s var(--out)}
 .js .rank.in .s2 .block{transition-delay:.12s}.js .rank.in .s3 .block{transition-delay:.22s}
-.js .rank.in .step .who{transition:opacity .5s var(--ease) .45s,transform .5s var(--ease) .45s}
+.js .rank.in .step .who{transition:opacity .5s var(--out) .45s,transform .5s var(--out) .45s}
 .js .rank.in .s1 .who{transition-delay:.6s}
+
+/* Awatary: zdjęcie albo inicjały w kółku, obwódka = zaliczenie */
+.av{position:relative;flex:0 0 40px;width:40px;height:40px;border-radius:50%;background:linear-gradient(135deg,var(--track),var(--bg2));color:var(--accent);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;overflow:hidden;box-shadow:0 0 0 2px var(--card),0 0 0 3.5px var(--line)}
+.av.ok{box-shadow:0 0 0 2px var(--card),0 0 0 3.5px var(--pass)}
+.av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.av.lg{width:58px;height:58px;flex-basis:58px;font-size:18px}
+.s1 .av.lg{width:70px;height:70px;flex-basis:70px;font-size:21px}
+.av.sm{width:28px;height:28px;flex-basis:28px;font-size:10.5px;box-shadow:none}
 
 /* Lista */
 .tools{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:6px}
@@ -830,20 +1167,17 @@ h2{font-family:var(--voice);font-size:24px;line-height:1.3}
 .list{list-style:none;margin:0;padding:0}
 .row{display:flex;align-items:center;gap:12px;padding:11px 2px;border-top:1px solid var(--line)}
 .row[hidden]{display:none}
-.row.flash{animation:flash 1.6s var(--ease)}
+.row.flash{animation:flash 1.6s var(--out)}
 @keyframes flash{0%,40%{transform:scale(1.02)}100%{transform:none}}
-.place{flex:0 0 34px;text-align:center;font-family:var(--voice);font-size:19px;line-height:1.3;color:var(--soft)}
+.place{flex:0 0 30px;text-align:center;font-family:var(--voice);font-size:19px;line-height:1.3;color:var(--soft)}
 .row.pass .place{color:var(--ink)}
-.av{position:relative;flex:0 0 38px;width:38px;height:38px;border-radius:50%;background:var(--track);color:var(--accent);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;overflow:hidden}
-.av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .who{min-width:0;flex:1 1 auto}
 .row .who b{display:block;font-weight:500;font-size:15.5px;line-height:1.35;overflow-wrap:anywhere}
 .row .who small{display:flex;flex-wrap:wrap;gap:6px;color:var(--soft);font-size:12.5px;margin-top:2px}
-.tag{background:var(--track);color:var(--accent);border-radius:999px;padding:1px 8px;font-weight:700}
-.res{display:flex;flex-direction:column;align-items:flex-end;gap:5px;flex:0 0 74px}
+.res{display:flex;flex-direction:column;align-items:flex-end;gap:5px;flex:0 0 70px}
 .res b{font-family:var(--voice);font-weight:400;font-size:19px;line-height:1.3}
-.mbar{width:64px;height:5px;border-radius:999px;background:var(--track);overflow:hidden}
-.mbar i{display:block;height:100%;background:var(--accent);border-radius:999px}
+.mbar{width:62px;height:5px;border-radius:999px;background:var(--track);overflow:hidden}
+.mbar i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2));border-radius:999px}
 .row.fail .mbar i{background:var(--fail)}
 .pill{flex:0 0 auto;border-radius:999px;padding:4px 10px;font-size:12.5px;font-weight:700}
 .pill.ok{background:var(--track);color:var(--pass)}
@@ -853,7 +1187,7 @@ h2{font-family:var(--voice);font-size:24px;line-height:1.3}
 
 /* Nie przystąpili */
 .chips{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
-.chips li{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:6px 11px;font-size:14px}
+.chips li{display:flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:4px 12px 4px 4px;font-size:14px}
 .chips li small{display:block;color:var(--soft);font-size:12px}
 .js .chips.long:not(.open) li:nth-child(n+13){display:none}
 .miss-more{display:none;margin-top:12px;color:var(--accent);font-weight:700}
@@ -861,6 +1195,8 @@ h2{font-family:var(--voice);font-size:24px;line-height:1.3}
 .js .chips.open + .miss-more{display:none}
 
 /* Rzetelność */
+.facts{list-style:none;margin:14px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:8px 18px;font-size:14.5px;color:var(--soft)}
+.facts b{color:var(--ink);font-weight:700;margin-right:3px}
 .stack{display:flex;height:14px;border-radius:999px;overflow:hidden;background:var(--track)}
 .stack i{display:block;height:100%}
 .stack .ok{background:var(--pass)}.stack .warning{background:var(--warn)}.stack .suspicious{background:#C2412D}
@@ -870,76 +1206,93 @@ h2{font-family:var(--voice);font-size:24px;line-height:1.3}
 .itab td+td,.itab th+th{text-align:right;width:80px}
 
 /* Pusto */
-.empty{text-align:center;padding:30px 18px}
-.empty h3{font-family:var(--voice);font-size:22px;line-height:1.3;margin-top:8px}
+.empty{text-align:center;padding:28px 18px}
+.empty .art{display:inline-block;border-radius:20px}
+.empty h3{font-family:var(--voice);font-size:23px;line-height:1.3;margin-top:6px}
 .empty p{color:var(--soft);margin:6px auto 0;max-width:420px}
-.empty-art{width:150px;height:122px}
+.empty-art{display:block;width:150px;height:122px}
 .empty-art .sheet{fill:var(--bg);stroke:var(--line);stroke-width:2}
 .empty-art .lines rect{fill:var(--track)}
 .empty-art .pencil{fill:var(--accent);transform-box:view-box;transform-origin:110px 100px}
-.js .empty-art .pencil{animation:write 4.6s var(--ease) infinite}
-@keyframes write{0%,100%{transform:none}30%{transform:translate(-14px,-6px) rotate(-6deg)}55%{transform:translate(-30px,4px)}}
+.empty-art.write .pencil{animation:write 2.2s var(--out)}
+@keyframes write{0%{transform:none}35%{transform:translate(-14px,-6px) rotate(-6deg)}70%{transform:translate(-30px,4px)}100%{transform:none}}
 
 /* Stopka */
 .foot{margin:34px auto 10px;text-align:center;color:var(--soft);font-size:13.5px;max-width:560px}
 .foot .logo{width:54px;height:54px;object-fit:contain;opacity:.9}
 .foot p{margin:6px 0 0}
-.foot .tiny{font-size:12px;opacity:.8}
+.foot .tiny{font-size:12px;opacity:.85}
 
-/* Wąski telefon: napisy wykresu nie maleją razem z SVG, przełącznik mieści trzy grupy */
-@media (max-width:620px){.hist-svg .cnt{font-size:26px}.hist-svg .ax,.hist-svg .thr-l{font-size:22px}}
-@media (max-width:380px){.switch button{font-size:13.5px;padding:10px 2px}.switch button em{margin-left:3px;font-size:11px}}
+@media (max-width:380px){.switch button{font-size:13.5px;padding:10px 2px}.switch button em{margin-left:3px;font-size:11px}.tv .num{font-size:30px}.hero{padding-left:16px;padding-right:16px}h1{font-size:27px}}
 /* Szerzej */
 @media (min-width:900px){
   .wrap{padding:0 28px 60px}
-  .hero{margin:0 -28px;padding:56px 40px 52px;border-radius:0 0 40px 40px}
-  .hero-in>*{max-width:64%}
-  .crest{width:84px;height:84px}
-  h1{font-size:52px}
-  .scope{font-size:17px}
-  .switch-wrap{margin:0 -28px;padding-left:28px;padding-right:28px}
-  .panel{grid-template-columns:1fr 1fr;column-gap:18px}
-  .aud-due .panel-due,.aud-all .panel-all,.aud-voluntary .panel-voluntary{display:grid}
-  .panel>.sec{grid-column:1 / -1}
-  .panel>.att,.panel>.scores{grid-column:auto}
-  .sec{padding:28px 30px}
-  .big .num{font-size:84px}
-  .hist-box,.dots-wrap{max-width:760px;margin-left:auto;margin-right:auto}
+  .hero{margin:0 -28px;padding:52px 44px 76px;border-radius:0 0 44px 44px}
+  .hrow{flex-direction:row-reverse;justify-content:space-between;align-items:center;gap:32px}
+  .crest{width:132px;height:132px}
+  h1{font-size:54px;line-height:1.14}
+  .scope{font-size:18px;margin-top:10px}
+  .meta{margin-top:26px;gap:10px}
+  .chip{font-size:15px;padding:5px 16px 5px 5px}
+  .chip .ic{width:30px;height:30px}
+  .switch-wrap{margin:-30px -28px 0;padding-left:28px;padding-right:28px}
+  .band{grid-template-columns:repeat(4,1fr);gap:14px}
+  .band.n3 .tile:first-child{grid-column:auto}
+  .band.n3{grid-template-columns:repeat(3,1fr)}
+  .band.n1{grid-template-columns:1fr}
+  .tile{padding:20px 20px 18px}
+  .tile .tg{width:52px;height:52px;margin-bottom:10px}
+  .tv .num{font-size:38px;font-size:min(38px,19cqi)}
+  .sec{padding:28px 32px;margin-top:18px}
+  .hist .sw,.hist .sw-leg,.hist .hist-cap{max-width:820px;margin-left:auto;margin-right:auto}
+  .sw-plot{min-height:200px;gap:8px}
   .rlist{display:grid;grid-template-columns:1fr 1fr;column-gap:36px}
   .rank .list,.rank .tools,.podium{max-width:760px;margin-left:auto;margin-right:auto}
-  .hq-text{font-size:16px}
-  .sash i{bottom:auto;top:46%;height:34px;width:70%;left:58%;transform:rotate(-24deg)}
-  .sash .s2{bottom:auto;top:calc(46% + 44px)}
-  .sash .sheen{bottom:auto;left:58%;top:40%;height:90px;transform:rotate(-24deg) translateX(-120%)}
+  .qs{margin:0;padding:2px 2px 6px;scroll-padding:0;gap:16px}
+  .hq{flex-basis:calc(50% - 8px);padding:22px}
+  .qs-nav{display:flex}
+  .qs-nav.prev{left:-22px}.qs-nav.next{right:-22px}
+  .hq-text{font-size:16.5px}
   .grp-note{grid-column:1 / -1}
 }
-.js .sash .sheen.go{animation:sheen 1.8s var(--ease)}
-@keyframes sheen{from{opacity:0;transform:rotate(-6deg) translateX(-120%)}20%{opacity:1}to{opacity:0;transform:rotate(-6deg) translateX(420%)}}
-@media (min-width:900px){@keyframes sheen{from{opacity:0;transform:rotate(-24deg) translateX(-120%)}20%{opacity:1}to{opacity:0;transform:rotate(-24deg) translateX(420%)}}}
+@media (hover:hover){.tk:hover{outline:2.5px solid var(--ink);outline-offset:1.5px;z-index:2}.opt:not(.done) .ob:hover .lt{background:var(--line)}}
 
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
-  .js .rv,.js .rv.in{opacity:1;transform:none}
-  .js .hist .col,.js .rules .rbar i,.js .rank .block{transform:none}
-  .js .rank .step .who,.js .hist .dot{opacity:1;transform:none}
-  .js .scores .ring-arc{stroke-dashoffset:var(--off)}
+  .js .rv,.js .rv.in{opacity:1!important;transform:none!important}
+  .js .rules .rbar i,.js .rank .block{transform:none!important}
+  .js .rank .step .who,.js .hist .tk{opacity:1!important;transform:none!important}
+  .js .hist .tk.lo{opacity:.72!important}
+  .js .band .arc{stroke-dashoffset:var(--off)!important}
 }
 
 @page{size:A4;margin:14mm 12mm 16mm}
 @media print{
   body{font-size:11.5pt;background:var(--bg)}
   .wrap{max-width:none;padding:0}
-  .hero{margin:0;border-radius:18px;padding:26px 24px 70px}
-  .switch-wrap,.tools,.seg,.hq-more,.miss-more,.hist-cap{display:none!important}
+  .hero{margin:0;border-radius:18px;padding:24px 24px 26px}
+  .crest{width:70px;height:70px}
+  .hero+.panel,.hero+.switch-wrap+.panel{margin-top:0}
+  .jsonly{display:none!important}.nojs{display:inline!important}
+  .switch-wrap,.tools,.seg,.miss-more,.hist-cap,.hq-act,.hq-hint,.qs-nav,.qs-dots,.qs-score,.btn{display:none!important}
   .grp-note{display:block}
   .js .rv,.rv{opacity:1!important;transform:none!important}
-  .col,.rbar i,.block,.step .who,.dot{transform:none!important;opacity:1!important}
-  .ring-arc{stroke-dashoffset:var(--off)!important}
-  .chips li{display:inline-block!important}
-  .hq-text{display:block!important;-webkit-line-clamp:none!important;overflow:visible!important}
-  .sec{break-inside:avoid;page-break-inside:avoid;border-radius:16px}
-  .rank,.miss,.rules{break-inside:auto;page-break-inside:auto}
-  .row,.rrow,.hq{break-inside:avoid;page-break-inside:avoid}
+  .rbar i,.block,.step .who,.tk,.shr i{transform:none!important;opacity:1!important}
+  .tk.lo{opacity:.72!important}
+  .arc{stroke-dashoffset:var(--off)!important}
+  .tk{width:var(--pc);height:var(--pc);max-width:none}
+  .band{display:block}
+  .tile{display:inline-block;vertical-align:top;width:23.5%;margin:0 1% 0 0;padding:12px}
+  .band.n1 .tile{width:100%}
+  .chips li{display:inline-flex!important}
+  .qs{display:block!important;overflow:visible!important;margin:0!important;padding:0!important}
+  .hq{margin-top:10px;break-inside:avoid;page-break-inside:avoid}
+  .opt.c{border-color:var(--pass)}
+  .opt.c .om .mk-ok{opacity:1!important;transform:none!important}
+  .shp{opacity:1!important}
+  .sec{break-inside:avoid;page-break-inside:avoid;border-radius:16px;box-shadow:none}
+  .rank,.miss,.rules,.hard{break-inside:auto;page-break-inside:auto}
+  .row,.rrow{break-inside:avoid;page-break-inside:avoid}
   .rmore{display:block}
   .list .row[hidden]{display:flex!important}
 }
@@ -952,18 +1305,22 @@ JS = r"""
   var still=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;
   function $(s,el){return (el||d).querySelector(s)}
   function $$(s,el){return Array.prototype.slice.call((el||d).querySelectorAll(s))}
+  function word(n,a,b,c){n=Math.abs(n);return n===1?a:(n%10>=2&&n%10<=4&&(n%100<12||n%100>14))?b:c}
+  function replay(el,cls){if(still||!el)return;el.classList.remove(cls);void el.offsetWidth;el.classList.add(cls)}
+
+  /* dymek kropek rozkładu (jeden na stronę) */
+  var tip=d.createElement('div');tip.className='tip';tip.setAttribute('role','tooltip');body.appendChild(tip);var cur=null;
 
   /* odsłanianie */
   var io=('IntersectionObserver' in window)?new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){show(e.target);io.unobserve(e.target)}})},{rootMargin:'0px 0px -8% 0px'}):null;
   function show(el){el.classList.add('in');$$('[data-count]',el).forEach(count)}
   function watch(scope){$$('.rv',scope).forEach(function(el){if(el.classList.contains('in'))return;if(io&&!still)io.observe(el);else show(el)})}
-  $$('.ring-arc').forEach(function(a){a.style.setProperty('--circ',a.getAttribute('data-circ'));a.style.setProperty('--off',a.getAttribute('data-off'))});
 
   /* liczenie w górę - kończy dokładnie na napisie z serwera */
   function count(el){
-    if(still||el._done)return;el._done=1;var end=parseFloat(el.getAttribute('data-count'))||0,txt=el.textContent,t0=null;
+    if(still||el._done)return;el._done=1;var end=parseFloat(el.getAttribute('data-count'))||0,txt=el.textContent,pct=/%$/.test(txt),t0=null;
     if(end<2)return;
-    function step(t){if(!t0)t0=t;var k=Math.min(1,(t-t0)/900),e=1-Math.pow(1-k,3);el.textContent=Math.round(end*e);if(k<1)requestAnimationFrame(step);else el.textContent=txt}
+    function step(t){if(!t0)t0=t;var k=Math.min(1,(t-t0)/950),e=1-Math.pow(1-k,3);el.textContent=Math.round(end*e)+(pct?'%':'');if(k<1)requestAnimationFrame(step);else el.textContent=txt}
     requestAnimationFrame(step);
   }
 
@@ -975,7 +1332,7 @@ JS = r"""
     $$('button',sw).forEach(function(b){var on=b===btn;b.classList.toggle('on',on);b.setAttribute('aria-selected',on?'true':'false')});
     sw.setAttribute('data-i',btn.getAttribute('data-i'));
     var p=$('#panel-'+aud);if(p&&!still){p.classList.remove('enter');void p.offsetWidth;p.classList.add('enter')}
-    watch(p);
+    hideTip();watch(p);if(p)p.dispatchEvent(new CustomEvent('shown'));
     if(push&&history.replaceState)history.replaceState(null,'','#'+aud);
   }
   if(sw){
@@ -985,9 +1342,15 @@ JS = r"""
   }
   watch(d);
 
-  /* pierścień: procent albo liczba osób */
-  $$('.ring').forEach(function(r){var v=$('.ring-v',r),a=v.textContent,b=r.getAttribute('data-alt');
-    r.addEventListener('click',function(){var alt=!r.classList.contains('alt');r.classList.toggle('alt',alt);v.textContent=alt?b:a})});
+  /* herb: dotknięcie = skinienie */
+  var crest=$('.crest');
+  $$('.crest-btn').forEach(function(b){b.addEventListener('click',function(){replay(crest,'nod')})});
+
+  /* kafle: dotknięcie przełącza liczbę („3 z 4” <-> „75%”) */
+  $$('.tile').forEach(function(t){
+    function flip(){if(t.hasAttribute('data-alt'))t.classList.toggle('alt');replay(t,'pop')}
+    t.addEventListener('click',flip);t.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();flip()}});
+  });
 
   /* przepisy */
   $$('.rules').forEach(function(sec){
@@ -1004,9 +1367,68 @@ JS = r"""
     })});
   });
 
-  /* najtrudniejsze: rozwiń długie */
-  $$('.hq').forEach(function(q){var t=$('.hq-text',q);if(t&&t.scrollHeight>t.clientHeight+4)q.classList.add('long');
-    var b=$('.hq-more',q);b&&b.addEventListener('click',function(){var o=!q.classList.contains('open');q.classList.toggle('open',o);b.textContent=o?'Zwiń':'Pokaż całe pytanie'})});
+  /* dymek kropki rozkładu: tylko to, co serwer włożył do atrybutów (jawność) */
+  function hideTip(){tip.classList.remove('on');if(cur)cur.classList.remove('on');cur=null}
+  function showTip(tk){
+    if(cur)cur.classList.remove('on');cur=tk;tk.classList.add('on');
+    var ok=tk.dataset.ok==='1',av='';
+    if(tk.dataset.i!==undefined){av='<span class="av'+(ok?' ok':'')+'"><b></b></span>'}
+    tip.innerHTML=av+'<span><b></b><small class="s"></small><small class="st '+(ok?'ok':'lo')+'"></small></span>';
+    var b=$('span>b',tip);b.textContent=tk.dataset.h||'';
+    $('.s',tip).textContent=tk.dataset.s||'';if(!tk.dataset.s)$('.s',tip).remove();
+    $('.st',tip).textContent=ok?'Zaliczone':'Bez zaliczenia';
+    if(av){$('.av b',tip).textContent=tk.dataset.i;if(tk.dataset.ph){var im=d.createElement('img');im.alt='';im.referrerPolicy='no-referrer';im.onerror=function(){im.remove()};im.src=tk.dataset.ph;$('.av',tip).appendChild(im)}}
+    var r=tk.getBoundingClientRect(),w=tip.offsetWidth,hh=tip.offsetHeight,vw=root.clientWidth;
+    var x=Math.max(8,Math.min(vw-w-8,r.left+r.width/2-w/2)),y=r.top-hh-10;if(y<8)y=r.bottom+10;
+    tip.style.left=x+'px';tip.style.top=y+'px';tip.classList.add('on');
+  }
+  var fine=window.matchMedia&&matchMedia('(hover: hover)').matches;
+  $$('.tk').forEach(function(tk){
+    tk.addEventListener('click',function(e){e.stopPropagation();if(cur===tk){hideTip()}else showTip(tk)});
+    if(fine){tk.addEventListener('mouseenter',function(){showTip(tk)});tk.addEventListener('mouseleave',hideTip)}
+    tk.addEventListener('focus',function(){showTip(tk)});tk.addEventListener('blur',hideTip);
+  });
+  d.addEventListener('click',function(e){if(cur&&!e.target.closest('.tk'))hideTip()});
+  window.addEventListener('scroll',function(){if(cur)hideTip()},{passive:true});
+  d.addEventListener('keydown',function(e){if(e.key==='Escape')hideTip()});
+
+  /* najtrudniejsze pytania: slajdy, sprawdź się, pokaż odpowiedzi */
+  $$('.hard').forEach(function(sec){
+    var track=$('.qs',sec),slides=$$('.hq',sec),dots=$$('.qd',sec),prev=$('.qs-nav.prev',sec),next=$('.qs-nav.next',sec),score=$('.qs-score',sec);
+    var tally={checked:0,hit:0};
+    function idx(){var best=0,bd=1e9,L=track.getBoundingClientRect().left;slides.forEach(function(s,i){var dd=Math.abs(s.getBoundingClientRect().left-L-(window.innerWidth>=900?0:18));if(dd<bd){bd=dd;best=i}});return best}
+    function go(i){i=Math.max(0,Math.min(slides.length-1,i));var s=slides[i];track.scrollTo({left:s.offsetLeft-track.offsetLeft-(window.innerWidth>=900?0:18),behavior:still?'auto':'smooth'})}
+    function sync(){var i=idx(),atEnd=track.scrollLeft+track.clientWidth>=track.scrollWidth-4;dots.forEach(function(dt,k){dt.classList.toggle('on',k===i)});if(prev)prev.disabled=i===0&&track.scrollLeft<4;if(next)next.disabled=atEnd}
+    var raf=0;track.addEventListener('scroll',function(){if(!raf)raf=requestAnimationFrame(function(){raf=0;sync()})},{passive:true});
+    dots.forEach(function(dt){dt.addEventListener('click',function(){go(+dt.dataset.i)})});
+    prev&&prev.addEventListener('click',function(){go(idx()-1)});next&&next.addEventListener('click',function(){go(idx()+1)});
+    track.addEventListener('keydown',function(e){if(e.target!==track)return;if(e.key==='ArrowRight'){e.preventDefault();go(idx()+1)}if(e.key==='ArrowLeft'){e.preventDefault();go(idx()-1)}});
+    sec.closest('.panel').addEventListener('shown',sync);setTimeout(sync,60);
+    slides.forEach(function(q,qi){
+      var opts=$$('.opt',q),chk=$('.chk',q),shw=$('.shw',q),res=$('.hq-res',q),nx=$('.nxt',q),multi=q.dataset.multi==='1';
+      if(!opts.length)return;
+      opts.forEach(function(o){var b=$('.ob',o);b.addEventListener('click',function(){if(q.classList.contains('done'))return;
+        var on=!o.classList.contains('sel');if(!multi)opts.forEach(function(x){x.classList.remove('sel');$('.ob',x).setAttribute('aria-pressed','false')});
+        o.classList.toggle('sel',on);b.setAttribute('aria-pressed',on?'true':'false');chk.disabled=!opts.some(function(x){return x.classList.contains('sel')})})});
+      function letters(list){return list.map(function(o){return $('.lt',o).textContent}).join(', ')}
+      function finish(mode){
+        q.classList.add('done');var good=opts.filter(function(o){return o.dataset.c==='1'});
+        opts.forEach(function(o){var c=o.dataset.c==='1',s=o.classList.contains('sel');if(mode==='check'){if(s&&!c)o.classList.add('miss');if(c&&!s)o.classList.add('skip')}});
+        if(mode==='check'){
+          var hit=opts.every(function(o){return (o.dataset.c==='1')===o.classList.contains('sel')});
+          tally.checked++;if(hit)tally.hit++;
+          res.className='hq-res '+(hit?'ok':'bad');
+          res.textContent=hit?'Dobrze! To pytanie sprawiło kłopot większości zdających.':(multi?'Nie wszystko się zgadza. Poprawne: ':'Pudło. Poprawna odpowiedź: ')+(hit?'':letters(good)+'.');
+          if(dots[qi])dots[qi].classList.add(hit?'ok':'bad');
+          if(score){score.hidden=false;score.textContent='Sprawdzone: '+tally.checked+' z '+slides.length+' · trafione: '+tally.hit}
+        }else{res.className='hq-res';res.textContent=(good.length>1?'Poprawne odpowiedzi: ':'Poprawna odpowiedź: ')+letters(good)+'. Paski pokazują, ile zdających wybrało każdą.'}
+        if(nx&&qi<slides.length-1){nx.hidden=false}
+      }
+      chk&&chk.addEventListener('click',function(){finish('check')});
+      shw&&shw.addEventListener('click',function(){finish('show')});
+      nx&&nx.addEventListener('click',function(){go(qi+1)});
+    });
+  });
 
   /* nie przystąpili */
   $$('.miss-more').forEach(function(b){b.addEventListener('click',function(){b.previousElementSibling.classList.add('open')})});
@@ -1024,7 +1446,7 @@ JS = r"""
       if(k==='low')return (parseFloat(x.dataset.v)||0)-(parseFloat(y.dataset.v)||0)||x.dataset.n.localeCompare(y.dataset.n,'pl');
       return (x.dataset.p-y.dataset.p)||x.dataset.n.localeCompare(y.dataset.n,'pl')});rows.forEach(function(r){list.appendChild(r)})});
     function bucket(i,label){st.b=i;if(chip){chip.hidden=i<0;$('span',chip).textContent=i<0?'':'Przedział '+label}apply();
-      $$('.hist .bar',panel).forEach(function(g){g.classList.toggle('sel',i>=0&&+g.dataset.b===i);g.classList.toggle('dim',i>=0&&+g.dataset.b!==i)})}
+      $$('.sw-bin',panel).forEach(function(g){g.classList.toggle('dim',i>=0&&+g.dataset.b!==i)})}
     chip&&$('button',chip).addEventListener('click',function(){bucket(-1,'')});
     panel._bucket=bucket;
     $$('.pname',sec).forEach(function(p){p.addEventListener('click',function(){var key=(p.getAttribute('data-jump')||'').toLowerCase();
@@ -1032,28 +1454,27 @@ JS = r"""
       if(!still){r.classList.remove('flash');void r.offsetWidth;r.classList.add('flash')}})});
   });
 
-  /* rozkład: słupek mówi, ile osób; przy jawnych wynikach filtruje listę */
-  $$('.hist-box').forEach(function(box){
-    var cap=$('.hist-cap',box),panel=box.closest('.panel'),click=box.getAttribute('data-click')==='1';
-    function pick(g){var n=+g.dataset.n,word=n===1?'osoba':(n%10>=2&&n%10<=4&&(n%100<12||n%100>14))?'osoby':'osób';
-      cap.textContent=g.dataset.l+': '+n+' '+word+'.';
-      if(click&&panel&&panel._bucket){panel._bucket(+g.dataset.b,g.dataset.l);if(n){var s=$('.rank',panel);s&&s.scrollIntoView({behavior:still?'auto':'smooth',block:'start'})}}}
-    $$('.bar',box).forEach(function(g){g.addEventListener('click',function(){pick(g)});g.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();pick(g)}})});
-  });
+  /* liczba nad kolumną rozkładu: przy jawnych wynikach filtruje listę */
+  $$('button.sw-n').forEach(function(b){b.addEventListener('click',function(){var panel=b.closest('.panel');if(!panel||!panel._bucket)return;
+    panel._bucket(+b.dataset.b,b.dataset.l);var s=$('.rank',panel);s&&s.scrollIntoView({behavior:still?'auto':'smooth',block:'start'})})});
 
-  /* życie w spoczynku: rzadkie, losowe drobiazgi; nic synchronicznie */
+  /* stan pusty: ołówek pisze na dotknięcie */
+  $$('.empty .art').forEach(function(a){a.addEventListener('click',function(){replay($('.empty-art',a),'write')})});
+
+  /* życie w spoczynku: rzadkie, losowe drobiazgi widocznego panelu; nic synchronicznie, nic w pętli */
   if(!still){
-    var sheen=$('.sash .sheen');
+    function vis(sel){return $$(sel).filter(function(el){return el.offsetParent!==null})}
     function idle(){
       if(!d.hidden){
-        var r=Math.random();
-        if(r<0.4&&sheen){sheen.classList.remove('go');void sheen.offsetWidth;sheen.classList.add('go')}
-        else{var dots=$$('.aud-due .panel-due .field i, .aud-all .panel-all .field i, .aud-voluntary .panel-voluntary .field i').filter(function(i){return !i.classList.contains('m')});
-          if(dots.length){var k=dots[Math.floor(Math.random()*dots.length)];k.classList.remove('tw');void k.offsetWidth;k.classList.add('tw')}}
+        var r=Math.random(),live=$('.chip.live .dot i');
+        if(live&&r<0.3)replay(live,'ping');
+        else if(r<0.5&&crest)replay(crest,'nod');
+        else if(r<0.62){var e=vis('.empty-art')[0];e&&replay(e,'write')}
+        else{var tks=vis('.hist.in .tk');if(tks.length)replay(tks[Math.floor(Math.random()*tks.length)],'blink')}
       }
-      setTimeout(idle,3200+Math.random()*6200);
+      setTimeout(idle,5200+Math.random()*7800);
     }
-    setTimeout(idle,2400+Math.random()*2000);
+    setTimeout(idle,3600+Math.random()*2400);
   }
 })();
 """
@@ -1067,25 +1488,31 @@ def _strip(css: str) -> str:
     return "\n".join(line.strip() for line in css.splitlines() if line.strip())
 
 
-def render(model: Mapping[str, Any], *, crest: Optional[str] = None) -> str:
-    """Pełna strona. `crest` = data URI herbu (None = policz z egzaminu)."""
-    page = model["page"]
-    pal = palette(page["theme"], model["exam"])
+def _css(pal: Mapping[str, Any]) -> str:
     dark = ""
     if pal["dark"]:
         dark = f"@media screen and (prefers-color-scheme:dark){{:root{{{_vars(pal['dark'])}}}}}"
     title_font = "'Iowan Old Style','Palatino Linotype',Georgia,'DejaVu Serif',serif" if pal["serif"] else "var(--voice)"
-    css = _strip(CSS.substitute(fonts=_fonts_css(), light=_vars(pal["light"]), dark=dark, title=title_font))
+    return _strip(CSS.substitute(fonts=_fonts_css(), light=_vars(pal["light"]), dark=dark, title=title_font))
+
+
+def render(model: Mapping[str, Any], *, crest: Optional[str] = None) -> str:
+    """Pełna strona. `crest` = data URI herbu (None = policz z egzaminu)."""
+    page = model["page"]
+    pal = palette(page["theme"], model["exam"])
+    css = _css(pal)
     crest = crest_uri(model["exam"]) if crest is None else crest
-    panels = "".join(_panel(model, aud) for aud in model["audiences"])
+    ids = _Ids()
+    panels = "".join(_panel(model, aud, ids) for aud in model["audiences"])
     ex = model["exam"]
     title = f'Wyniki: {ex["name"]}'
     scheme = "dark" if pal["dark_only"] else ("light dark" if pal["dark"] else "light")
     desc = f'Wyniki egzaminu z przepisów {ex["name"]}' + (f', {ex["province_label"]}' if ex["province_label"] and not ex["national"] else "")
+    theme_color = pal["light"]["hero1"]
     return (
         '<!doctype html><html lang="pl" class="no-js"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
-        f'<meta name="color-scheme" content="{scheme}"><meta name="robots" content="noindex">'
+        f'<meta name="color-scheme" content="{scheme}"><meta name="theme-color" content="{theme_color}"><meta name="robots" content="noindex">'
         f'<title>{_e(title)}</title><meta name="description" content="{_e(desc)}">'
         f'<meta property="og:title" content="{_e(title)}"><meta property="og:description" content="{_e(desc)}">'
         f'<style>{css}</style></head>'
@@ -1097,13 +1524,10 @@ def render(model: Mapping[str, Any], *, crest: Optional[str] = None) -> str:
 def error_page(status: int, message: str) -> str:
     """Strona błędu linku (nieznany / wyłączony) w tym samym stylu, bez danych egzaminu."""
     pal = palette("province", {"scope": "national", "province": None})
-    css = _strip(CSS.substitute(fonts=_fonts_css(), light=_vars(pal["light"]),
-                         dark=f"@media screen and (prefers-color-scheme:dark){{:root{{{_vars(pal['dark'])}}}}}", title="var(--voice)"))
     head = "Tej strony już nie ma" if status == 410 else "Nie znaleźliśmy wyników"
     return ('<!doctype html><html lang="pl" class="no-js"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">'
-            f'<title>{_e(head)}</title><style>{css}</style></head><body class="aud-due"><div class="wrap">'
-            f'<header class="hero"><div class="sash" aria-hidden="true"><i class="s1"></i><i class="s2"></i></div>'
-            f'<div class="hero-in"><h1>{_e(head)}</h1></div></header>'
-            f'<section class="sec empty">{EMPTY_SVG}<p>{_e(message)}</p></section>'
+            f'<title>{_e(head)}</title><style>{_css(pal)}</style></head><body class="aud-due"><div class="wrap">'
+            f'<header class="hero"><div class="hero-in"><h1 class="ht">{_e(head)}</h1></div></header>'
+            f'<main class="panel panel-due"><section class="sec empty">{EMPTY_SVG}<p>{_e(message)}</p></section></main>'
             '<footer class="foot"><p class="tiny">BAZA · bazapodreka.app</p></footer></div></body></html>')

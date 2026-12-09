@@ -73,10 +73,18 @@ async def build_report(st: S.Store, who: S.Who, exam_id: str, now: Optional[date
         rows = await st.database.fetch_all(select(st.t.attempts.c.id, st.t.attempts.c.score_json)
                                            .where(st.t.attempts.c.id.in_(ids)))
         scores = {r["id"]: S._loads(r["score_json"], None) for r in rows}
+        # Wybory osób (strona wyników: rozkład odpowiedzi najtrudniejszych pytań w grupie, po zakończeniu egzaminu).
+        picked: Dict[tuple, Any] = {}
+        if ids:
+            ans = st.t.answers
+            for r in await st.database.fetch_all(select(ans.c.attempt_id, ans.c.qid, ans.c.selected_json)
+                                                 .where(ans.c.attempt_id.in_(ids))):
+                picked[(r["attempt_id"], r["qid"])] = S._loads(r["selected_json"], None) or []
         for a in attempts:
             sc = scores.get(a["attempt_id"]) or {}
             a["questions"] = [{"qid": q["qid"], "number": (bank.get(q["qid"]) or {}).get("number"), "correct": q.get("correct"),
-                               "voided": q.get("voided"), "points": q.get("points"), "max": q.get("max")}
+                               "voided": q.get("voided"), "points": q.get("points"), "max": q.get("max"),
+                               "selected": picked.get((a["attempt_id"], q["qid"]), [])}
                               for q in sc.get("questions") or []]
 
     pass_percent = float(exam["config"]["pass_percent"])
@@ -177,6 +185,16 @@ async def page_model(st: S.Store, who: S.Who, exam_id: str, page: Dict[str, Any]
 
     report = await build_report(st, who, exam_id, with_scores=True)
     return PR.build_model(report, page)
+
+
+async def preview_model(st: S.Store, who: S.Who, exam_id: str, page: Dict[str, Any]) -> Dict[str, Any]:
+    """Model podglądu w aplikacji: jak strona publiczna, więc ze zdjęciami (gdy poziom i `page.photos` pozwalają).
+    Plik HTML/PDF zostaje bez zdjęć z sieci (samowystarczalny, monogramy)."""
+    from app import exam_results_page_rules as PR
+
+    report = await build_report(st, who, exam_id, with_scores=True)
+    photos = (report.get("photos") or {}) if PR.public_photos(page) else None
+    return PR.build_model(report, page, photos=photos)
 
 
 def compose_page(st: S.Store, who: S.Who, exam_id: str, options: Dict[str, Any]):

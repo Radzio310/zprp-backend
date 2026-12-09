@@ -173,7 +173,10 @@ async def public_page(st: S.Store, links: Any, raw_code: str, *, count: bool = T
     else:
         report = await _public_report(st, link, now, with_scores=True)
         page = P.page_settings(link)
-        photos = (report.get("photos") or {}) if P.effective_photos(page["level"], bool(link.get("photos"))) else None
+        # Link z `page` (nowy generator): zdjęcia domyślnie tak, chyba że `page.photos` = false.
+        # Link bez `page` (stara aplikacja): stare pole `photos` linku.
+        show = PR.public_photos(page, bool(link.get("photos")), from_page=bool(link.get("page_json")))
+        photos = (report.get("photos") or {}) if show else None
         model = PR.build_model(report, page, public=True, photos=photos)
         html = await asyncio.to_thread(PH.render, model)
         _PAGE_CACHE[code] = (clock + CACHE_TTL_S, stamp, html)

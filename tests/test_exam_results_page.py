@@ -272,3 +272,109 @@ def test_trasy_strony_podpiete():
     assert '"/public/exam-results/{code}/page"' in pub
     vercel = (root.parent / "BAZA_web" / "vercel.json").read_text(encoding="utf-8")
     assert "/public/exam-results/:kod/page" in vercel
+
+
+# ---------------------------------------------------------------------------
+# Druga runda (09.12.2026): klucz po zakończeniu, liczba osób z pytaniem, jawność dymków, zdjęcia
+# ---------------------------------------------------------------------------
+
+
+def _keyed_report(state="closed", writing=False):
+    """Pytanie q1 (poprawna `b`), q2 (wielokrotnego wyboru, poprawne `a` i `c`) z wyborami osób."""
+    def rows(sel1, sel2):
+        ok1, ok2 = sel1 == ["b"], sorted(sel2) == ["a", "c"]
+        return [{"qid": "q1", "points": float(ok1), "max": 1.0, "correct": ok1, "voided": None, "selected": sel1},
+                {"qid": "q2", "points": float(ok2), "max": 1.0, "correct": ok2, "voided": None, "selected": sel2}]
+
+    attempts = [
+        _att("1", "Jan Zwykły", 100.0, rows=rows(["b"], ["a", "c"])),
+        _att("2", "Ola Delegat", 0.0, rows=rows(["a"], ["a"])),
+        _att("3", "Piotr Cichy", 50.0, voluntary=True, rows=rows(["b"], ["b"])),
+    ]
+    if writing:
+        attempts.append(_att("5", "Adam Pisze", None, status="in_progress"))
+    rep = _report(attempts=attempts)
+    rep["exam"]["state"] = state
+    q1, q2 = _q("q1", 8), _q("q2", 16)
+    q1.update(text="Kiedy sędzia przerywa grę?", answers=[{"key": "a", "text": "Zawsze po faulu"},
+                                                          {"key": "b", "text": "Gdy przewinienie odbiera szansę"}],
+              correct_keys=["b"])
+    q2.update(text="Które sygnały kończą mecz?", multi=True,
+              answers=[{"key": "a", "text": "Sygnał mierzącego czas"}, {"key": "b", "text": "Gwizdek trenera"},
+                       {"key": "c", "text": "Automatyczny sygnał zegara"}], correct_keys=["a", "c"])
+    rep["questions"] = [q1, q2]
+    return rep
+
+
+def test_klucz_dopiero_po_zakonczeniu_egzaminu():
+    page = _page(sections=["hardest"])
+    secret = ("Gdy przewinienie odbiera szansę", "Automatyczny sygnał zegara", "Gwizdek trenera")
+    for rep in (_keyed_report(state="open"), _keyed_report(state="closed", writing=True)):
+        m = PR.build_model(rep, page)
+        assert not m["exam"]["answers_open"]
+        assert all("answers" not in q for g in m["groups"].values() for q in g["hardest"] or [])
+        html = PH.render(m)
+        assert "Kiedy sędzia przerywa grę?" in html  # treść i skuteczność są
+        assert not any(t in html for t in secret) and 'class="opts"' not in html and "data-c=" not in html
+        assert 'class="lock"' in html
+    m = PR.build_model(_keyed_report(), page)
+    assert m["exam"]["answers_open"]
+    due = {q["number"]: q for q in m["groups"]["due"]["hardest"]}
+    # Rozkład wyborów liczony w grupie: zobowiązani Jan (b) i Ola (a) -> po 50%.
+    assert [(a["letter"], a["correct"], a["share"]) for a in due["1"]["answers"]] == [("A", False, 0.5), ("B", True, 0.5)]
+    assert [a["correct"] for a in due["2"]["answers"]] == [True, False, True]
+    vol = {q["number"]: q for q in m["groups"]["voluntary"]["hardest"]}
+    assert [a["share"] for a in vol["1"]["answers"]] == [0.0, 1.0]
+    html = PH.render(m)
+    assert all(t in html for t in secret) and 'class="opts"' in html and "Sprawdź się" in html
+    assert 'data-multi="1"' in html and 'class="lock"' not in html
+
+
+def test_ilu_osobom_wypadlo_pytanie_w_grupie():
+    m = PR.build_model(_keyed_report(state="open"), _page(sections=["hardest"]))
+    assert [q["total"] for q in m["groups"]["due"]["hardest"]] == [2, 2]
+    assert [q["total"] for q in m["groups"]["voluntary"]["hardest"]] == [1, 1]
+    html = PH.render(m)
+    assert "miały je 2 osoby" in html and "miała je 1 osoba" in html
+    assert [PH.had_it(n) for n in (1, 3, 5, 22)] == ["miała je 1 osoba", "miały je 3 osoby", "miało je 5 osób",
+                                                     "miały je 22 osoby"]
+
+
+def _swarm_html(html):
+    return html.split('id="rozklad"')[1].split("</section>")[0]
+
+
+def test_dymki_rozkladu_wg_jawnosci():
+    rep = _report()
+    names = ("Jan Zwykły", "Ola Delegat")
+    full = PR.build_model(rep, _page(sections=["histogram"]))
+    toks = [t for b in full["groups"]["due"]["swarm"] for t in b]
+    assert {t["name"] for t in toks} == set(names) and all("percent" in t for t in toks)
+    sw = _swarm_html(PH.render(full))
+    assert 'data-h="Jan Zwykły"' in sw and "9 z 10 poprawnych · 90%" in sw
+    for level in ("names_nopct", "initials"):
+        m = PR.build_model(rep, _page(level=level, sections=["histogram", "ranking"]))
+        toks = [t for g in m["groups"].values() for b in g["swarm"] for t in b]
+        assert toks and all(set(t) == {"passed"} for t in toks)
+        sw = _swarm_html(PH.render(m))
+        assert not any(n in sw for n in names) and "J. Z." not in sw and "JZ" not in sw
+        assert "90%" not in sw and "poprawnych" not in sw and "Przedział 90-100%" in sw
+    st_ = PR.build_model(rep, _page(level="stats", sections=["histogram"]))
+    sw = _swarm_html(PH.render(st_))
+    assert not any(n in sw for n in names) and "Wynik 90%" in sw and "poprawnych" not in sw
+
+
+def test_zdjecia_opcjonalne_w_page():
+    assert "photos" not in _page() and PR.clean_page({"photos": False})["photos"] is False
+    with pytest.raises(ExamError):
+        PR.clean_page({"photos": "tak"})
+    assert PR.public_photos({"level": "names"}) and PR.public_photos({"level": "names_nopct"})
+    assert not PR.public_photos({"level": "initials"}) and not PR.public_photos({"level": "names", "photos": False})
+    assert not PR.public_photos({"level": "names"}, False, from_page=False)
+    rep = _report()
+    m = PR.build_model(rep, _page(sections=["histogram", "ranking"]), public=True, photos={"1": "https://foto.example/1.jpg"})
+    html = PH.render(m)
+    assert html.count("https://foto.example/1.jpg") >= 2  # lista i kropka rozkładu
+    ini = PR.build_model(rep, _page(level="initials", sections=["histogram", "ranking"]), public=True,
+                         photos={"1": "https://foto.example/1.jpg"})
+    assert "foto.example" not in PH.render(ini)
