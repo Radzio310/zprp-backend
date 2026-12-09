@@ -200,9 +200,14 @@ def _session_cookies(key: str) -> Optional[Dict[str, str]]:
 
 
 def _remember_session(key: str, client: httpx.AsyncClient) -> None:
+    now = time.monotonic()
+    # Sprzątanie przy zapisie: wygasłe sesje innych kont nie zostają w pamięci.
+    for other, (_, born) in list(_sessions.items()):
+        if now - born > SESSION_TTL_S:
+            _sessions.pop(other, None)
     cookies = {c.name: c.value for c in client.cookies.jar}
     if cookies:
-        _sessions[key] = (cookies, time.monotonic())
+        _sessions[key] = (cookies, now)
 
 
 def _job_key(user: str, password: str, judge: str, match_id: str, enabled: bool) -> str:
