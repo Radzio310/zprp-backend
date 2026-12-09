@@ -341,14 +341,15 @@ def _production_deps(settings: Any) -> Deps:
     )
 
 
-async def _profiles() -> List[Profile]:
+async def _profiles(judge_ids: Optional[List[str]] = None) -> List[Profile]:
     from app.db import calendar_auto_sync, calendar_tokens, database
 
-    rows = await database.fetch_all(
-        select(calendar_auto_sync).select_from(
-            calendar_auto_sync.join(calendar_tokens, calendar_tokens.c.user_login == calendar_auto_sync.c.user_login)
-        ).where(calendar_auto_sync.c.enabled.is_(True))
-    )
+    query = select(calendar_auto_sync).select_from(
+        calendar_auto_sync.join(calendar_tokens, calendar_tokens.c.user_login == calendar_auto_sync.c.user_login)
+    ).where(calendar_auto_sync.c.enabled.is_(True))
+    if judge_ids is not None:
+        query = query.where(calendar_auto_sync.c.judge_id.in_(judge_ids))
+    rows = await database.fetch_all(query)
     return [
         Profile(
             user_login=str(r["user_login"]),
@@ -374,9 +375,34 @@ async def _note(user_login: str, result: Result) -> None:
 
 
 async def run_once(settings: Any) -> Dict[str, int]:
-    deps = _production_deps(settings)
+    return await _sync_profiles(await _profiles(), _production_deps(settings))
+
+
+async def sync_judges_now(judge_ids: List[str], settings: Any = None) -> Dict[str, int]:
+    """Natychmiastowy przebieg dla wskazanych sędziów (09.12.2026).
+
+    Giełda woła to w chwili, gdy przejęcie meczu zapisało się w ZPRP - razem z
+    powiadomieniem „mecz przejmuje X" / „przejmujesz mecz Y". Oddającemu wpis
+    znika z Kalendarza Google, przejmującemu się pojawia, bez czekania na
+    kwadransowy przebieg. Tylko konta z włączonym kalendarzem w tle; reszta
+    reguł (bezpieczniki, stałe identyfikatory wpisów) jak w zwykłym przebiegu.
+    """
+    ids = sorted({str(j).strip() for j in judge_ids if str(j or "").strip()})
+    if not ids:
+        return {"users": 0, "created": 0, "updated": 0, "deleted": 0, "errors": 0}
+    if settings is None:
+        from app.deps import get_settings
+
+        settings = get_settings()
+    totals = await _sync_profiles(await _profiles(ids), _production_deps(settings))
+    if totals["users"]:
+        logger.info("calendar auto-sync (giełda): %s", totals)
+    return totals
+
+
+async def _sync_profiles(profiles: List[Profile], deps: Deps) -> Dict[str, int]:
     totals = {"users": 0, "created": 0, "updated": 0, "deleted": 0, "errors": 0}
-    for profile in await _profiles():
+    for profile in profiles:
         totals["users"] += 1
         try:
             res = await sync_user(profile, deps)

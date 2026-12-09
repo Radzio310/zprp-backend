@@ -4013,6 +4013,16 @@ async def approve_offer(
         _s(claim["judge_id"]),
         _s(verified.get("name")) or taker_name,
     )
+    # Kalendarz Google w tle: oddającemu wpis znika, przejmującemu się pojawia -
+    # w tej samej chwili co powiadomienia, nie po kwadransowym przebiegu. Tylko
+    # gdy migawka się poprawiła (inaczej serwer wciąż widziałby starą obsadę).
+    if patched:
+        from app.calendar_auto_sync import sync_judges_now
+
+        _spawn_background(
+            "calendar_after_swap",
+            sync_judges_now([_s(offer["from_judge_id"]), _s(claim["judge_id"])]),
+        )
 
     await _log(
         "zprp_applied",
