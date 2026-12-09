@@ -152,6 +152,33 @@ def _fonts_css() -> str:
     return "\n".join(out)
 
 
+@lru_cache(maxsize=32)
+def _favicon_from(crest: str) -> str:
+    """Ikona karty: znak BAZA Pod Ręką z herbem okręgu na krążku w rogu (PNG 96 px). Bez Pillow: pusty napis."""
+    try:
+        import base64
+        import io
+
+        from PIL import Image, ImageDraw
+
+        from app import exam_live_brand as BR
+
+        base = Image.open(BR.IMG_DIR / "baza-pod-reka-192.png").convert("RGBA").resize((96, 96), Image.LANCZOS)
+        if crest.startswith("data:image/png;base64,"):
+            herb = Image.open(io.BytesIO(base64.b64decode(crest.split(",", 1)[1]))).convert("RGBA")
+            herb.thumbnail((38, 38), Image.LANCZOS)
+            plate = Image.new("RGBA", (96, 96), (0, 0, 0, 0))
+            d = ImageDraw.Draw(plate)
+            d.ellipse((46, 46, 95, 95), fill=(255, 255, 255, 255), outline=(16, 18, 24, 60), width=1)
+            base = Image.alpha_composite(base, plate)
+            base.alpha_composite(herb, (71 - herb.width // 2, 71 - herb.height // 2))
+        buf = io.BytesIO()
+        base.save(buf, "PNG", optimize=True)
+        return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def crest_uri(exam: Mapping[str, Any]) -> str:
     try:
         from app import exam_live_brand as BR
@@ -449,6 +476,10 @@ def _letters(ini: Any) -> str:
     return "".join(ch for ch in str(ini or "?") if ch.isalpha())[:2] or "?"
 
 
+BOLT_SVG = ('<svg class="bolt" viewBox="0 0 12 14" aria-hidden="true"><path d="M7.2.6 1.4 8h3.5l-.9 5.4L10.6 6H6.9z" '
+            'fill="currentColor"/></svg>')
+
+
 def _avatar(row: Mapping[str, Any], cls: str = "") -> str:
     """Zdjęcie (jeśli wolno i jest) nad inicjałami w kółku; zepsute zdjęcie znika, inicjały zostają."""
     ini = _e(_letters(row.get("initials")))
@@ -536,7 +567,9 @@ def _score_tiles(m: Mapping[str, Any], g: Mapping[str, Any], ids: _Ids) -> list:
     frac = None
     if limit and g["avg_duration_s"] is not None:
         frac = float(g["avg_duration_s"]) / (float(limit) * 60)
-    tfoot = f'z {int(limit)} {plural(int(limit), "minuty", "minut", "minut")} na arkusz' if limit else ""
+    tfoot = f'<span>z {int(limit)} {plural(int(limit), "minuty", "minut", "minut")} na arkusz</span>' if limit else ""
+    if g.get("min_duration_s") is not None:
+        tfoot = f'<span class="fast">{BOLT_SVG}najszybciej {_dur(g["min_duration_s"])}</span>' + tfoot
     if frac is None and g["avg_duration_s"] is not None:
         frac = float(g["avg_duration_s"]) / 3600  # bez limitu: wskazówka jak minutowa na tarczy godziny
     tiles.append(_tile("", "t-time", watch_svg(frac, ids()), f'<b class="num gt">{_e(big)}</b>'
@@ -767,12 +800,20 @@ def _podium(m: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> str:
             steps.append(f'<div class="step s{place} empty"><div class="block"><span>{place}</span></div></div>')
             continue
         names = []
-        for r in who[:3]:
+        shown = who if len(who) <= 5 else who[:4]
+        for r in shown:
             label = r.get("name") or r.get("initials")
-            names.append(f'<button type="button" class="pname" data-jump="{_e(label)}">{_avatar(r, "lg")}<span>{_e(label)}</span></button>')
-        extra = f'<small class="more">i {len(who) - 3} {plural(len(who) - 3, "osoba", "osoby", "osób")} więcej</small>' if len(who) > 3 else ""
+            bolt = f'<i class="fz">{BOLT_SVG}</i>' if r.get("fastest_s") is not None else ""
+            names.append(f'<button type="button" class="pname{" fst" if bolt else ""}" data-jump="{_e(label)}">'
+                         f'<span class="avw">{_avatar(r, "lg")}{bolt}</span><span>{_e(label)}</span></button>')
+        extra = ""
+        if len(who) > len(shown):
+            rest = who[len(shown):]
+            tipn = ", ".join(str(r.get("name") or r.get("initials")) for r in rest)
+            extra = (f'<button type="button" class="pmore" data-tip="{_e(tipn)}" '
+                     f'aria-label="Jeszcze {len(rest)} {plural(len(rest), "osoba", "osoby", "osób")}">+{len(rest)}</button>')
         pct = f'<b class="ppct gt">{_pct(who[0]["percent"])}</b>' if level == "names" and who[0].get("percent") is not None else ""
-        steps.append(f'<div class="step s{place}"><div class="who">{"".join(names)}{extra}{pct}</div>'
+        steps.append(f'<div class="step s{place}{" many" if len(who) > 1 else ""}"><div class="who"><div class="heads">{"".join(names)}{extra}</div>{pct}</div>'
                      f'<div class="block"><span>{place}</span></div></div>')
     return f'<div class="podium" aria-label="Podium">{"".join(steps)}</div>'
 
@@ -796,16 +837,20 @@ def _ranking(m: Mapping[str, Any], g: Mapping[str, Any]) -> str:
             sub.append('<span class="tag">dodatkowo</span>')
         if r.get("discord"):
             sub.append(f'<span class="dtag" data-tip="Egzamin napisany na Discordzie. Znamy tylko wynik i czas, bez odpowiedzi na pytania.">{DISCORD_SVG}Discord</span>')
+        if r.get("fastest_s") is not None:
+            sub.append(f'<span class="fast" data-tip="Najkrótszy czas pisania w tej grupie: {_dur(r["fastest_s"])}.">'
+                       f'{BOLT_SVG}najszybciej · {_dur(r["fastest_s"])}</span>')
         pct = r.get("percent")
         if level == "names" and pct is not None:
-            right = (f'<span class="res"><b>{_pct(pct)}</b><span class="mbar"><i style="width:{float(pct):.1f}%"></i></span></span>')
+            pts = (f'<small>{_num(r["points"])} z {_num(r["max"])}</small>' if r.get("points") is not None and r.get("max") else "")
+            right = (f'<span class="res"><b>{_pct(pct)}</b>{pts}<span class="mbar"><i style="width:{float(pct):.1f}%"></i></span></span>')
         else:
             right = (f'<span class="pill {"ok" if r["passed"] else "no"}">{"Zaliczenie" if r["passed"] else "Bez zaliczenia"}</span>')
         mark = (f'<svg class="mk" viewBox="0 0 20 20" aria-label="zaliczenie">{ICONS["check"]}</svg>' if r["passed"] else
                 f'<svg class="mk no" viewBox="0 0 20 20" aria-label="bez zaliczenia">{ICONS["cross"]}</svg>')
         bucket = min(9, int(float(pct) // 10)) if pct is not None else -1
         items.append(
-            f'<li class="row{" pass" if r["passed"] else " fail"}" data-n="{_e(name.lower())}" data-p="{r.get("place") or 0}" '
+            f'<li class="row{" pass" if r["passed"] else " fail"}{" p%d" % r["place"] if r.get("place") in (1, 2, 3) else ""}" data-n="{_e(name.lower())}" data-p="{r.get("place") or 0}" '
             f'data-v="{"" if pct is None else pct}" data-ok="{1 if r["passed"] else 0}" data-b="{bucket}">'
             f'<span class="place">{_e(r.get("place") or "-")}</span>{_avatar(r)}'
             f'<span class="who"><b>{_e(name)}</b>{"<small>" + "".join(sub) + "</small>" if sub else ""}</span>'
@@ -1251,7 +1296,18 @@ button.sw-n{text-decoration:underline;text-decoration-color:var(--line);text-und
 .pname{display:flex;flex-direction:column;align-items:center;gap:5px;max-width:100%}
 .pname span{font-weight:500;font-size:14px;line-height:1.3;overflow-wrap:anywhere}
 .ppct{font-family:var(--voice);font-weight:400;font-size:21px;line-height:1.3}
-.step .more{color:var(--soft);font-size:12px}
+.heads{display:flex;flex-wrap:wrap;justify-content:center;gap:8px 6px;width:100%}
+.avw{position:relative;display:block}
+.fz{position:absolute;right:-3px;bottom:-3px;width:20px;height:20px;border-radius:50%;background:linear-gradient(135deg,#ffd75e,#f0a32a);color:#3a2500;display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 2px var(--card)}
+.fz .bolt{width:9px;height:11px}
+.bolt{width:9px;height:11px;flex:0 0 auto}
+.tf .fast{background:none;padding:0;white-space:normal;font-size:inherit}
+.fast{display:inline-flex;align-items:center;gap:4px;border-radius:999px;padding:1px 8px 1px 6px;font-weight:700;font-size:12px;white-space:nowrap;color:#e9b23a;background:color-mix(in srgb,#f0a32a 15%,transparent)}
+.step.many .pname{flex:0 1 72px;min-width:0}
+.step.many .av.lg,.step.many.s1 .av.lg{width:44px;height:44px;flex-basis:44px;font-size:14px}
+.step.many .pname>span:last-child{font-size:11.5px;line-height:1.25;overflow-wrap:normal}
+.pmore{width:44px;height:44px;border-radius:50%;background:var(--track);color:var(--ink);font-weight:700;font-size:14px;cursor:pointer}
+@media (max-width:560px){.step.many .pname{flex-basis:46px}.step.many .av.lg,.step.many.s1 .av.lg,.pmore{width:36px;height:36px;flex-basis:36px;font-size:12px}.step.many .pname>span:last-child{display:none}}
 .block{border-radius:16px 16px 6px 6px;background:linear-gradient(180deg,var(--accent) 0%,var(--accent2) 140%);color:var(--on-accent);display:flex;justify-content:center;padding-top:10px;transform-origin:50% 100%}
 .block span{font-family:var(--voice);font-size:30px;line-height:1.26}
 .s1 .block{height:118px}.s2 .block{height:88px;opacity:.88}.s3 .block{height:66px;opacity:.76}
@@ -1289,6 +1345,11 @@ button.sw-n{text-decoration:underline;text-decoration-color:var(--line);text-und
 @keyframes flash{0%,40%{transform:scale(1.02)}100%{transform:none}}
 .place{flex:0 0 30px;text-align:center;font-family:var(--voice);font-size:19px;line-height:1.3;color:var(--soft)}
 .row.pass .place{color:var(--ink)}
+.row.p1 .place,.row.p2 .place,.row.p3 .place{flex-basis:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:16px}
+.row.p1 .place{color:#e9b23a;background:color-mix(in srgb,#e9b23a 16%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,#e9b23a 45%,transparent)}
+.row.p2 .place{color:#aeb7c4;background:color-mix(in srgb,#aeb7c4 15%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,#aeb7c4 42%,transparent)}
+.row.p3 .place{color:#cd8a56;background:color-mix(in srgb,#cd8a56 16%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,#cd8a56 45%,transparent)}
+.res small{font-size:11.5px;color:var(--soft);white-space:nowrap;margin-top:-4px}
 .who{min-width:0;flex:1 1 auto}
 .row .who b{display:block;font-weight:500;font-size:15.5px;line-height:1.35;overflow-wrap:anywhere}
 .row .who small{display:flex;flex-wrap:wrap;gap:6px;color:var(--soft);font-size:12.5px;margin-top:2px}
@@ -1644,7 +1705,8 @@ def render(model: Mapping[str, Any], *, crest: Optional[str] = None) -> str:
         f'<meta name="color-scheme" content="{scheme}"><meta name="theme-color" content="{theme_color}"><meta name="robots" content="noindex">'
         f'<title>{_e(title)}</title><meta name="description" content="{_e(desc)}">'
         f'<meta property="og:title" content="{_e(title)}"><meta property="og:description" content="{_e(desc)}">'
-        f'<style>{css}</style></head>'
+        + (f'<link rel="icon" type="image/png" href="{_favicon_from(crest)}">' if _favicon_from(crest) else "")
+        + f'<style>{css}</style></head>'
         f'<body class="t-{page["theme"]} aud-{model["default"]}"><div class="wrap">{_hero(model, crest)}{_switch(model)}{panels}'
         f'{_footer(model)}</div><script>{JS}</script></body></html>'
     )

@@ -344,7 +344,9 @@ def _group(report: Mapping[str, Any], audience: str, page: Mapping[str, Any], qm
         "avg_percent": s["avg_percent"], "median_percent": s["median_percent"],
         # Najlepszy wynik obok listy bez procentów zdradziłby wynik zwycięzcy.
         "best_percent": s["best_percent"] if exact else None,
-        "avg_duration_s": s["avg_duration_s"], "histogram": list(s["histogram_10pct"]),
+        "avg_duration_s": s["avg_duration_s"],
+        "min_duration_s": min((d for d in (R._duration(a) for a in best) if d is not None), default=None),
+        "histogram": list(s["histogram_10pct"]),
         "dots": sorted((_r(a["percent"]) for a in best), reverse=True) if exact else None,
         "swarm": _swarm(best, level, photos if level in ("names", "names_nopct") else {}),
         # Ilu osobom grupy liczy się wynik z Discorda (BAZA zna tylko ich wynik i czas, bez arkusza).
@@ -376,9 +378,20 @@ def _group(report: Mapping[str, Any], audience: str, page: Mapping[str, Any], qm
                     row["answers"] = _answers(q, {str(k): int(v or 0) for k, v in dist.items()} if dist else None, seen)
                 group["hardest"].append(row)
     if "ranking" in sections and level != "stats":
-        group["ranking"] = [_person(r, level, show_province=show_province,
-                                    photo=photos.get(str(r.get("judge_id"))) if level != "initials" else None)
-                            for r in R.ranking(attempts)]
+        # Wspólne miejsce: kolejność wg czasu pisania, potem wg chwili oddania (podium bierze pierwszych).
+        ranked = sorted(R.ranking(attempts), key=lambda r: (
+            r.get("place") or 0, R._duration(r) if R._duration(r) is not None else float("inf"),
+            str(r.get("finished_at") or "~"), str(r.get("judge_name") or "").lower()))
+        durs = [d for d in (R._duration(r) for r in ranked) if d is not None]
+        fastest = min(durs) if durs else None
+        rows_out = []
+        for r in ranked:
+            row = _person(r, level, show_province=show_province,
+                          photo=photos.get(str(r.get("judge_id"))) if level != "initials" else None)
+            if fastest is not None and level != "initials" and R._duration(r) == fastest:
+                row["fastest_s"] = _r(fastest)
+            rows_out.append(row)
+        group["ranking"] = rows_out
     if "missing" in sections and audience != "voluntary":
         missing = sorted(report.get("missing") or [], key=lambda m: (str(m.get("name") or "").lower(), str(m.get("judge_id"))))
         group["missing_count"] = len(missing)
