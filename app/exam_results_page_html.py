@@ -804,7 +804,15 @@ def _podium(m: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> str:
         for r in shown:
             label = r.get("name") or r.get("initials")
             bolt = f'<i class="fz">{BOLT_SVG}</i>' if r.get("fastest_s") is not None else ""
-            names.append(f'<button type="button" class="pname{" fst" if bolt else ""}" data-jump="{_e(label)}">'
+            tipv = str(label)
+            if level == "names" and r.get("percent") is not None:
+                if r.get("points") is not None and r.get("max"):
+                    tipv += f' · {_num(r["points"])} z {_num(r["max"])}'
+                tipv += f' · {_pct(r["percent"])}'
+            if bolt:
+                tipv += f' · najszybciej, {_dur(r["fastest_s"])}'
+            tip_attr = f' data-tip="{_e(tipv)}"' if len(who) > 1 else ""
+            names.append(f'<button type="button" class="pname{" fst" if bolt else ""}" data-jump="{_e(label)}"{tip_attr}>'
                          f'<span class="avw">{_avatar(r, "lg")}{bolt}</span><span>{_e(label)}</span></button>')
         extra = ""
         if len(who) > len(shown):
@@ -813,7 +821,7 @@ def _podium(m: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> str:
             extra = (f'<button type="button" class="pmore" data-tip="{_e(tipn)}" '
                      f'aria-label="Jeszcze {len(rest)} {plural(len(rest), "osoba", "osoby", "osób")}">+{len(rest)}</button>')
         pct = f'<b class="ppct gt">{_pct(who[0]["percent"])}</b>' if level == "names" and who[0].get("percent") is not None else ""
-        steps.append(f'<div class="step s{place}{" many" if len(who) > 1 else ""}"><div class="who"><div class="heads">{"".join(names)}{extra}</div>{pct}</div>'
+        steps.append(f'<div class="step s{place}{" many" if len(who) > 1 else ""}{" faces" if len(who) > 2 else ""}"><div class="who"><div class="heads">{"".join(names)}{extra}</div>{pct}</div>'
                      f'<div class="block"><span>{place}</span></div></div>')
     return f'<div class="podium" aria-label="Podium">{"".join(steps)}</div>'
 
@@ -1306,6 +1314,8 @@ button.sw-n{text-decoration:underline;text-decoration-color:var(--line);text-und
 .step.many .pname{flex:0 1 72px;min-width:0}
 .step.many .av.lg,.step.many.s1 .av.lg{width:44px;height:44px;flex-basis:44px;font-size:14px}
 .step.many .pname>span:last-child{font-size:11.5px;line-height:1.25;overflow-wrap:normal}
+.step.faces .pname{flex:0 0 auto}
+.step.faces .pname>span:last-child{display:none}
 .pmore{width:44px;height:44px;border-radius:50%;background:var(--track);color:var(--ink);font-weight:700;font-size:14px;cursor:pointer}
 @media (max-width:560px){.step.many .pname{flex-basis:46px}.step.many .av.lg,.step.many.s1 .av.lg,.pmore{width:36px;height:36px;flex-basis:36px;font-size:12px}.step.many .pname>span:last-child{display:none}}
 .block{border-radius:16px 16px 6px 6px;background:linear-gradient(180deg,var(--accent) 0%,var(--accent2) 140%);color:var(--on-accent);display:flex;justify-content:center;padding-top:10px;transform-origin:50% 100%}
