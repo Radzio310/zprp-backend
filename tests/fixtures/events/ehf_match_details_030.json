@@ -1,0 +1,99 @@
+{
+"matchDetails": {
+"details": {
+"matchID": "202612010101030",
+"homeTeam": {
+"team": {
+"name": "Faroe Islands",
+"fullName": "Faroe Islands",
+"nationAbbreviation": "FAR",
+"url": "/women/2026/teams/details/qaGQMYPa62iNWgykaOkYuA/FaroeIslands/"
+},
+"score": {
+"goals": 29,
+"goalsHalfTime": 14
+}
+},
+"guestTeam": {
+"team": {
+"name": "Poland",
+"fullName": "Poland",
+"nationAbbreviation": "POL",
+"url": "/women/2026/teams/details/DYmZ0BWMDHOS3ivZKB5XgA/Poland/"
+},
+"score": {
+"goals": 35,
+"goalsHalfTime": 16
+}
+},
+"scoreDetails": "(14:16)",
+"matchReportUrl": "https://res.ehf.eu/doxtore/TLCEQLGQDD/vK-ZcpOX7PaaI_J6l5PMxor5eCJH135EksrxkwollcQ",
+"statisticsUrl": "https://res.ehf.eu/doxtore/TLCEQLGQDD/bAw8L1RwZXooRaKydsZc9omU65o3xGDnAcXXB9dQ2wU",
+"playByPlayUrl": "https://ticker.ehf.eu/v3/202612010101030",
+"isFinished": false
+},
+"referees": [
+{
+"firstName": "Daniel",
+"lastName": "Martins",
+"nationAbbreviation": "POR"
+},
+{
+"firstName": "Roberto",
+"lastName": "Martins",
+"nationAbbreviation": "POR"
+}
+],
+"delegates": [
+{
+"firstName": "Mary Lyn",
+"lastName": "Agius",
+"nationAbbreviation": "MLT"
+},
+{
+"firstName": "Vaidas",
+"lastName": "Mažeika",
+"nationAbbreviation": "LTU"
+}
+],
+"statistics": {
+"id": "202612010101030",
+"homeStatistics": {
+"shotEfficiency": 69,
+"attackEfficiency": 50,
+"totalShots": 42,
+"totalGoals": 29,
+"shots7meters": 7,
+"goals7meters": 6,
+"totalMisses": 14,
+"technicalFaults": 6,
+"suspensions2minutes": 1,
+"warnings": 0,
+"disqualifications": 0,
+"turnover": null,
+"numberOfPasses": null,
+"runningDistance": null
+},
+"guestStatistics": {
+"shotEfficiency": 67,
+"attackEfficiency": 61,
+"totalShots": 52,
+"totalGoals": 35,
+"shots7meters": 4,
+"goals7meters": 4,
+"totalMisses": 17,
+"technicalFaults": 4,
+"suspensions2minutes": 5,
+"warnings": 0,
+"disqualifications": 0,
+"turnover": null,
+"numberOfPasses": null,
+"runningDistance": null
+},
+"state": 2,
+"stateEnum": 2,
+"isLive": false,
+"isAfterMatch": true
+}
+}
+}

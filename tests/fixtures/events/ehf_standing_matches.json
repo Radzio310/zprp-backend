@@ -1,0 +1,3498 @@
+{
+"matches": [
+{
+"matchID": "202612010101013",
+"url": "/women/2026/matches/details/202612010101013/Türkiye-Greece/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Antalya",
+"hallName": "Antalya Sports Hall",
+"spectatorsCount": 5245
+},
+"date": {
+"utc": "2026-12-03T15:30:00Z",
+"cet": "2026-12-03T16:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "C"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Türkiye",
+"fullName": "Türkiye",
+"nationAbbreviation": "TUR",
+"url": null
+},
+"score": {
+"goals": 24,
+"goalsHalfTime": 12
+}
+},
+"guestTeam": {
+"team": {
+"name": "Greece",
+"fullName": "Greece",
+"nationAbbreviation": "GRE",
+"url": null
+},
+"score": {
+"goals": 22,
+"goalsHalfTime": 10
+}
+}
+},
+{
+"matchID": "202612010101001",
+"url": "/women/2026/matches/details/202612010101001/Slovenia-Iceland/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Oradea",
+"hallName": "Oradea Arena",
+"spectatorsCount": 1737
+},
+"date": {
+"utc": "2026-12-03T16:30:00Z",
+"cet": "2026-12-03T17:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "A"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Slovenia",
+"fullName": "Slovenia",
+"nationAbbreviation": "SLO",
+"url": null
+},
+"score": {
+"goals": 33,
+"goalsHalfTime": 14
+}
+},
+"guestTeam": {
+"team": {
+"name": "Iceland",
+"fullName": "Iceland",
+"nationAbbreviation": "ISL",
+"url": null
+},
+"score": {
+"goals": 29,
+"goalsHalfTime": 18
+}
+}
+},
+{
+"matchID": "202612010101014",
+"url": "/women/2026/matches/details/202612010101014/Denmark-Spain/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Antalya",
+"hallName": "Antalya Sports Hall",
+"spectatorsCount": 1478
+},
+"date": {
+"utc": "2026-12-03T18:00:00Z",
+"cet": "2026-12-03T19:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "C"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Denmark",
+"fullName": "Denmark",
+"nationAbbreviation": "DEN",
+"url": null
+},
+"score": {
+"goals": 36,
+"goalsHalfTime": 18
+}
+},
+"guestTeam": {
+"team": {
+"name": "Spain",
+"fullName": "Spain",
+"nationAbbreviation": "ESP",
+"url": null
+},
+"score": {
+"goals": 23,
+"goalsHalfTime": 12
+}
+}
+},
+{
+"matchID": "202612010101002",
+"url": "/women/2026/matches/details/202612010101002/Hungary-Montenegro/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Oradea",
+"hallName": "Oradea Arena",
+"spectatorsCount": 2545
+},
+"date": {
+"utc": "2026-12-03T19:00:00Z",
+"cet": "2026-12-03T20:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "A"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Hungary",
+"fullName": "Hungary",
+"nationAbbreviation": "HUN",
+"url": null
+},
+"score": {
+"goals": 28,
+"goalsHalfTime": 14
+}
+},
+"guestTeam": {
+"team": {
+"name": "Montenegro",
+"fullName": "Montenegro",
+"nationAbbreviation": "MNE",
+"url": null
+},
+"score": {
+"goals": 33,
+"goalsHalfTime": 17
+}
+}
+},
+{
+"matchID": "202612010101007",
+"url": "/women/2026/matches/details/202612010101007/Switzerland-NorthMacedonia/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Cluj-Napoca",
+"hallName": "BT Arena",
+"spectatorsCount": 3768
+},
+"date": {
+"utc": "2026-12-04T16:30:00Z",
+"cet": "2026-12-04T17:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "B"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Switzerland",
+"fullName": "Switzerland",
+"nationAbbreviation": "SUI",
+"url": null
+},
+"score": {
+"goals": 30,
+"goalsHalfTime": 14
+}
+},
+"guestTeam": {
+"team": {
+"name": "North Macedonia",
+"fullName": "North Macedonia",
+"nationAbbreviation": "MKD",
+"url": null
+},
+"score": {
+"goals": 23,
+"goalsHalfTime": 13
+}
+}
+},
+{
+"matchID": "202612010101019",
+"url": "/women/2026/matches/details/202612010101019/Austria-Croatia/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Brno",
+"hallName": "T-Mobile Arena",
+"spectatorsCount": 3768
+},
+"date": {
+"utc": "2026-12-04T17:00:00Z",
+"cet": "2026-12-04T18:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "D"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Austria",
+"fullName": "Austria",
+"nationAbbreviation": "AUT",
+"url": null
+},
+"score": {
+"goals": 25,
+"goalsHalfTime": 12
+}
+},
+"guestTeam": {
+"team": {
+"name": "Croatia",
+"fullName": "Croatia",
+"nationAbbreviation": "CRO",
+"url": null
+},
+"score": {
+"goals": 26,
+"goalsHalfTime": 9
+}
+}
+},
+{
+"matchID": "202612010101032",
+"url": "/women/2026/matches/details/202612010101032/Sweden-Germany/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Bratislava",
+"hallName": "Tipos Arena - Ondrej Nepela Arena",
+"spectatorsCount": 1865
+},
+"date": {
+"utc": "2026-12-04T17:00:00Z",
+"cet": "2026-12-04T18:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "F"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Sweden",
+"fullName": "Sweden",
+"nationAbbreviation": "SWE",
+"url": null
+},
+"score": {
+"goals": 23,
+"goalsHalfTime": 12
+}
+},
+"guestTeam": {
+"team": {
+"name": "Germany",
+"fullName": "Germany",
+"nationAbbreviation": "GER",
+"url": null
+},
+"score": {
+"goals": 29,
+"goalsHalfTime": 17
+}
+}
+},
+{
+"matchID": "202612010101008",
+"url": "/women/2026/matches/details/202612010101008/Norway-Romania/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Cluj-Napoca",
+"hallName": "BT Arena",
+"spectatorsCount": 8050
+},
+"date": {
+"utc": "2026-12-04T19:00:00Z",
+"cet": "2026-12-04T20:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "B"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Norway",
+"fullName": "Norway",
+"nationAbbreviation": "NOR",
+"url": null
+},
+"score": {
+"goals": 26,
+"goalsHalfTime": 17
+}
+},
+"guestTeam": {
+"team": {
+"name": "Romania",
+"fullName": "Romania",
+"nationAbbreviation": "ROU",
+"url": null
+},
+"score": {
+"goals": 24,
+"goalsHalfTime": 10
+}
+}
+},
+{
+"matchID": "202612010101020",
+"url": "/women/2026/matches/details/202612010101020/Netherlands-Czechia/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Brno",
+"hallName": "T-Mobile Arena",
+"spectatorsCount": 5170
+},
+"date": {
+"utc": "2026-12-04T19:30:00Z",
+"cet": "2026-12-04T20:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "D"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Netherlands",
+"fullName": "Netherlands",
+"nationAbbreviation": "NED",
+"url": null
+},
+"score": {
+"goals": 33,
+"goalsHalfTime": 15
+}
+},
+"guestTeam": {
+"team": {
+"name": "Czechia",
+"fullName": "Czechia",
+"nationAbbreviation": "CZE",
+"url": null
+},
+"score": {
+"goals": 20,
+"goalsHalfTime": 13
+}
+}
+},
+{
+"matchID": "202612010101031",
+"url": "/women/2026/matches/details/202612010101031/Slovakia-Serbia/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Bratislava",
+"hallName": "Tipos Arena - Ondrej Nepela Arena",
+"spectatorsCount": 3164
+},
+"date": {
+"utc": "2026-12-04T19:30:00Z",
+"cet": "2026-12-04T20:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "F"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Slovakia",
+"fullName": "Slovakia",
+"nationAbbreviation": "SVK",
+"url": null
+},
+"score": {
+"goals": 22,
+"goalsHalfTime": 7
+}
+},
+"guestTeam": {
+"team": {
+"name": "Serbia",
+"fullName": "Serbia",
+"nationAbbreviation": "SRB",
+"url": null
+},
+"score": {
+"goals": 22,
+"goalsHalfTime": 11
+}
+}
+},
+{
+"matchID": "202612010101016",
+"url": "/women/2026/matches/details/202612010101016/Spain-Greece/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Antalya",
+"hallName": "Antalya Sports Hall",
+"spectatorsCount": 1893
+},
+"date": {
+"utc": "2026-12-05T15:30:00Z",
+"cet": "2026-12-05T16:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "C"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Spain",
+"fullName": "Spain",
+"nationAbbreviation": "ESP",
+"url": null
+},
+"score": {
+"goals": 33,
+"goalsHalfTime": 14
+}
+},
+"guestTeam": {
+"team": {
+"name": "Greece",
+"fullName": "Greece",
+"nationAbbreviation": "GRE",
+"url": null
+},
+"score": {
+"goals": 21,
+"goalsHalfTime": 9
+}
+}
+},
+{
+"matchID": "202612010101004",
+"url": "/women/2026/matches/details/202612010101004/Montenegro-Iceland/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Oradea",
+"hallName": "Oradea Arena",
+"spectatorsCount": 2544
+},
+"date": {
+"utc": "2026-12-05T16:30:00Z",
+"cet": "2026-12-05T17:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "A"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Montenegro",
+"fullName": "Montenegro",
+"nationAbbreviation": "MNE",
+"url": null
+},
+"score": {
+"goals": 28,
+"goalsHalfTime": 14
+}
+},
+"guestTeam": {
+"team": {
+"name": "Iceland",
+"fullName": "Iceland",
+"nationAbbreviation": "ISL",
+"url": null
+},
+"score": {
+"goals": 20,
+"goalsHalfTime": 13
+}
+}
+},
+{
+"matchID": "202612010101026",
+"url": "/women/2026/matches/details/202612010101026/France-Poland/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": 8683
+},
+"date": {
+"utc": "2026-12-05T17:00:00Z",
+"cet": "2026-12-05T18:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "E"
+}
+},
+"homeTeam": {
+"team": {
+"name": "France",
+"fullName": "France",
+"nationAbbreviation": "FRA",
+"url": null
+},
+"score": {
+"goals": 30,
+"goalsHalfTime": 13
+}
+},
+"guestTeam": {
+"team": {
+"name": "Poland",
+"fullName": "Poland",
+"nationAbbreviation": "POL",
+"url": null
+},
+"score": {
+"goals": 17,
+"goalsHalfTime": 9
+}
+}
+},
+{
+"matchID": "202612010101015",
+"url": "/women/2026/matches/details/202612010101015/Denmark-Türkiye/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Antalya",
+"hallName": "Antalya Sports Hall",
+"spectatorsCount": 6529
+},
+"date": {
+"utc": "2026-12-05T18:00:00Z",
+"cet": "2026-12-05T19:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "C"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Denmark",
+"fullName": "Denmark",
+"nationAbbreviation": "DEN",
+"url": null
+},
+"score": {
+"goals": 40,
+"goalsHalfTime": 20
+}
+},
+"guestTeam": {
+"team": {
+"name": "Türkiye",
+"fullName": "Türkiye",
+"nationAbbreviation": "TUR",
+"url": null
+},
+"score": {
+"goals": 16,
+"goalsHalfTime": 8
+}
+}
+},
+{
+"matchID": "202612010101003",
+"url": "/women/2026/matches/details/202612010101003/Hungary-Slovenia/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Oradea",
+"hallName": "Oradea Arena",
+"spectatorsCount": 3722
+},
+"date": {
+"utc": "2026-12-05T19:00:00Z",
+"cet": "2026-12-05T20:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "A"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Hungary",
+"fullName": "Hungary",
+"nationAbbreviation": "HUN",
+"url": null
+},
+"score": {
+"goals": 30,
+"goalsHalfTime": 13
+}
+},
+"guestTeam": {
+"team": {
+"name": "Slovenia",
+"fullName": "Slovenia",
+"nationAbbreviation": "SLO",
+"url": null
+},
+"score": {
+"goals": 30,
+"goalsHalfTime": 19
+}
+}
+},
+{
+"matchID": "202612010101025",
+"url": "/women/2026/matches/details/202612010101025/FaroeIslands-Ukraine/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": 1320
+},
+"date": {
+"utc": "2026-12-05T19:30:00Z",
+"cet": "2026-12-05T20:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "E"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Faroe Islands",
+"fullName": "Faroe Islands",
+"nationAbbreviation": "FAR",
+"url": null
+},
+"score": {
+"goals": 32,
+"goalsHalfTime": 17
+}
+},
+"guestTeam": {
+"team": {
+"name": "Ukraine",
+"fullName": "Ukraine",
+"nationAbbreviation": "UKR",
+"url": null
+},
+"score": {
+"goals": 25,
+"goalsHalfTime": 14
+}
+}
+},
+{
+"matchID": "202612010101033",
+"url": "/women/2026/matches/details/202612010101033/Sweden-Slovakia/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Bratislava",
+"hallName": "Tipos Arena - Ondrej Nepela Arena",
+"spectatorsCount": 3094
+},
+"date": {
+"utc": "2026-12-06T14:30:00Z",
+"cet": "2026-12-06T15:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "F"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Sweden",
+"fullName": "Sweden",
+"nationAbbreviation": "SWE",
+"url": null
+},
+"score": {
+"goals": 32,
+"goalsHalfTime": 15
+}
+},
+"guestTeam": {
+"team": {
+"name": "Slovakia",
+"fullName": "Slovakia",
+"nationAbbreviation": "SVK",
+"url": null
+},
+"score": {
+"goals": 19,
+"goalsHalfTime": 8
+}
+}
+},
+{
+"matchID": "202612010101010",
+"url": "/women/2026/matches/details/202612010101010/Romania-NorthMacedonia/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Cluj-Napoca",
+"hallName": "BT Arena",
+"spectatorsCount": 6560
+},
+"date": {
+"utc": "2026-12-06T16:30:00Z",
+"cet": "2026-12-06T17:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "B"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Romania",
+"fullName": "Romania",
+"nationAbbreviation": "ROU",
+"url": null
+},
+"score": {
+"goals": 32,
+"goalsHalfTime": 16
+}
+},
+"guestTeam": {
+"team": {
+"name": "North Macedonia",
+"fullName": "North Macedonia",
+"nationAbbreviation": "MKD",
+"url": null
+},
+"score": {
+"goals": 27,
+"goalsHalfTime": 13
+}
+}
+},
+{
+"matchID": "202612010101022",
+"url": "/women/2026/matches/details/202612010101022/Czechia-Croatia/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Brno",
+"hallName": "T-Mobile Arena",
+"spectatorsCount": 5556
+},
+"date": {
+"utc": "2026-12-06T17:00:00Z",
+"cet": "2026-12-06T18:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "D"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Czechia",
+"fullName": "Czechia",
+"nationAbbreviation": "CZE",
+"url": null
+},
+"score": {
+"goals": 18,
+"goalsHalfTime": 9
+}
+},
+"guestTeam": {
+"team": {
+"name": "Croatia",
+"fullName": "Croatia",
+"nationAbbreviation": "CRO",
+"url": null
+},
+"score": {
+"goals": 26,
+"goalsHalfTime": 16
+}
+}
+},
+{
+"matchID": "202612010101034",
+"url": "/women/2026/matches/details/202612010101034/Germany-Serbia/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Bratislava",
+"hallName": "Tipos Arena - Ondrej Nepela Arena",
+"spectatorsCount": 1785
+},
+"date": {
+"utc": "2026-12-06T17:00:00Z",
+"cet": "2026-12-06T18:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "F"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Germany",
+"fullName": "Germany",
+"nationAbbreviation": "GER",
+"url": null
+},
+"score": {
+"goals": 33,
+"goalsHalfTime": 19
+}
+},
+"guestTeam": {
+"team": {
+"name": "Serbia",
+"fullName": "Serbia",
+"nationAbbreviation": "SRB",
+"url": null
+},
+"score": {
+"goals": 13,
+"goalsHalfTime": 9
+}
+}
+},
+{
+"matchID": "202612010101009",
+"url": "/women/2026/matches/details/202612010101009/Norway-Switzerland/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Cluj-Napoca",
+"hallName": "BT Arena",
+"spectatorsCount": 2737
+},
+"date": {
+"utc": "2026-12-06T19:00:00Z",
+"cet": "2026-12-06T20:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "B"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Norway",
+"fullName": "Norway",
+"nationAbbreviation": "NOR",
+"url": null
+},
+"score": {
+"goals": 38,
+"goalsHalfTime": 19
+}
+},
+"guestTeam": {
+"team": {
+"name": "Switzerland",
+"fullName": "Switzerland",
+"nationAbbreviation": "SUI",
+"url": null
+},
+"score": {
+"goals": 20,
+"goalsHalfTime": 14
+}
+}
+},
+{
+"matchID": "202612010101021",
+"url": "/women/2026/matches/details/202612010101021/Netherlands-Austria/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Brno",
+"hallName": "T-Mobile Arena",
+"spectatorsCount": 2255
+},
+"date": {
+"utc": "2026-12-06T19:30:00Z",
+"cet": "2026-12-06T20:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "D"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Netherlands",
+"fullName": "Netherlands",
+"nationAbbreviation": "NED",
+"url": null
+},
+"score": {
+"goals": 28,
+"goalsHalfTime": 17
+}
+},
+"guestTeam": {
+"team": {
+"name": "Austria",
+"fullName": "Austria",
+"nationAbbreviation": "AUT",
+"url": null
+},
+"score": {
+"goals": 29,
+"goalsHalfTime": 16
+}
+}
+},
+{
+"matchID": "202612010101018",
+"url": "/women/2026/matches/details/202612010101018/Türkiye-Spain/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Antalya",
+"hallName": "Antalya Sports Hall",
+"spectatorsCount": 4090
+},
+"date": {
+"utc": "2026-12-07T15:30:00Z",
+"cet": "2026-12-07T16:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "C"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Türkiye",
+"fullName": "Türkiye",
+"nationAbbreviation": "TUR",
+"url": "http://ehfeuro.eurohandball.com/women/2026/teams/details/pbzFHVwjvnFSipKL2Q0b2w/Türkiye/"
+},
+"score": {
+"goals": 12,
+"goalsHalfTime": 7
+}
+},
+"guestTeam": {
+"team": {
+"name": "Spain",
+"fullName": "Spain",
+"nationAbbreviation": "ESP",
+"url": "http://ehfeuro.eurohandball.com/women/2026/teams/details/hFeyGmYoAnwDVbpTlny7Iw/Spain/"
+},
+"score": {
+"goals": 40,
+"goalsHalfTime": 20
+}
+}
+},
+{
+"matchID": "202612010101006",
+"url": "/women/2026/matches/details/202612010101006/Slovenia-Montenegro/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Oradea",
+"hallName": "Oradea Arena",
+"spectatorsCount": 1769
+},
+"date": {
+"utc": "2026-12-07T16:30:00Z",
+"cet": "2026-12-07T17:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "A"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Slovenia",
+"fullName": "Slovenia",
+"nationAbbreviation": "SLO",
+"url": "http://ehfeuro.eurohandball.com/women/2026/teams/details/k6vH09UQg4OkMFbZIuwZTQ/Slovenia/"
+},
+"score": {
+"goals": 29,
+"goalsHalfTime": 12
+}
+},
+"guestTeam": {
+"team": {
+"name": "Montenegro",
+"fullName": "Montenegro",
+"nationAbbreviation": "MNE",
+"url": "http://ehfeuro.eurohandball.com/women/2026/teams/details/aI95Ze9Nz15DzX1oFtbJtw/Montenegro/"
+},
+"score": {
+"goals": 31,
+"goalsHalfTime": 18
+}
+}
+},
+{
+"matchID": "202612010101028",
+"url": "/women/2026/matches/details/202612010101028/Poland-Ukraine/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": 5057
+},
+"date": {
+"utc": "2026-12-07T17:00:00Z",
+"cet": "2026-12-07T18:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "E"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Poland",
+"fullName": "Poland",
+"nationAbbreviation": "POL",
+"url": "http://ehfeuro.eurohandball.com/women/2026/teams/details/DYmZ0BWMDHOS3ivZKB5XgA/Poland/"
+},
+"score": {
+"goals": 32,
+"goalsHalfTime": 16
+}
+},
+"guestTeam": {
+"team": {
+"name": "Ukraine",
+"fullName": "Ukraine",
+"nationAbbreviation": "UKR",
+"url": "http://ehfeuro.eurohandball.com/women/2026/teams/details/ZI-jYPw4zspdpz2bjC6nfQ/Ukraine/"
+},
+"score": {
+"goals": 24,
+"goalsHalfTime": 12
+}
+}
+},
+{
+"matchID": "202612010101017",
+"url": "/women/2026/matches/details/202612010101017/Greece-Denmark/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Antalya",
+"hallName": "Antalya Sports Hall",
+"spectatorsCount": 1217
+},
+"date": {
+"utc": "2026-12-07T18:00:00Z",
+"cet": "2026-12-07T19:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "C"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Greece",
+"fullName": "Greece",
+"nationAbbreviation": "GRE",
+"url": "http://ehfeuro.eurohandball.com/women/2026/teams/details/sF0gGiw72glPC7mgNXlTRQ/Greece/"
+},
+"score": {
+"goals": 26,
+"goalsHalfTime": 13
+}
+},
+"guestTeam": {
+"team": {
+"name": "Denmark",
+"fullName": "Denmark",
+"nationAbbreviation": "DEN",
+"url": "http://ehfeuro.eurohandball.com/women/2026/teams/details/IJNvA_wR3b04jsFty8VaJw/Denmark/"
+},
+"score": {
+"goals": 41,
+"goalsHalfTime": 24
+}
+}
+},
+{
+"matchID": "202612010101005",
+"url": "/women/2026/matches/details/202612010101005/Iceland-Hungary/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Oradea",
+"hallName": "Oradea Arena",
+"spectatorsCount": 2348
+},
+"date": {
+"utc": "2026-12-07T19:00:00Z",
+"cet": "2026-12-07T20:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "A"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Iceland",
+"fullName": "Iceland",
+"nationAbbreviation": "ISL",
+"url": "http://ehfeuro.eurohandball.com/women/2026/teams/details/NjPLDuFy1l0oa2wfsCTU1A/Iceland/"
+},
+"score": {
+"goals": 24,
+"goalsHalfTime": 11
+}
+},
+"guestTeam": {
+"team": {
+"name": "Hungary",
+"fullName": "Hungary",
+"nationAbbreviation": "HUN",
+"url": "http://ehfeuro.eurohandball.com/women/2026/teams/details/stIn7uQUXZbN8q_hMoZNlw/Hungary/"
+},
+"score": {
+"goals": 35,
+"goalsHalfTime": 21
+}
+}
+},
+{
+"matchID": "202612010101027",
+"url": "/women/2026/matches/details/202612010101027/France-FaroeIslands/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": 1240
+},
+"date": {
+"utc": "2026-12-07T19:30:00Z",
+"cet": "2026-12-07T20:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "E"
+}
+},
+"homeTeam": {
+"team": {
+"name": "France",
+"fullName": "France",
+"nationAbbreviation": "FRA",
+"url": "http://ehfeuro.eurohandball.com/women/2026/teams/details/qTEsyLUufkrnyhQCUjCiiQ/France/"
+},
+"score": {
+"goals": 38,
+"goalsHalfTime": 18
+}
+},
+"guestTeam": {
+"team": {
+"name": "Faroe Islands",
+"fullName": "Faroe Islands",
+"nationAbbreviation": "FAR",
+"url": "http://ehfeuro.eurohandball.com/women/2026/teams/details/qaGQMYPa62iNWgykaOkYuA/FaroeIslands/"
+},
+"score": {
+"goals": 18,
+"goalsHalfTime": 6
+}
+}
+},
+{
+"matchID": "202612010101012",
+"url": "/women/2026/matches/details/202612010101012/Switzerland-Romania/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Cluj-Napoca",
+"hallName": "BT Arena",
+"spectatorsCount": 4332
+},
+"date": {
+"utc": "2026-12-08T16:30:00Z",
+"cet": "2026-12-08T17:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "B"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Switzerland",
+"fullName": "Switzerland",
+"nationAbbreviation": "SUI",
+"url": "/women/2026/teams/details/abfDo9uJST8iW6lCqJSe8A/Switzerland/"
+},
+"score": {
+"goals": 22,
+"goalsHalfTime": 8
+}
+},
+"guestTeam": {
+"team": {
+"name": "Romania",
+"fullName": "Romania",
+"nationAbbreviation": "ROU",
+"url": "/women/2026/teams/details/_PR8E6ta0rFX3LlXN90QeA/Romania/"
+},
+"score": {
+"goals": 33,
+"goalsHalfTime": 18
+}
+}
+},
+{
+"matchID": "202612010101024",
+"url": "/women/2026/matches/details/202612010101024/Austria-Czechia/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Brno",
+"hallName": "T-Mobile Arena",
+"spectatorsCount": 3860
+},
+"date": {
+"utc": "2026-12-08T17:00:00Z",
+"cet": "2026-12-08T18:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "D"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Austria",
+"fullName": "Austria",
+"nationAbbreviation": "AUT",
+"url": "/women/2026/teams/details/ygruWySe7WGuuTMV0huB3g/Austria/"
+},
+"score": {
+"goals": 31,
+"goalsHalfTime": 15
+}
+},
+"guestTeam": {
+"team": {
+"name": "Czechia",
+"fullName": "Czechia",
+"nationAbbreviation": "CZE",
+"url": "/women/2026/teams/details/AVgSSShAaQCAwB32QM8uww/Czechia/"
+},
+"score": {
+"goals": 32,
+"goalsHalfTime": 17
+}
+}
+},
+{
+"matchID": "202612010101036",
+"url": "/women/2026/matches/details/202612010101036/Slovakia-Germany/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Bratislava",
+"hallName": "Tipos Arena - Ondrej Nepela Arena",
+"spectatorsCount": 2185
+},
+"date": {
+"utc": "2026-12-08T17:00:00Z",
+"cet": "2026-12-08T18:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "F"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Slovakia",
+"fullName": "Slovakia",
+"nationAbbreviation": "SVK",
+"url": "/women/2026/teams/details/RqJosl-SuPNwV8yXupr28w/Slovakia/"
+},
+"score": {
+"goals": 18,
+"goalsHalfTime": 8
+}
+},
+"guestTeam": {
+"team": {
+"name": "Germany",
+"fullName": "Germany",
+"nationAbbreviation": "GER",
+"url": "/women/2026/teams/details/d84GBjVpYqHDWKoFbXUoww/Germany/"
+},
+"score": {
+"goals": 29,
+"goalsHalfTime": 13
+}
+}
+},
+{
+"matchID": "202612010101011",
+"url": "/women/2026/matches/details/202612010101011/NorthMacedonia-Norway/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Cluj-Napoca",
+"hallName": "BT Arena",
+"spectatorsCount": 1023
+},
+"date": {
+"utc": "2026-12-08T19:00:00Z",
+"cet": "2026-12-08T20:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "B"
+}
+},
+"homeTeam": {
+"team": {
+"name": "North Macedonia",
+"fullName": "North Macedonia",
+"nationAbbreviation": "MKD",
+"url": "/women/2026/teams/details/jVGQkFAF9MiAk2_JJOmVtg/NorthMacedonia/"
+},
+"score": {
+"goals": 19,
+"goalsHalfTime": 11
+}
+},
+"guestTeam": {
+"team": {
+"name": "Norway",
+"fullName": "Norway",
+"nationAbbreviation": "NOR",
+"url": "/women/2026/teams/details/ZjQ56csV15kK1DGDz11m4Q/Norway/"
+},
+"score": {
+"goals": 36,
+"goalsHalfTime": 16
+}
+}
+},
+{
+"matchID": "202612010101023",
+"url": "/women/2026/matches/details/202612010101023/Croatia-Netherlands/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Brno",
+"hallName": "T-Mobile Arena",
+"spectatorsCount": 1375
+},
+"date": {
+"utc": "2026-12-08T19:30:00Z",
+"cet": "2026-12-08T20:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "D"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Croatia",
+"fullName": "Croatia",
+"nationAbbreviation": "CRO",
+"url": "/women/2026/teams/details/wtRitPvKWeOg5xrQVbnLmA/Croatia/"
+},
+"score": {
+"goals": 23,
+"goalsHalfTime": 11
+}
+},
+"guestTeam": {
+"team": {
+"name": "Netherlands",
+"fullName": "Netherlands",
+"nationAbbreviation": "NED",
+"url": "/women/2026/teams/details/fvy58zk8YYNg2yyR02lWhw/Netherlands/"
+},
+"score": {
+"goals": 38,
+"goalsHalfTime": 22
+}
+}
+},
+{
+"matchID": "202612010101035",
+"url": "/women/2026/matches/details/202612010101035/Serbia-Sweden/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Bratislava",
+"hallName": "Tipos Arena - Ondrej Nepela Arena",
+"spectatorsCount": 1090
+},
+"date": {
+"utc": "2026-12-08T19:30:00Z",
+"cet": "2026-12-08T20:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "F"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Serbia",
+"fullName": "Serbia",
+"nationAbbreviation": "SRB",
+"url": "/women/2026/teams/details/wrmzTbScFENLSDtdz7oM1Q/Serbia/"
+},
+"score": {
+"goals": 16,
+"goalsHalfTime": 7
+}
+},
+"guestTeam": {
+"team": {
+"name": "Sweden",
+"fullName": "Sweden",
+"nationAbbreviation": "SWE",
+"url": "/women/2026/teams/details/5EJiBmtSPlHgNU2Q-UbSAA/Sweden/"
+},
+"score": {
+"goals": 29,
+"goalsHalfTime": 15
+}
+}
+},
+{
+"matchID": "202612010101030",
+"url": "/women/2026/matches/details/202612010101030/FaroeIslands-Poland/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": 3345
+},
+"date": {
+"utc": "2026-12-09T17:00:00Z",
+"cet": "2026-12-09T18:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "E"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Faroe Islands",
+"fullName": "Faroe Islands",
+"nationAbbreviation": "FAR",
+"url": "http://ehfeuro.eurohandball.com/women/2026/teams/details/qaGQMYPa62iNWgykaOkYuA/FaroeIslands/"
+},
+"score": {
+"goals": 29,
+"goalsHalfTime": 14
+}
+},
+"guestTeam": {
+"team": {
+"name": "Poland",
+"fullName": "Poland",
+"nationAbbreviation": "POL",
+"url": "http://ehfeuro.eurohandball.com/women/2026/teams/details/DYmZ0BWMDHOS3ivZKB5XgA/Poland/"
+},
+"score": {
+"goals": 35,
+"goalsHalfTime": 16
+}
+}
+},
+{
+"matchID": "202612010101029",
+"url": "/women/2026/matches/details/202612010101029/Ukraine-France/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": 610
+},
+"date": {
+"utc": "2026-12-09T19:30:00Z",
+"cet": "2026-12-09T20:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Preliminary Round"
+},
+"group": {
+"name": "E"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Ukraine",
+"fullName": "Ukraine",
+"nationAbbreviation": "UKR",
+"url": "http://ehfeuro.eurohandball.com/women/2026/teams/details/ZI-jYPw4zspdpz2bjC6nfQ/Ukraine/"
+},
+"score": {
+"goals": 26,
+"goalsHalfTime": 8
+}
+},
+"guestTeam": {
+"team": {
+"name": "France",
+"fullName": "France",
+"nationAbbreviation": "FRA",
+"url": "http://ehfeuro.eurohandball.com/women/2026/teams/details/qTEsyLUufkrnyhQCUjCiiQ/France/"
+},
+"score": {
+"goals": 40,
+"goalsHalfTime": 21
+}
+}
+},
+{
+"matchID": "202612010101038",
+"url": "/women/2026/matches/details/202612010101038/Hungary-Spain/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Cluj-Napoca",
+"hallName": "BT Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-10T14:00:00Z",
+"cet": "2026-12-10T15:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "I"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Hungary",
+"fullName": "Hungary",
+"nationAbbreviation": "HUN",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Spain",
+"fullName": "Spain",
+"nationAbbreviation": "ESP",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101037",
+"url": "/women/2026/matches/details/202612010101037/Denmark-Romania/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Cluj-Napoca",
+"hallName": "BT Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-10T16:30:00Z",
+"cet": "2026-12-10T17:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "I"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Denmark",
+"fullName": "Denmark",
+"nationAbbreviation": "DEN",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Romania",
+"fullName": "Romania",
+"nationAbbreviation": "ROU",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101039",
+"url": "/women/2026/matches/details/202612010101039/Montenegro-Norway/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Cluj-Napoca",
+"hallName": "BT Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-10T19:00:00Z",
+"cet": "2026-12-10T20:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "I"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Montenegro",
+"fullName": "Montenegro",
+"nationAbbreviation": "MNE",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Norway",
+"fullName": "Norway",
+"nationAbbreviation": "NOR",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101050",
+"url": "/women/2026/matches/details/202612010101050/Croatia-Sweden/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-11T14:30:00Z",
+"cet": "2026-12-11T15:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "II"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Croatia",
+"fullName": "Croatia",
+"nationAbbreviation": "CRO",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Sweden",
+"fullName": "Sweden",
+"nationAbbreviation": "SWE",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101049",
+"url": "/women/2026/matches/details/202612010101049/Germany-Poland/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-11T17:00:00Z",
+"cet": "2026-12-11T18:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "II"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Germany",
+"fullName": "Germany",
+"nationAbbreviation": "GER",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Poland",
+"fullName": "Poland",
+"nationAbbreviation": "POL",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101051",
+"url": "/women/2026/matches/details/202612010101051/Netherlands-France/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-11T19:30:00Z",
+"cet": "2026-12-11T20:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "II"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Netherlands",
+"fullName": "Netherlands",
+"nationAbbreviation": "NED",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "France",
+"fullName": "France",
+"nationAbbreviation": "FRA",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101041",
+"url": "/women/2026/matches/details/202612010101041/Montenegro-Spain/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Cluj-Napoca",
+"hallName": "BT Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-12T14:00:00Z",
+"cet": "2026-12-12T15:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "I"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Montenegro",
+"fullName": "Montenegro",
+"nationAbbreviation": "MNE",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Spain",
+"fullName": "Spain",
+"nationAbbreviation": "ESP",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101042",
+"url": "/women/2026/matches/details/202612010101042/Hungary-Romania/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Cluj-Napoca",
+"hallName": "BT Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-12T16:30:00Z",
+"cet": "2026-12-12T17:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "I"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Hungary",
+"fullName": "Hungary",
+"nationAbbreviation": "HUN",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Romania",
+"fullName": "Romania",
+"nationAbbreviation": "ROU",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101040",
+"url": "/women/2026/matches/details/202612010101040/Denmark-Norway/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Cluj-Napoca",
+"hallName": "BT Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-12T19:00:00Z",
+"cet": "2026-12-12T20:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "I"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Denmark",
+"fullName": "Denmark",
+"nationAbbreviation": "DEN",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Norway",
+"fullName": "Norway",
+"nationAbbreviation": "NOR",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101054",
+"url": "/women/2026/matches/details/202612010101054/Croatia-Poland/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-13T14:30:00Z",
+"cet": "2026-12-13T15:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "II"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Croatia",
+"fullName": "Croatia",
+"nationAbbreviation": "CRO",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Poland",
+"fullName": "Poland",
+"nationAbbreviation": "POL",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101052",
+"url": "/women/2026/matches/details/202612010101052/Germany-France/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-13T17:00:00Z",
+"cet": "2026-12-13T18:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "II"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Germany",
+"fullName": "Germany",
+"nationAbbreviation": "GER",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "France",
+"fullName": "France",
+"nationAbbreviation": "FRA",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101053",
+"url": "/women/2026/matches/details/202612010101053/Netherlands-Sweden/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-13T19:30:00Z",
+"cet": "2026-12-13T20:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "II"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Netherlands",
+"fullName": "Netherlands",
+"nationAbbreviation": "NED",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Sweden",
+"fullName": "Sweden",
+"nationAbbreviation": "SWE",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101043",
+"url": "/women/2026/matches/details/202612010101043/Montenegro-Romania/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Cluj-Napoca",
+"hallName": "BT Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-14T14:00:00Z",
+"cet": "2026-12-14T15:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "I"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Montenegro",
+"fullName": "Montenegro",
+"nationAbbreviation": "MNE",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Romania",
+"fullName": "Romania",
+"nationAbbreviation": "ROU",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101045",
+"url": "/women/2026/matches/details/202612010101045/Norway-Spain/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Cluj-Napoca",
+"hallName": "BT Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-14T16:30:00Z",
+"cet": "2026-12-14T17:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "I"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Norway",
+"fullName": "Norway",
+"nationAbbreviation": "NOR",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Spain",
+"fullName": "Spain",
+"nationAbbreviation": "ESP",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101044",
+"url": "/women/2026/matches/details/202612010101044/Hungary-Denmark/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Cluj-Napoca",
+"hallName": "BT Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-14T19:00:00Z",
+"cet": "2026-12-14T20:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "I"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Hungary",
+"fullName": "Hungary",
+"nationAbbreviation": "HUN",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Denmark",
+"fullName": "Denmark",
+"nationAbbreviation": "DEN",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101048",
+"url": "/women/2026/matches/details/202612010101048/Romania-Spain/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Cluj-Napoca",
+"hallName": "BT Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-15T14:00:00Z",
+"cet": "2026-12-15T15:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "I"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Romania",
+"fullName": "Romania",
+"nationAbbreviation": "ROU",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Spain",
+"fullName": "Spain",
+"nationAbbreviation": "ESP",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101055",
+"url": "/women/2026/matches/details/202612010101055/Netherlands-Poland/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-15T14:30:00Z",
+"cet": "2026-12-15T15:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "II"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Netherlands",
+"fullName": "Netherlands",
+"nationAbbreviation": "NED",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Poland",
+"fullName": "Poland",
+"nationAbbreviation": "POL",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101046",
+"url": "/women/2026/matches/details/202612010101046/Montenegro-Denmark/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Cluj-Napoca",
+"hallName": "BT Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-15T16:30:00Z",
+"cet": "2026-12-15T17:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "I"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Montenegro",
+"fullName": "Montenegro",
+"nationAbbreviation": "MNE",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Denmark",
+"fullName": "Denmark",
+"nationAbbreviation": "DEN",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101057",
+"url": "/women/2026/matches/details/202612010101057/France-Sweden/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-15T17:00:00Z",
+"cet": "2026-12-15T18:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "II"
+}
+},
+"homeTeam": {
+"team": {
+"name": "France",
+"fullName": "France",
+"nationAbbreviation": "FRA",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Sweden",
+"fullName": "Sweden",
+"nationAbbreviation": "SWE",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101047",
+"url": "/women/2026/matches/details/202612010101047/Hungary-Norway/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Cluj-Napoca",
+"hallName": "BT Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-15T19:00:00Z",
+"cet": "2026-12-15T20:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "I"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Hungary",
+"fullName": "Hungary",
+"nationAbbreviation": "HUN",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Norway",
+"fullName": "Norway",
+"nationAbbreviation": "NOR",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101056",
+"url": "/women/2026/matches/details/202612010101056/Croatia-Germany/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-15T19:30:00Z",
+"cet": "2026-12-15T20:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "II"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Croatia",
+"fullName": "Croatia",
+"nationAbbreviation": "CRO",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Germany",
+"fullName": "Germany",
+"nationAbbreviation": "GER",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101059",
+"url": "/women/2026/matches/details/202612010101059/Croatia-France/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-16T14:30:00Z",
+"cet": "2026-12-16T15:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "II"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Croatia",
+"fullName": "Croatia",
+"nationAbbreviation": "CRO",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "France",
+"fullName": "France",
+"nationAbbreviation": "FRA",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101058",
+"url": "/women/2026/matches/details/202612010101058/Netherlands-Germany/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-16T17:00:00Z",
+"cet": "2026-12-16T18:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "II"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Netherlands",
+"fullName": "Netherlands",
+"nationAbbreviation": "NED",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Germany",
+"fullName": "Germany",
+"nationAbbreviation": "GER",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101060",
+"url": "/women/2026/matches/details/202612010101060/Poland-Sweden/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-16T19:30:00Z",
+"cet": "2026-12-16T20:30:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Main Round"
+},
+"group": {
+"name": "II"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Poland",
+"fullName": "Poland",
+"nationAbbreviation": "POL",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "Sweden",
+"fullName": "Sweden",
+"nationAbbreviation": "SWE",
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101061",
+"url": "/women/2026/matches/details/202612010101061/MR1I-MR2II/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-18T00:00:00Z",
+"cet": "2026-12-18T01:00:00",
+"hasTime": false
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Semi-finals"
+},
+"group": {
+"name": null
+}
+},
+"homeTeam": {
+"team": {
+"name": "MR 1. I",
+"fullName": "MR 1. I",
+"nationAbbreviation": null,
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "MR 2. II",
+"fullName": "MR 2. II",
+"nationAbbreviation": null,
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101062",
+"url": "/women/2026/matches/details/202612010101062/MR2I-MR1II/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-18T00:00:00Z",
+"cet": "2026-12-18T01:00:00",
+"hasTime": false
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Semi-finals"
+},
+"group": {
+"name": null
+}
+},
+"homeTeam": {
+"team": {
+"name": "MR 2. I",
+"fullName": "MR 2. I",
+"nationAbbreviation": null,
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "MR 1. II",
+"fullName": "MR 1. II",
+"nationAbbreviation": null,
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101063",
+"url": "/women/2026/matches/details/202612010101063/MR3I-MR3II/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-18T14:00:00Z",
+"cet": "2026-12-18T15:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Placement Match 5/6"
+},
+"group": {
+"name": null
+}
+},
+"homeTeam": {
+"team": {
+"name": "MR 3. I",
+"fullName": "MR 3. I",
+"nationAbbreviation": null,
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "MR 3. II",
+"fullName": "MR 3. II",
+"nationAbbreviation": null,
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101064",
+"url": "/women/2026/matches/details/202612010101064/LM61-LM62/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-20T14:15:00Z",
+"cet": "2026-12-20T15:15:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Placement Match 3/4"
+},
+"group": {
+"name": null
+}
+},
+"homeTeam": {
+"team": {
+"name": "L.M61",
+"fullName": "L.M61",
+"nationAbbreviation": null,
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "L.M62",
+"fullName": "L.M62",
+"nationAbbreviation": null,
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010101065",
+"url": "/women/2026/matches/details/202612010101065/WM61-WM62/",
+"isFinished": false,
+"isLive": false,
+"venue": {
+"place": {
+"cityName": "Katowice",
+"hallName": "Spodek Arena",
+"spectatorsCount": null
+},
+"date": {
+"utc": "2026-12-20T17:00:00Z",
+"cet": "2026-12-20T18:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "Xg2Ubz1_S9dxy0p0unxCBg"
+},
+"phase": {
+"name": "Final"
+},
+"group": {
+"name": null
+}
+},
+"homeTeam": {
+"team": {
+"name": "W.M61",
+"fullName": "W.M61",
+"nationAbbreviation": null,
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+},
+"guestTeam": {
+"team": {
+"name": "W.M62",
+"fullName": "W.M62",
+"nationAbbreviation": null,
+"url": null
+},
+"score": {
+"goals": null,
+"goalsHalfTime": 0
+}
+}
+},
+{
+"matchID": "202612010103001",
+"url": "/women/2026/matches/details/202612010103001/Estonia-BosniaHerzegovina/",
+"isFinished": true,
+"isLive": false,
+"venue": {
+"place": {},
+"date": {
+"utc": "2025-03-07T16:00:00Z",
+"cet": "2025-03-07T17:00:00",
+"hasTime": true
+}
+},
+"comp": {
+"round": {
+"id": "mKF-nVO-0a1TuaMVJVroGg"
+},
+"phase": {
+"name": "Qualifiers"
+},
+"group": {
+"name": "1"
+}
+},
+"homeTeam": {
+"team": {
+"name": "Estonia",
+"fullName": "Estonia",
+"nationAbbreviation": "EST",
+"url": null
+},
+"score": {
+"goals": 20,
+"goalsHalfTime": 8
+}
+},
+"guestTeam": {
+"team": {
+"name": "Bosnia Herzegovina",
+"fullName": "Bosnia Herzegovina",
+"nationAbbreviation": "BIH",
+"url": null
+},
+"score": {
+"goals": 31,
+"goalsHalfTime": 14
+}
+}
+}
+]
+}
