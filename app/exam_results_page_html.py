@@ -153,7 +153,7 @@ def _fonts_css() -> str:
 
 
 @lru_cache(maxsize=32)
-def _favicon_from(crest: str) -> str:
+def _favicon_from(crest: str, dark: bool = True) -> str:
     """Ikona karty: znak BAZA Pod Ręką z herbem okręgu na krążku w rogu (PNG 96 px). Bez Pillow: pusty napis."""
     try:
         import base64
@@ -163,15 +163,33 @@ def _favicon_from(crest: str) -> str:
 
         from app import exam_live_brand as BR
 
-        base = Image.open(BR.IMG_DIR / "baza-pod-reka-192.png").convert("RGBA").resize((96, 96), Image.LANCZOS)
-        if crest.startswith("data:image/png;base64,"):
+        mark = Image.open(BR.IMG_DIR / "baza-pod-reka-192.png").convert("RGBA")
+        # Piłka biała z granatowymi szwami (ciemna ginęła na ciemnej karcie): zamiana ciemnych i jasnych pikseli znaku.
+        px = mark.load()
+        for y in range(mark.height if dark else 0):
+            for x in range(mark.width):
+                r, g, b, a = px[x, y]
+                if a < 40:
+                    continue
+                if max(r, g, b) < 95:
+                    px[x, y] = (255, 255, 255, a)
+                elif min(r, g, b) > 215:
+                    px[x, y] = (27, 36, 64, a)
+        if not crest.startswith("data:image/png;base64,"):
+            base = mark.resize((96, 96), Image.LANCZOS)
+        else:
+            # Znak BAZY u góry po lewej, herb okręgu duży na białym krążku u dołu po prawej (czytelny w 16 px).
+            base = Image.new("RGBA", (96, 96), (0, 0, 0, 0))
+            base.alpha_composite(mark.resize((68, 68), Image.LANCZOS), (0, 0))
             herb = Image.open(io.BytesIO(base64.b64decode(crest.split(",", 1)[1]))).convert("RGBA")
-            herb.thumbnail((38, 38), Image.LANCZOS)
-            plate = Image.new("RGBA", (96, 96), (0, 0, 0, 0))
-            d = ImageDraw.Draw(plate)
-            d.ellipse((46, 46, 95, 95), fill=(255, 255, 255, 255), outline=(16, 18, 24, 60), width=1)
-            base = Image.alpha_composite(base, plate)
-            base.alpha_composite(herb, (71 - herb.width // 2, 71 - herb.height // 2))
+            box = herb.getbbox()
+            herb = herb.crop(box) if box else herb
+            herb.thumbnail((46, 46), Image.LANCZOS)
+            plate = Image.new("RGBA", (96 * 4, 96 * 4), (0, 0, 0, 0))
+            ImageDraw.Draw(plate).ellipse((34 * 4, 34 * 4, 96 * 4 - 1, 96 * 4 - 1), fill=(255, 255, 255, 255),
+                                           outline=(120, 130, 150, 255), width=5)
+            base = Image.alpha_composite(base, plate.resize((96, 96), Image.LANCZOS))
+            base.alpha_composite(herb, (65 - herb.width // 2, 65 - herb.height // 2))
         buf = io.BytesIO()
         base.save(buf, "PNG", optimize=True)
         return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
@@ -569,7 +587,7 @@ def _score_tiles(m: Mapping[str, Any], g: Mapping[str, Any], ids: _Ids) -> list:
         frac = float(g["avg_duration_s"]) / (float(limit) * 60)
     tfoot = f'<span>z {int(limit)} {plural(int(limit), "minuty", "minut", "minut")} na arkusz</span>' if limit else ""
     if g.get("min_duration_s") is not None:
-        tfoot = f'<span class="fast">{BOLT_SVG}najszybciej {_dur(g["min_duration_s"])}</span>' + tfoot
+        tfoot = f'<span class="fast"><i>{BOLT_SVG}najszybciej</i><b>{_dur(g["min_duration_s"])}</b></span>' + tfoot
     if frac is None and g["avg_duration_s"] is not None:
         frac = float(g["avg_duration_s"]) / 3600  # bez limitu: wskazówka jak minutowa na tarczy godziny
     tiles.append(_tile("", "t-time", watch_svg(frac, ids()), f'<b class="num gt">{_e(big)}</b>'
@@ -1309,7 +1327,9 @@ button.sw-n{text-decoration:underline;text-decoration-color:var(--line);text-und
 .fz{position:absolute;right:-3px;bottom:-3px;width:20px;height:20px;border-radius:50%;background:linear-gradient(135deg,#ffd75e,#f0a32a);color:#3a2500;display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 2px var(--card)}
 .fz .bolt{width:9px;height:11px}
 .bolt{width:9px;height:11px;flex:0 0 auto}
-.tf .fast{background:none;padding:0;white-space:normal;font-size:inherit}
+.tf .fast{background:none;padding:0;font-size:inherit;display:flex;flex-direction:column;align-items:flex-start;gap:1px;flex:1 0 100%;margin-top:2px}
+.tf .fast i{display:inline-flex;align-items:center;gap:4px;font-style:normal;font-weight:600;font-size:11.5px;opacity:.85}
+.tf .fast b{font-family:var(--voice);font-weight:400;font-size:15px;line-height:1.25;white-space:nowrap}
 .fast{display:inline-flex;align-items:center;gap:4px;border-radius:999px;padding:1px 8px 1px 6px;font-weight:700;font-size:12px;white-space:nowrap;color:#e9b23a;background:color-mix(in srgb,#f0a32a 15%,transparent)}
 .step.many .pname{flex:0 1 72px;min-width:0}
 .step.many .av.lg,.step.many.s1 .av.lg{width:44px;height:44px;flex-basis:44px;font-size:14px}
@@ -1715,7 +1735,9 @@ def render(model: Mapping[str, Any], *, crest: Optional[str] = None) -> str:
         f'<meta name="color-scheme" content="{scheme}"><meta name="theme-color" content="{theme_color}"><meta name="robots" content="noindex">'
         f'<title>{_e(title)}</title><meta name="description" content="{_e(desc)}">'
         f'<meta property="og:title" content="{_e(title)}"><meta property="og:description" content="{_e(desc)}">'
-        + (f'<link rel="icon" type="image/png" href="{_favicon_from(crest)}">' if _favicon_from(crest) else "")
+        + (f'<link rel="icon" type="image/png" href="{_favicon_from(crest, False)}">'
+           f'<link rel="icon" type="image/png" media="(prefers-color-scheme: dark)" href="{_favicon_from(crest, True)}">'
+           if _favicon_from(crest) else "")
         + f'<style>{css}</style></head>'
         f'<body class="t-{page["theme"]} aud-{model["default"]}"><div class="wrap">{_hero(model, crest)}{_switch(model)}{panels}'
         f'{_footer(model)}</div><script>{JS}</script></body></html>'
