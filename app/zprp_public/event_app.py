@@ -189,6 +189,7 @@ def digest(full: Dict[str, Any], ev: Dict[str, Any], now: datetime) -> Dict[str,
             "scenario": (full.get("focus") or {}).get("scenario"),
             "table": None if focus_ko else _focus_table(code, full.get("groups") or []),
             "outlook": None,
+            "branches": (full.get("focus") or {}).get("branches"),
             "path": [slim(c) for c in focus_ko] if focus_ko else None,
         }
         focus["outlook"] = _outlook(code, focus["table"], mine, focus["scenario"])
