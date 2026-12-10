@@ -91,6 +91,10 @@ def app_item(full: Dict[str, Any], ev: Dict[str, Any], win: Dict[str, Any], now:
     item = {k: full.get(k) for k in keys}
     item["stage"] = stage(ev, now)
     item["next_match"] = slim(full.get("next_match"))
+    code = full.get("focus_team")
+    mine = _sort([c for c in full.get("matches") or [] if code and code in (c.get("home_nation"), c.get("away_nation"))])
+    item["focus_next"] = slim(next((c for c in mine if c["status"] != "finished"), None))
+    item["focus_live"] = any(c["status"] == "live" for c in mine)
     item["url"] = page_url(full["slug"])
     item["show_from"] = _iso(win["from"])
     item["show_until"] = _iso(win["until"])

@@ -74,3 +74,4 @@ def test_app_item_carries_window_and_link():
     assert item["slug"] == "euro2026k" and item["stage"] == "live"
     assert item["show_from"].startswith("2026-11-26") and item["url"].endswith("/wydarzenia/euro2026k")
     assert item["matches_total"] == len(full["matches"])
+    assert "POL" in (item["focus_next"]["home_nation"], item["focus_next"]["away_nation"]) and isinstance(item["focus_live"], bool)
