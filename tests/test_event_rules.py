@@ -251,3 +251,10 @@ def test_branches_knockout_win_and_loss():
     b = R.branches("POL", [semi], [])
     assert b["kind"] == "knockout"
     assert [x["zones"][0]["label"] for x in b["branches"]] == ["Finał - gra o złoto", "Mecz o 3. miejsce"]
+
+
+def test_verb_agrees_with_plural_country_names():
+    from app.zprp_public import event_rules as R
+    assert R._verb("Niemcy", "gra", "grają") == "grają"
+    assert R._verb("Wyspy Owcze", "gra", "grają") == "grają"
+    assert R._verb("Polska", "gra", "grają") == "gra"
