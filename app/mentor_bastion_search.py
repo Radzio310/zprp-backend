@@ -28,7 +28,7 @@ from app import mentor_bastion_client as CL
 from app import mentor_bastion_rules as BR
 from app import mentor_panel_core as C
 from app import mentor_panel_rules as R
-from app.mentor_panel_auth import base_actor, mentor_actor
+from app.mentor_panel_auth import bastion_actor as base_actor, mentor_actor
 
 router = APIRouter(prefix="/mentor-panel", tags=["Mentor Bastion"])
 Actor = C.MentorActor

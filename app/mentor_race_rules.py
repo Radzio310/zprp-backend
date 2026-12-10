@@ -216,6 +216,54 @@ def day_streaks(days: Iterable[dt.date], today: dt.date) -> Dict[str, int]:
     return {"best": cal["best"], "current": cal["current"]}
 
 
+SUMMARY_DAYS = 30
+NO_PROVINCE_LABEL = "Nieznany okręg"
+MSG_BAD_PROVINCE = "Nie ma takiego okręgu."
+
+
+def admin_summary(people: Sequence[Mapping[str, Any]], today: dt.date) -> Dict[str, Any]:
+    """Podsumowanie całej populacji (połączone konta) dla ekranu admina, bez względu na filtr i stronę listy.
+    Osoba: `{province, asked, opted_in, joined, days: set[date], answers, correct, events_30d, answer_days: {date: n},
+    solved_since}`. Aktywny = w danym dniu (czasu polskiego) miał zdarzenie rejestru albo odpowiedź w BAZIE (`days`).
+    `correct` = odpowiedzi w pełni poprawne; `accuracy` = correct / answers."""
+    d7, d30 = today - dt.timedelta(days=6), today - dt.timedelta(days=SUMMARY_DAYS - 1)
+    day_active: Counter = Counter()
+    day_answers: Counter = Counter()
+    prov: Dict[str, Dict[str, Any]] = {}
+    out = {"connected": 0, "asked": 0, "opted_in": 0, "left": 0, "active_today": 0, "active_7d": 0, "active_30d": 0,
+           "answers": 0, "correct": 0, "events_30d": 0}
+    for p in people:
+        days = {d for d in p.get("days", ()) if isinstance(d, dt.date)}
+        a7, a30 = any(d7 <= d <= today for d in days), any(d30 <= d <= today for d in days)
+        out["connected"] += 1
+        out["asked"] += 1 if p.get("asked") else 0
+        out["opted_in"] += 1 if p.get("opted_in") else 0
+        out["left"] += 1 if p.get("joined") and not p.get("opted_in") else 0
+        out["active_today"] += 1 if today in days else 0
+        out["active_7d"] += 1 if a7 else 0
+        out["active_30d"] += 1 if a30 else 0
+        out["answers"] += int(p.get("answers") or 0)
+        out["correct"] += int(p.get("correct") or 0)
+        out["events_30d"] += int(p.get("events_30d") or 0)
+        for d in days:
+            if d30 <= d <= today:
+                day_active[d] += 1
+        for d, n in (p.get("answer_days") or {}).items():
+            if isinstance(d, dt.date) and d30 <= d <= today:
+                day_answers[d] += int(n)
+        row = prov.setdefault(p.get("province") or NO_PROVINCE_LABEL,
+                              {"connected": 0, "opted_in": 0, "active_7d": 0, "solved_since": 0})
+        row["connected"] += 1
+        row["opted_in"] += 1 if p.get("opted_in") else 0
+        row["active_7d"] += 1 if a7 else 0
+        row["solved_since"] += int(p.get("solved_since") or 0)
+    out["accuracy"] = pct(out["correct"], out["answers"])
+    out["days_30"] = [{"d": (d30 + dt.timedelta(days=i)).isoformat(), "active": day_active[d30 + dt.timedelta(days=i)],
+                       "answers": day_answers[d30 + dt.timedelta(days=i)]} for i in range(SUMMARY_DAYS)]
+    out["provinces"] = [{"province": name, **v} for name, v in sorted(prov.items(), key=lambda kv: (-kv[1]["connected"], kv[0]))]
+    return out
+
+
 def flawless_runs(fulls: Sequence[bool]) -> Dict[str, int]:
     """Serie kolejnych odpowiedzi bez błędu (pełny wynik klipu); `fulls` w kolejności czasu."""
     best = run = 0

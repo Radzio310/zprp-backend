@@ -125,12 +125,12 @@ class TestKlauzulaV5:
         return leaf.read_text(encoding="utf-8")
 
     def test_wersja_pieta_po_obu_stronach(self):
-        assert CURRENT_CLAUSE_VERSION == 5
-        assert re.search(r"PRIVACY_CLAUSE_VERSION\s*=\s*5\b", self._ts())
+        assert CURRENT_CLAUSE_VERSION == 6
+        assert re.search(r"PRIVACY_CLAUSE_VERSION\s*=\s*6\b", self._ts())
 
     def test_opis_zmiany_dla_wracajacych_istnieje(self):
         text = self._ts()
-        change = re.search(r"^\s*5:\s*(.+?);\s*$", text[text.index("CLAUSE_CHANGES"):], re.S | re.M)
+        change = re.search(r"^\s*5:\s*(.+?)^\s*6:", text[text.index("CLAUSE_CHANGES"):], re.S | re.M)
         assert change and "OpenAI" in change.group(1) and "osób trzecich" in change.group(1)
 
     def test_openai_jest_odbiorca_i_poza_eog_a_plik_nie_jest_zapisywany(self):

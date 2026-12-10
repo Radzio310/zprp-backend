@@ -6,7 +6,7 @@ from fastapi import Response
 from sqlalchemy import select
 
 from app import mentor_race_rules as RR
-from tests.mentor_panel_support import ADMIN, JUDGES, MENTOR
+from tests.mentor_panel_support import ADMIN, JUDGES, MENTOR, PROVINCE
 from tests.test_mentor_vl import CLIP_SOLVED, CLIP_TODO, SOLVED, actor, denied, env  # noqa: F401 - fixture
 
 A, B = JUDGES
@@ -199,9 +199,9 @@ def test_admin_widzi_wszystkich_z_polaczonym_kontem_niezaleznie_od_zgody(env):
         await env.vl.vl_clip(1691, Response(), real=await actor(env, A))
         await env.race.race_events(env.race.EventsBody(events=[{"kind": "tap"}]), real=await actor(env, A))
         admin = await actor(env, ADMIN)
-        listing = await env.race.race_admin_stats(Response(), q="", sort="solved", offset=0, limit=50, real=admin)
+        listing = await env.race.race_admin_stats(Response(), q="", sort="solved", offset=0, limit=50, province="", real=admin)
         person = await env.race.race_admin_person(A, Response(), real=admin)
-        refused = await denied(env.race.race_admin_stats(Response(), q="", sort="solved", offset=0, limit=50, real=await actor(env, A)))
+        refused = await denied(env.race.race_admin_stats(Response(), q="", sort="solved", offset=0, limit=50, province="", real=await actor(env, A)))
         refused2 = await denied(env.race.race_admin_person(B, Response(), real=await actor(env, B)))
         return listing, person, refused, refused2
 
@@ -214,6 +214,40 @@ def test_admin_widzi_wszystkich_z_polaczonym_kontem_niezaleznie_od_zgody(env):
     assert next(i for i in listing["items"] if i["judge_id"] == B)["connection"] == "auth_required"
     assert person["event_kinds"] == {"clip_open": 1, "tap": 1} and len(person["events"]) == 2 and person["stage"]["at"] == 10
     assert any(b["key"] == "all" for b in person["badges"])
+
+
+def test_admin_summary_calej_populacji_nie_zalezy_od_q_strony_i_okregu(env):
+    async def go():
+        now = dt.datetime.now(dt.timezone.utc)
+        for who in (A, B):
+            await env.ins("mentor_bastion_connections", id=f"c{who}", connection_key=f"personal-{who}", scope="personal",
+                          owner_judge_id=who, status="ready", created_at=now, updated_at=now)
+            await stats(env, who, 5, 3, 4, 6)
+        await join(env, A)
+        await join(env, B)
+        await join(env, B, opted=False)
+        await answer(env, A, FULL)
+        admin = await actor(env, ADMIN)
+
+        async def get(**kw):
+            args = {"q": "", "sort": "name", "offset": 0, "limit": 50, "province": ""}
+            return await env.race.race_admin_stats(Response(), real=admin, **{**args, **kw})
+
+        return await get(), await get(q=A), await get(offset=1, limit=1), await get(province=PROVINCE),             await denied(get(province="Narnia"))
+
+    full, by_q, page2, by_prov, bad = env.run(go)
+    s = full["summary"]
+    for key in ("connected", "asked", "opted_in", "left", "active_today", "active_7d", "active_30d", "answers", "correct",
+                "accuracy", "events_30d", "days_30", "provinces", "tracked", "solved_sum"):
+        assert key in s
+    assert (s["connected"], s["asked"], s["opted_in"], s["left"]) == (2, 2, 1, 1)
+    assert s["answers"] == 1 and s["correct"] == 1 and s["active_today"] >= 1 and len(s["days_30"]) == 30
+    assert by_q["summary"] == s and page2["summary"] == s and by_prov["summary"] == s
+    assert len(by_q["items"]) == 1 and len(page2["items"]) == 1
+    assert {"streak", "streak_best"} <= set(full["items"][0])
+    assert next(i for i in full["items"] if i["judge_id"] == A)["streak"] == 1
+    assert len(by_prov["items"]) == 2
+    assert bad[:2] == (422, "BAD_PROVINCE")
 
 
 def test_przypomnienia_mądrze_i_dziennik(env):
@@ -339,6 +373,7 @@ def test_tydzien_bez_zgody_dziala_a_porownanie_tylko_ze_zgoda_i_od_trzech_osob(e
     async def go():
         await seed()
         env.mp.setattr(env.race, "_today", lambda: dt.date(2026, 12, 14))
+        await join(env, B)
         await join(env, B, opted=False)
         await join(env, MENTOR)
         guest = await actor(env, B)
@@ -363,6 +398,7 @@ def test_start_dolaczenie_z_zerem_i_z_rozwiazanymi_a_ponowne_dolaczenie_go_nie_r
         n = await join(env, B)
         await stats(env, B, 40, 3, 30, 40)  # po starcie: +13
         again = await join(env, B)
+        await join(env, B)
         await join(env, B, opted=False)
         left = await env.race.race_me(Response(), real=await actor(env, B))
         back = await join(env, B)
@@ -399,7 +435,7 @@ def test_start_w_podgladzie_osoby_i_statystykach_admina_a_wiersz_bez_zgody_nic_n
         rank = await env.race.race_rank(Response(), board="solved", scope="all", offset=0, limit=50, real=real)
         stage = await env.race.race_stage(Response(), at=10, scope="all", offset=0, limit=30, real=real)
         admin = await actor(env, ADMIN)
-        listing = await env.race.race_admin_stats(Response(), q="", sort="solved", offset=0, limit=50, real=admin)
+        listing = await env.race.race_admin_stats(Response(), q="", sort="solved", offset=0, limit=50, province="", real=admin)
         pa = await env.race.race_admin_person(A, Response(), real=admin)
         pb = await env.race.race_admin_person(B, Response(), real=admin)
         since = await env.race.race_admin_stats(Response(), q="", sort="solved_since", offset=0, limit=50, real=admin)

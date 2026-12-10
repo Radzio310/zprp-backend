@@ -31,13 +31,15 @@ from sqlalchemy import and_, select, update
 
 from app import mentor_panel_core as C
 from app import mentor_panel_rules as R
-from app.db import database, mentor_qr_logins, mentor_web_sessions
+from app import bastion_device_rules as BD
+from app.db import bastion_app_codes, bastion_devices, bastion_pairings, database, mentor_qr_logins, mentor_web_sessions
 from app.pod_reka_login_rules import AttemptLimiter, client_key
 
 router = APIRouter(prefix="/mentor-panel", tags=["Mentor"])
 
 SESSION_COOKIE = "baza_mentor_session"
 CSRF_COOKIE = "baza_mentor_csrf"
+BASTION_COOKIE = "baza_bastion_session"
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 APPROVE_WEB = "https://www.bazapodreka.app/mentor/zaloguj"
 APPROVE_APP = "refhandballapp://mentor/login"
@@ -156,6 +158,72 @@ async def base_actor(request: Request) -> C.MentorActor:
         except Exception:  # noqa: BLE001
             pass
     return await C.load_actor(session["judge_id"], via="web", session=session)
+
+
+# ─── Sesja komputera: Handball Bastion (bazapodreka.app/bastion) ────────────
+
+
+def device_csrf(device: Dict[str, Any]) -> str:
+    return BD.csrf_token(_secret(), device["session_hash"], device["csrf_hash"])
+
+
+def device_cookie_flags(request: Request) -> Dict[str, Any]:
+    """Secure + SameSite=None na https (działa przez rewrite pierwszej strony i wprost z innej domeny);
+    na http (testy, lokalnie) Lax bez Secure, bo przeglądarka odrzuciłaby Secure."""
+    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").split(",")[0].strip() == "https"
+    return {"secure": secure, "samesite": "none" if secure else "lax", "path": "/"}
+
+
+def set_device_cookie(request: Request, response: Response, raw: str, expires_at: datetime) -> None:
+    age = max(60, int((expires_at - C.now()).total_seconds()))
+    response.set_cookie(BASTION_COOKIE, raw, max_age=age, httponly=True, **device_cookie_flags(request))
+    response.headers["Cache-Control"] = "no-store"
+
+
+def clear_device_cookie(request: Request, response: Response) -> None:
+    flags = device_cookie_flags(request)
+    response.delete_cookie(BASTION_COOKIE, path="/", secure=flags["secure"], httponly=True, samesite=flags["samesite"])
+
+
+async def device_from_cookie(raw: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Aktywne urządzenie (nieodwołane, niewygasłe) albo None."""
+    if not raw:
+        return None
+    found = await C.one(select(bastion_devices).where(bastion_devices.c.session_hash == _hash(raw)))
+    return found if BD.device_active(found, C.now()) else None
+
+
+async def bastion_actor(request: Request) -> C.MentorActor:
+    """Zamiennik `base_actor` dla tras `/mentor-panel/bastion/*`: JWT i sesja Mentora jak dotąd, a do tego
+    ciasteczko `baza_bastion_session` komputera. Sesja komputera otwiera TYLKO `/mentor-panel/bastion/*`
+    (403 SCOPE_BASTION_ONLY gdzie indziej), to zawsze zwykły sędzia (bez admina i `act_as`), a zapis wymaga
+    `X-CSRF-Token` i (jeśli jest) dozwolonego `Origin`."""
+    auth = request.headers.get("authorization") or ""
+    raw = request.cookies.get(BASTION_COOKIE)
+    if auth.lower().startswith("bearer ") or not raw:
+        return await base_actor(request)
+    fallback = bool(request.cookies.get(SESSION_COOKIE))
+    if not BD.path_in_scope(request.url.path):
+        if fallback:
+            return await base_actor(request)
+        raise C.err(403, "SCOPE_BASTION_ONLY", "Ta sesja komputera otwiera tylko Handball Bastion.")
+    device = await device_from_cookie(raw)
+    if not device:
+        if fallback:
+            return await base_actor(request)
+        raise C.err(401, "SESSION_EXPIRED", "Sesja komputera wygasła albo została wylogowana. Sparuj komputer ponownie.")
+    if request.method.upper() not in SAFE_METHODS:
+        if not BD.origin_ok(request.headers.get("origin")) or not BD.csrf_ok(request.headers.get("x-csrf-token"), device_csrf(device)):
+            raise C.err(403, "CSRF", "Token zabezpieczający wygasł. Odśwież stronę i spróbuj ponownie.")
+    last = R.aware(device.get("last_seen_at"))
+    if not last or last < C.now() - timedelta(minutes=5):
+        try:
+            await database.execute(update(bastion_devices).where(bastion_devices.c.id == device["id"]).values(last_seen_at=C.now()))
+        except Exception:  # noqa: BLE001
+            pass
+    actor = await C.load_actor(device["judge_id"], via="bastion", session=device)
+    actor.is_admin = False  # komputer nigdy nie dziedziczy ról admina
+    return actor
 
 
 async def jwt_actor(request: Request) -> C.MentorActor:
@@ -349,5 +417,11 @@ async def cleanup_auth(now: Optional[datetime] = None) -> Dict[str, int]:
     await database.execute(delete(mentor_web_sessions).where(or_(
         mentor_web_sessions.c.expires_at < stamp - timedelta(days=7),
         mentor_web_sessions.c.revoked_at < stamp - timedelta(days=7),
+    )))
+    await database.execute(delete(bastion_pairings).where(bastion_pairings.c.expires_at < stamp - timedelta(days=1)))
+    await database.execute(delete(bastion_app_codes).where(bastion_app_codes.c.expires_at < stamp - timedelta(days=1)))
+    await database.execute(delete(bastion_devices).where(or_(
+        bastion_devices.c.expires_at < stamp - timedelta(days=7),
+        bastion_devices.c.revoked_at < stamp - timedelta(days=7),
     )))
     return {"ok": 1}

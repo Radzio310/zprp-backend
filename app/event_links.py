@@ -85,9 +85,10 @@ def apple_app_site_association(team_id: str) -> Dict[str, Any]:
             {"/": "/mentor/zaloguj/*", "comment": "Logowanie komputera do panelu Mentor"},
             # /okreg/zaloguj/* (panel okręgowy) celowo NIE: kod ma otwierać przeglądarkę,
             # w której jest zalogowane konto okręgu; aplikację otwiera przycisk na stronie.
+            {"/": "/bastion/z/*", "comment": "Handball Bastion na komputerze: parowanie kodem QR"},
             {"/": "/egzamin/p/*", "comment": "Egzamin na komputerze: logowanie i telefon-strażnik"},
         ]
-        paths = ["/e/*", "/mentor/zaloguj/*", "/egzamin/p/*"]
+        paths = ["/e/*", "/mentor/zaloguj/*", "/bastion/z/*", "/egzamin/p/*"]
         # Formularze okręgowe: /f/<kod> (formularz) i /f/p/<kod> (logowanie strony kodem QR).
         # Tylko BAZA ze sklepu (decyzja z 11.11.2026): link wysłany sędziom ma otwierać
         # sklepową aplikację także na telefonie, na którym obok stoi BAZA dev.

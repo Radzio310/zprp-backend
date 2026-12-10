@@ -31,7 +31,7 @@ from app import mentor_klip_rules as KR
 from app import mentor_panel_core as C
 from app import mentor_panel_rules as R
 from app.db import mentor_klip_preview, mentor_klip_status, mentor_klip_thumbs
-from app.mentor_panel_auth import base_actor, mentor_actor
+from app.mentor_panel_auth import bastion_actor as base_actor, mentor_actor
 
 logger = logging.getLogger("app.mentor_klip")
 router = APIRouter(prefix="/mentor-panel", tags=["Mentor Klipoteka"])

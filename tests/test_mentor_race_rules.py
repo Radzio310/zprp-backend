@@ -256,3 +256,24 @@ def test_blok_start_solved_since_i_etap_startowy():
     assert RR.start_block({"joined_at": joined, "solved_at_join": 0, "stage_at_join": 0}, 5, route)["stage_at_join"]["label"] == "Start"
     assert RR.start_block(None, 5, route) is None
     assert RR.start_block({"joined_at": None, "solved_at_join": None, "stage_at_join": None}, 5, route) is None
+
+
+def test_admin_summary_liczy_populacje_aktywnosc_i_okregi():
+    today = D(2026, 12, 10)
+    people = [
+        {"province": "SLASK", "asked": True, "opted_in": True, "joined": True, "days": {today, D(2026, 12, 1)},
+         "answers": 4, "correct": 3, "events_30d": 5, "answer_days": {today: 2, D(2026, 12, 1): 2}, "solved_since": 7},
+        {"province": "SLASK", "asked": True, "opted_in": False, "joined": True, "days": {D(2026, 12, 5)},
+         "answers": 1, "correct": 0, "events_30d": 1, "answer_days": {D(2026, 12, 5): 1}, "solved_since": 0},
+        {"province": None, "asked": False, "opted_in": False, "joined": False, "days": {D(2026, 10, 1)},
+         "answers": 0, "correct": 0, "events_30d": 0, "answer_days": {}},
+    ]
+    s = RR.admin_summary(people, today)
+    assert (s["connected"], s["asked"], s["opted_in"], s["left"]) == (3, 2, 1, 1)
+    assert (s["active_today"], s["active_7d"], s["active_30d"]) == (1, 2, 2)
+    assert (s["answers"], s["correct"], s["accuracy"], s["events_30d"]) == (5, 3, 0.6, 6)
+    assert len(s["days_30"]) == 30 and s["days_30"][-1] == {"d": "2026-12-10", "active": 1, "answers": 2}
+    assert s["days_30"][0]["d"] == "2026-11-11"
+    assert s["provinces"][0] == {"province": "SLASK", "connected": 2, "opted_in": 1, "active_7d": 2, "solved_since": 7}
+    assert s["provinces"][1]["province"] == RR.NO_PROVINCE_LABEL
+    assert RR.admin_summary([], today)["accuracy"] is None

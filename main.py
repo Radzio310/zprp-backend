@@ -478,6 +478,9 @@ from app.mentor_race import router as mentor_race_router
 app.include_router(mentor_race_router)
 from app.mentor_klip import router as mentor_klip_router
 app.include_router(mentor_klip_router)
+# Handball Bastion na komputerze: parowanie QR/kod/link i sesje urządzeń (bazapodreka.app/bastion).
+from app.bastion_device import router as bastion_device_router
+app.include_router(bastion_device_router)
 from app.mentor_vl_pair import router as mentor_vl_pair_router
 app.include_router(mentor_vl_pair_router)
 from app.mentor_nudge import router as mentor_nudge_router

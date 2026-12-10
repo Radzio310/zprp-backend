@@ -33,7 +33,7 @@ from app.db import (
     mentoring_pairs,
     province_judges,
 )
-from app.mentor_panel_auth import base_actor
+from app.mentor_panel_auth import bastion_actor as base_actor
 
 logger = logging.getLogger("app.mentor_race")
 router = APIRouter(prefix="/mentor-panel", tags=["Mentor Wyścig po wiedzę"])
@@ -579,14 +579,23 @@ async def _admin_ids() -> List[str]:
 
 @router.get("/bastion/race/admin/stats")
 async def race_admin_stats(response: Response, q: str = Query("", max_length=60), sort: str = Query("last_activity"),
-                           offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), real: Actor = Depends(base_actor)):
+                           offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
+                           province: str = Query("", max_length=60), real: Actor = Depends(base_actor)):
     """Statystyki wszystkich sędziów z połączonym kontem Bastionu (niezależnie od zgody na wyścig), tylko administrator.
     `{summary, items:[{judge_id,name,province,photo_url,connection,opted_in,reminders,solved,todo,total,accuracy,stage,
-    opens,clip_opens,answers_app,events_7d,events_30d,active_days_30,last_activity,last_answer,reminders_sent}], offset,
-    limit, next_offset}`. `sort`: last_activity | solved | solved_since (przyrost od dołączenia, bez startu na końcu) | accuracy | events_30d | name."""
+    opens,clip_opens,answers_app,events_7d,events_30d,active_days_30,streak,streak_best,last_activity,last_answer,
+    reminders_sent}], offset, limit, next_offset}`. `summary` liczy całą populację połączonych kont (bez `q`, `province`,
+    sortu i strony): connected, tracked, asked, opted_in, left, reminders, active_today/7d/30d, answers, correct, accuracy,
+    events_30d, solved_sum, total_clips, days_30:[{d,active,answers}], provinces:[{province,connected,opted_in,active_7d,
+    solved_since}]. `province` filtruje tylko listę (422 BAD_PROVINCE dla nieznanego). `sort`: last_activity | solved | solved_since (przyrost od dołączenia, bez startu na końcu) | accuracy | events_30d | name."""
     response.headers["Cache-Control"] = "no-store"
     _need_enabled()
     _need_admin(real)
+    province = province.strip() if isinstance(province, str) else ""
+    if province:
+        known = {_txt(r["province"]) for r in await C.rows(select(PJ.c.province).distinct())}
+        if province not in known:
+            raise C.err(422, "BAD_PROVINCE", RR.MSG_BAD_PROVINCE)
     now, today = C.now(), _today()
     ids = await _admin_ids()
     lib_total = await _lib_total()
@@ -595,8 +604,10 @@ async def race_admin_stats(response: Response, q: str = Query("", max_length=60)
         CONN.c.scope == "personal", CONN.c.owner_judge_id.isnot(None)))}
     members = {str(r["judge_id"]): r for r in await C.rows(select(M))}
     states = await _states(ids, today)
-    per: Dict[str, Dict[str, Any]] = {j: {"kinds": Counter(), "last": None, "first": None, "e7": 0, "e30": 0, "days": set()} for j in ids}
+    per: Dict[str, Dict[str, Any]] = {j: {"kinds": Counter(), "last": None, "first": None, "e7": 0, "e30": 0, "days": set(),
+                                          "ev_days": set()} for j in ids}
     since7, since30 = now - dt.timedelta(days=7), now - dt.timedelta(days=30)
+    since_days = min(since30, dt.datetime.combine(today - dt.timedelta(days=RR.SUMMARY_DAYS - 1), dt.time.min, tzinfo=RR.WARSAW))
     for part in _chunks(ids):
         for r in await C.rows(select(EV.c.judge_id, EV.c.kind, func.count().label("n"), func.max(EV.c.ts).label("last"),
                            func.min(EV.c.ts).label("first")).where(EV.c.judge_id.in_(part)).group_by(EV.c.judge_id, EV.c.kind)):
@@ -608,9 +619,12 @@ async def race_admin_stats(response: Response, q: str = Query("", max_length=60)
             first = RR.aware(r["first"])
             if first and (d["first"] is None or first < d["first"]):
                 d["first"] = first
-        for r in await C.rows(select(EV.c.judge_id, EV.c.ts, EV.c.kind).where(EV.c.judge_id.in_(part), EV.c.ts >= since30)):
+        for r in await C.rows(select(EV.c.judge_id, EV.c.ts, EV.c.kind).where(EV.c.judge_id.in_(part), EV.c.ts >= since_days)):
             ts = RR.aware(r["ts"])
             d = per[str(r["judge_id"])]
+            d["ev_days"].add(RR.day_of(ts))
+            if ts < since30:
+                continue
             d["e30"] += 1
             d["e7"] += 1 if ts >= since7 else 0
             if r["kind"] in RR.ACTIVE_KINDS:
@@ -626,8 +640,6 @@ async def race_admin_stats(response: Response, q: str = Query("", max_length=60)
     items = []
     for j in ids:
         st, d, mem = states[j], per[j], members.get(j) or {}
-        if q and q.lower() not in f"{st['name']} {j}".lower():
-            continue
         items.append({
             "judge_id": j, "name": st["name"], "province": st["province"], "photo_url": st["photo_url"],
             "connection": (conn.get(j) or {}).get("status"), "opted_in": bool(mem.get("opted_in")),
@@ -638,7 +650,27 @@ async def race_admin_stats(response: Response, q: str = Query("", max_length=60)
             "first_seen_at": None if members.get(j, {}).get("joined_at") else MB._iso(d["first"]),
             "opens": d["kinds"]["vl_open"] + d["kinds"]["summary_open"], "clip_opens": d["kinds"]["clip_open"],
             "answers_app": st["rec"]["answered"], "events_7d": d["e7"], "events_30d": d["e30"], "active_days_30": len(d["days"]),
+            "streak": st["rec"]["day_streak"]["current"], "streak_best": st["rec"]["day_streak"]["best"],
             "last_activity": MB._iso(d["last"]), "last_answer": answers_last.get(j), "reminders_sent": sent.get(j, 0)})
+    conn_ids = [j for j in ids if j in conn]
+    by_id = {i["judge_id"]: i for i in items}
+    people = []
+    for j in conn_ids:
+        st, d, mem, it = states[j], per[j], members.get(j) or {}, by_id[j]
+        rows = st["rows"]
+        people.append({
+            "province": st["province"], "asked": bool(mem.get("asked_at")), "opted_in": bool(mem.get("opted_in")),
+            "joined": bool(mem.get("joined_at")), "days": d["ev_days"] | {x for x in (RR.to_day(r.get("day")) for r in rows) if x},
+            "answers": len(rows), "correct": sum(1 for r in rows if r.get("full")), "events_30d": d["e30"],
+            "answer_days": Counter(x for x in (RR.to_day(r.get("day")) for r in rows) if x),
+            "solved_since": (it["start"] or {}).get("solved_since", 0)})
+    summary = {**RR.admin_summary(people, today), "tracked": len(ids),
+               "reminders": sum(1 for j in conn_ids if (members.get(j) or {}).get("opted_in") and (members.get(j) or {}).get("reminders")),
+               "solved_sum": sum(states[j]["solved"] for j in conn_ids), "total_clips": lib_total}
+    if province:
+        items = [i for i in items if i["province"] == province]
+    if q:
+        items = [i for i in items if q.lower() in f"{i['name']} {i['judge_id']}".lower()]
     keys = {"solved": lambda i: -i["solved"], "accuracy": lambda i: -(i["accuracy"] if i["accuracy"] is not None else -1),
             "events_30d": lambda i: -i["events_30d"],
             "solved_since": lambda i: (i["start"] is None, -(i["start"] or {}).get("solved_since", 0)), "name": lambda i: i["name"].lower()}
@@ -646,10 +678,6 @@ async def race_admin_stats(response: Response, q: str = Query("", max_length=60)
         items.sort(key=keys[sort])
     else:
         items.sort(key=lambda i: i["last_activity"] or "", reverse=True)
-    summary = {"connected": len(conn), "tracked": len(items), "opted_in": sum(1 for i in items if i["opted_in"]),
-               "reminders": sum(1 for i in items if i["reminders"]), "active_7d": sum(1 for i in items if i["events_7d"]),
-               "active_30d": sum(1 for i in items if i["events_30d"]), "solved_sum": sum(i["solved"] for i in items),
-               "total_clips": lib_total}
     page = items[offset:offset + limit]
     return {"summary": summary, "items": page, "offset": offset, "limit": limit,
             "next_offset": offset + limit if offset + limit < len(items) else None}

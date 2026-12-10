@@ -4838,6 +4838,10 @@ from app.mentor_panel_tables import define_tables as _define_mentor_panel_tables
     mentor_sheet_seen,
 ) = _define_mentor_panel_tables(metadata)
 
+# Handball Bastion na komputerze (parowanie QR/kod/link, sesje urządzeń) - schemat w osobnym module.
+from app.bastion_device_tables import define_tables as _define_bastion_device_tables
+bastion_pairings, bastion_app_codes, bastion_devices = _define_bastion_device_tables(metadata)
+
 # Handball Bastion w Mentorze (etap 1, za flagą BASTION_ENABLED) - schemat w osobnym module.
 from app.mentor_bastion_tables import define_tables as _define_mentor_bastion_tables
 (

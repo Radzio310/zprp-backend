@@ -15,6 +15,7 @@ import sqlalchemy
 from databases import Database
 from sqlalchemy import JSON, Boolean, Column, DateTime, Integer, String, Table, insert
 
+from app.bastion_device_tables import define_tables as define_bastion_device
 from app.mentor_auto_found_tables import define_tables as define_auto_found
 from app.mentor_bastion_tables import define_tables as define_bastion
 from app.mentor_vl_tables import define_tables as define_vl
@@ -34,7 +35,7 @@ from app.stream_tables import define_tables as define_streams
 from app.zprp_public_tables import define_tables as define_public
 
 MODULES = (
-    "app.mentor_panel", "app.mentor_panel_core", "app.mentor_panel_auth", "app.mentor_panel_library",
+    "app.mentor_panel", "app.bastion_device_rules", "app.bastion_device", "app.mentor_panel_core", "app.mentor_panel_auth", "app.mentor_panel_library",
     "app.mentor_panel_media", "app.mentor_upload_groups", "app.mentor_youtube_copy", "app.mentor_clip_download", "app.mentor_panel_reports", "app.mentor_panel_notify", "app.mentor_evaluations",
     "app.mentor_panel_handoff", "app.mentor_bastion", "app.mentor_bastion_jobs", "app.mentor_bastion_client",
     "app.mentoring", "app.proel_auth", "app.streams.store", "app.streams.worker", "app.mentor_panel_streams", "app.mentor_video_trash",
@@ -110,6 +111,8 @@ class Env:
             tables[table.name] = table
         for table in define_bastion(metadata):
             tables[table.name] = table
+        for table in define_bastion_device(metadata):
+            tables[table.name] = table
         for table in define_vl(metadata):
             tables[table.name] = table
         for table in define_race(metadata):
@@ -155,6 +158,8 @@ class Env:
         self.panel = importlib.import_module("app.mentor_panel")
         self.core = importlib.import_module("app.mentor_panel_core")
         self.auth = importlib.import_module("app.mentor_panel_auth")
+        self.device = importlib.import_module("app.bastion_device")
+        self.device_rules = importlib.import_module("app.bastion_device_rules")
         self.library = importlib.import_module("app.mentor_panel_library")
         self.media = importlib.import_module("app.mentor_panel_media")
         self.groups = importlib.import_module("app.mentor_upload_groups")

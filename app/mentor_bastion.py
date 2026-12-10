@@ -22,12 +22,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 
+from app import bastion_device_rules as BD
 from app import mentor_bastion_client as CL
 from app import mentor_bastion_rules as BR
 from app import mentor_panel_core as C
 from app import mentor_panel_rules as R
 from app.db import database, mentor_bastion_connections, mentor_bastion_login_attempts, mentor_match_videos
-from app.mentor_panel_auth import base_actor, mentor_actor
+from app.mentor_panel_auth import bastion_actor as base_actor, mentor_actor
 
 logger = logging.getLogger("app.mentor_bastion")
 router = APIRouter(prefix="/mentor-panel", tags=["Mentor Bastion"])
@@ -650,6 +651,14 @@ async def _clip_for(clip_id: str, actor: Actor, *, action: str = "view") -> Tupl
     return ctx, clip, video
 
 
+async def clip_actor(request: Request) -> Actor:
+    """Prawo do klipu zawsze wg KONTA osoby: pod `/mentor-panel/bastion/...` (komputer, ciasteczko urządzenia albo JWT)
+    `bastion_actor`, na starych ścieżkach `mentor_actor` (z `act_as`). Sesja komputera nie przechodzi poza Bastion."""
+    if BD.path_in_scope(request.url.path):
+        return await base_actor(request)
+    return await mentor_actor(request)
+
+
 async def _media_block(clip: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     from app import mentor_bastion_jobs as J
 
@@ -703,16 +712,18 @@ async def pair_clip_mp4(pair_id: str, clip_id: str, response: Response, body: Op
     return await order_mp4(ctx, clip, video, actor)
 
 
+@router.get("/bastion/clips/{clip_id}/media")
 @router.get("/clips/{clip_id}/media")
-async def clip_media(clip_id: str, response: Response, actor: Actor = Depends(mentor_actor)):
+async def clip_media(clip_id: str, response: Response, actor: Actor = Depends(clip_actor)):
     """Stan pliku MP4 klipu w kształcie klipu (`media`); `null` dla nagrań spoza Bastionu."""
     response.headers["Cache-Control"] = "no-store"
     _, clip, _video = await _clip_for(clip_id, actor)
     return {"media": await _media_block(clip)}
 
 
+@router.post("/bastion/clips/{clip_id}/media/resume")
 @router.post("/clips/{clip_id}/media/resume")
-async def clip_media_resume(clip_id: str, response: Response, actor: Actor = Depends(mentor_actor)):
+async def clip_media_resume(clip_id: str, response: Response, actor: Actor = Depends(clip_actor)):
     """„Wznów”: oczekiwanie na połączenie (to samo konto), niepowodzenie albo niepewny wynik. Wymaga włączonej integracji."""
     from app import mentor_bastion_jobs as J
 
@@ -724,8 +735,9 @@ async def clip_media_resume(clip_id: str, response: Response, actor: Actor = Dep
     return {"media": await _media_block(clip)}
 
 
+@router.get("/bastion/clips/{clip_id}/playback")
 @router.get("/clips/{clip_id}/playback")
-async def clip_playback(clip_id: str, response: Response, actor: Actor = Depends(mentor_actor)):
+async def clip_playback(clip_id: str, response: Response, actor: Actor = Depends(clip_actor)):
     """Wspólny resolver odtwarzania klipu (`docs/mentor-panel.md` 8.6): gotowy plik -> podpisane adresy odtwarzania
     i pobrania (Range, nazwa pliku); w przygotowaniu / wirtualny -> zakres oryginału + status; brak -> oczekiwanie.
     Działa także po odłączeniu Bastionu i przy wyłączonej fladze (gotowe pliki są własnością BAZY)."""

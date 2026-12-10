@@ -26,7 +26,7 @@ from app import mentor_vl as V
 from app import mentor_vl_pair_rules as PR
 from app import mentor_vl_rules as VR
 from app.db import mentor_vl_activity, mentor_vl_answers, mentor_vl_lessons
-from app.mentor_panel_auth import base_actor, mentor_actor
+from app.mentor_panel_auth import bastion_actor as base_actor, mentor_actor
 
 logger = logging.getLogger("app.mentor_vl_pair")
 router = APIRouter(prefix="/mentor-panel", tags=["Mentor Wideoteka"])
