@@ -173,8 +173,11 @@ def test_podglad_kafla_z_kontekstu():
     prev = KR.preview_from_context(ctx)
     assert prev["sheet"] == "Faul na rozgrywającym" and prev["requester"] == "Marcin Zubek" and prev["has_video"] is True
     assert [r["role"] for r in prev["reviews"]] == ["delegate", "committee"]  # własna ocena nie trafia na kafel
-    assert prev["reviews"][0] == {"role": "delegate", "name": "Marcin Zubek", "decision": "BAD", "text": "x"}
+    assert prev["reviews"][0] == {"role": "delegate", "name": "Marcin Zubek", "decision": "BAD", "text": "x", "text_full": "x"}
     assert prev["reviews"][1]["text"].startswith("Za późno zatrzymany czas.") and len(prev["reviews"][1]["text"]) <= 220
+    # Pełne pola obok skróconych: komentarz ponad 220 znaków zostaje w całości (do limitu pełnego pola).
+    assert len(prev["reviews"][1]["text_full"]) > 220 and prev["reviews"][1]["text_full"].endswith("x" * 400)
+    assert prev["sheet_full"] == "Faul na rozgrywającym"
 
 
 def test_mecz_klipu_w_jednym_ksztalcie():
@@ -290,6 +293,49 @@ def test_klipy_meczu_i_indeks(env):
     assert none["items"] == [] and bad[0] == 422
     lck = next(m for m in idx["matches"] if m["game_code"] == "LCK/63")
     assert lck["total"] == 2 and lck["todo"] == 1 and lck["with_pair"] == 1
+
+
+def test_lista_meczu_czysci_nieaktualne_wpisy_indeksu(env):
+    async def go():
+        env.fake.klist[f"personal-{A}"] = (200, LIST)
+        real = await actor(env, A)
+        from app.db import mentor_klip_status as T
+        from app import mentor_panel_core as C
+        await C.database.execute(T.insert().values(judge_id=real.judge_id, clip_id=999001, game_code="LCK/63",
+                                                   review_state="done", my_status="done"))
+        await C.database.execute(T.insert().values(judge_id=real.judge_id, clip_id=999002, game_code="OTHER/1",
+                                                   review_state="done", my_status="done"))
+        await env.klip.klip_match(Response(), game_code="LCK/63", real=real)
+        return await env.klip.klip_index(Response(), real=real)
+
+    idx = env.run(go)
+    assert next(m for m in idx["matches"] if m["game_code"] == "LCK/63")["total"] == 2
+    assert next(m for m in idx["matches"] if m["game_code"] == "OTHER/1")["total"] == 1
+
+
+def test_indeks_nie_liczy_nieaktualnych_klipow_meczu():
+    rows = [{"clip_id": 1, "game_code": "LCK/63", "my_status": "done"}, {"clip_id": 2, "game_code": "lck/63", "my_status": "with_pair"},
+            {"clip_id": 9, "game_code": "LCK/63", "my_status": "sent"}, {"clip_id": 8, "game_code": "LCK/63", "my_status": "todo"},
+            {"clip_id": 7, "game_code": "ABC/1", "my_status": "done"}]
+    assert sorted(KR.stale_clip_ids(rows, "LCK/63", [1, 2])) == [8, 9]
+    live = [r for r in rows if r["clip_id"] not in (8, 9)]
+    lck = next(m for m in KR.index_view(live) if m["game_code"] == "LCK/63")
+    assert lck["total"] == 2 and lck["done"] == 1 and lck["with_pair"] == 1 and lck["todo"] == 0
+    assert KR.index_view(rows + [dict(rows[0])])[0]["total"] >= 1
+    assert next(m for m in KR.index_view(rows + [dict(rows[0])]) if m["game_code"] == "LCK/63")["total"] == 4
+
+
+def test_indeks_nie_liczy_starej_wersji_klipu():
+    # v1 (id 10, 11) zastapione przez v2 (id 20, 21): portal zwraca tylko v2, stan w tabeli ma jeszcze v1.
+    rows = [{"clip_id": 10, "game_code": "E3821", "my_status": "with_pair"}, {"clip_id": 11, "game_code": "E3821", "my_status": "done"},
+            {"clip_id": 20, "game_code": "E3821", "my_status": "with_pair"}, {"clip_id": 21, "game_code": "E3821", "my_status": "done"}]
+    assert KR.index_view(rows)[0]["total"] == 4
+    live = [r for r in rows if r["clip_id"] in (20, 21)]
+    assert sorted(KR.stale_clip_ids(rows, "E3821", [20, 21])) == [10, 11]
+    left = [r for r in rows if r["clip_id"] not in KR.stale_clip_ids(rows, "E3821", [20, 21])]
+    idx = KR.index_view(left)[0]
+    assert {k: idx[k] for k in ("todo", "with_pair", "sent", "done", "total")} == KR.match_counts(live)
+    assert idx["total"] == 2 and idx["with_pair"] == 1 and idx["done"] == 1
 
 
 def test_push_tylko_o_nowym_klipie_w_mojej_kolejce(env):

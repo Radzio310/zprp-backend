@@ -407,6 +407,9 @@ def refusal_message(portal_error: Optional[str], portal_message: Optional[str], 
 PREVIEW_TTL_S = 6 * 3600
 
 
+FULL_TEXT_LIMIT = 2000  # pelne pola obok skroconych (ekran meczu pokazuje werdykty w calosci)
+
+
 def _short(v: Any, limit: int) -> Optional[str]:
     s = _s(v, 4000)
     if not s:
@@ -424,13 +427,16 @@ def preview_from_context(ctx: Mapping[str, Any]) -> Dict[str, Any]:
         if not isinstance(r, Mapping) or r.get("own"):
             continue
         v = r.get("verdict") if isinstance(r.get("verdict"), Mapping) else {}
-        text = _short(v.get("description") or v.get("criteriaMet") or r.get("comment") or v.get("comment") or r.get("reason"), 220)
+        raw = v.get("description") or v.get("criteriaMet") or r.get("comment") or v.get("comment") or r.get("reason")
+        text = _short(raw, 220)
+        text_full = _short(raw, FULL_TEXT_LIMIT)
         reviews.append({"role": _key(r.get("role")), "name": _s(r.get("reviewer_name"), 120),
                         "decision": v.get("decisionEvaluation") if v.get("decisionEvaluation") in DECISIONS else None,
-                        "text": text})
+                        "text": text, "text_full": text_full})
         if len(reviews) >= 3:
             break
-    return {"sheet": _short(sheet.get("description"), 260), "verdict_text": _short(sheet.get("evaluation_status"), 120),
+    return {"sheet": _short(sheet.get("description"), 260), "sheet_full": _short(sheet.get("description"), FULL_TEXT_LIMIT),
+            "verdict_text": _short(sheet.get("evaluation_status"), 120),
             "requester": _s(sheet.get("requester_name"), 120), "reviews": reviews, "has_video": bool(ctx.get("embed_url"))}
 
 
@@ -557,6 +563,12 @@ def of_match(items: List[Mapping[str, Any]], code: str) -> List[Dict[str, Any]]:
     return [dict(r) for r in items if code and norm_game_code(r.get("game_code")) == code]
 
 
+def stale_clip_ids(rows: List[Mapping[str, Any]], code: str, keep_ids: List[int]) -> List[int]:
+    """Id zapamietanych klipow meczu `code`, ktorych nie ma wsrod `keep_ids` (aktualnej listy meczu z portalu)."""
+    keep = {int(i) for i in keep_ids}
+    return [int(r["clip_id"]) for r in rows if code and norm_game_code(r.get("game_code")) == code and int(r["clip_id"]) not in keep]
+
+
 def fresh_turns(items: List[Mapping[str, Any]], known: Mapping[int, Optional[str]]) -> List[Dict[str, Any]]:
     """Klipy, ktore wlasnie trafily do mojej kolejki: teraz `todo`, a w ostatnim znanym stanie nie byly `todo`."""
     out = []
@@ -572,18 +584,33 @@ def fresh_turns(items: List[Mapping[str, Any]], known: Mapping[int, Optional[str
     return out
 
 
+def tally_add(m: Dict[str, Any], row: Mapping[str, Any]) -> None:
+    """Jedna reguła liczenia klipu do znacznika meczu (indeks i lista meczu): total + licznik stanu."""
+    m["total"] += 1
+    st = row.get("my_status")
+    if st in ("todo", "with_pair", "sent", "done"):
+        m[st] += 1
+
+
+def match_counts(items: List[Mapping[str, Any]]) -> Dict[str, int]:
+    """Liczniki meczu z listy klipow (te same co w `index_view`, ten sam zbior co widzi ekran meczu)."""
+    m = {"todo": 0, "with_pair": 0, "sent": 0, "done": 0, "total": 0}
+    for r in items:
+        tally_add(m, r)
+    return m
+
+
 def index_view(rows: List[Mapping[str, Any]], limit: int = 200) -> List[Dict[str, Any]]:
     """Ostatni znany stan moich klipow pogrupowany po meczach: `{game_code, date, todo, with_pair, sent, done, total}`."""
     by: Dict[str, Dict[str, Any]] = {}
+    seen = set()
     for r in rows:
         code = norm_game_code(r.get("game_code"))
-        if not code:
+        if not code or (code, r.get("clip_id")) in seen:
             continue
+        seen.add((code, r.get("clip_id")))
         m = by.setdefault(code, {"game_code": code, "date": r.get("date"), "todo": 0, "with_pair": 0, "sent": 0, "done": 0, "total": 0})
-        m["total"] += 1
-        st = r.get("my_status")
-        if st in ("todo", "with_pair", "sent", "done"):
-            m[st] += 1
+        tally_add(m, r)
         if not m["date"] and r.get("date"):
             m["date"] = r.get("date")
     return sorted(by.values(), key=lambda m: str(m.get("date") or ""), reverse=True)[:limit]

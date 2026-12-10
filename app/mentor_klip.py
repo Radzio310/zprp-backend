@@ -150,6 +150,18 @@ async def _settle_todo(judge_id: str, my_turn: List[int]) -> None:
 MATCH_PAGES = 3
 
 
+async def _drop_stale_of_match(judge_id: str, code: str, keep_ids: List[int]) -> None:
+    """Lista meczu z portalu jest prawda o tym meczu: wpisy stanu tej osoby z tym kodem, ktorych portal juz nie zwraca
+    (np. klip zastapiony nowa wersja), nie wchodza do indeksu (znacznik meczu = to, co widac w Klipotece)."""
+    try:
+        rows = await C.rows(select(KS.c.clip_id, KS.c.game_code).where(KS.c.judge_id == judge_id))
+        stale = KR.stale_clip_ids(rows, code, keep_ids)
+        if stale:
+            await C.database.execute(delete(KS).where(and_(KS.c.judge_id == judge_id, KS.c.clip_id.in_(stale))))
+    except Exception:  # noqa: BLE001 - stan dla pary to dodatek
+        logger.warning("klipoteka: czyszczenie stanu meczu nieudane", exc_info=True)
+
+
 @router.get("/bastion/clips/match")
 async def klip_match(response: Response, game_code: str = "", real: Actor = Depends(base_actor)):
     """Klipy jednego meczu (wiersz Handball Bastion w szczegółach meczu): `{game_code, items[]}`. Najpierw wyszukiwanie
@@ -160,6 +172,8 @@ async def klip_match(response: Response, game_code: str = "", real: Actor = Depe
         raise C.err(422, "BAD_QUERY", KR.MSG_BAD_QUERY)
     reply = await _call(real, lambda cl, s, o: cl.cl_list(s, o, KR.list_query("", None, code, 0, 100, [], [], [], [])))
     found = KR.of_match(KR.list_view(reply.body)["items"], code)
+    #: Odczyt jest wiarygodny (wolno uzgodnic stan pary), gdy wyszukiwanie cos trafilo albo przejrzano cala liste.
+    complete = bool(found)
     page = 0
     while not found and page < MATCH_PAGES:
         query = KR.list_query("", None, "", page * 100, 100, [], [], [], [])
@@ -167,10 +181,13 @@ async def klip_match(response: Response, game_code: str = "", real: Actor = Depe
         items = KR.list_view(reply.body)["items"]
         found = KR.of_match(items, code)
         if len(items) < 100:
+            complete = True
             break
         page += 1
     await _decorate(real.judge_id, found)
     await _remember(real.judge_id, [r for r in found if r.get("review_state")], full_section=False)
+    if complete:
+        await _drop_stale_of_match(real.judge_id, code, [r["clip_id"] for r in found])
     return {"game_code": code, "items": found, "connection_scope": "personal"}
 
 
@@ -190,6 +207,12 @@ async def _context(real: Actor, clip_id: int) -> Dict[str, Any]:
         raise C.err(404, "CL_NOT_FOUND", KR.MSG_NOT_FOUND)
     reply = await _call(real, lambda cl, s, o: cl.cl_context(s, o, clip_id))
     ctx = KR.context_view(reply.body)
+    if ctx.get("superseded_by"):
+        # Stara wersja klipu (nowa ma inny clip_id): nie zostaje w indeksie obok nowej.
+        try:
+            await C.database.execute(delete(KS).where(and_(KS.c.judge_id == real.judge_id, KS.c.clip_id == clip_id)))
+        except Exception:  # noqa: BLE001 - stan dla pary to dodatek
+            logger.warning("klipoteka: usuniecie starej wersji nieudane", exc_info=True)
     ctx["match_view"] = await _match_view(real.judge_id, clip_id, reply.body)
     await _store_preview(real.judge_id, clip_id, ctx)
     return {**ctx, "can_edit": KR.can_edit(ctx), "connection_scope": "personal"}

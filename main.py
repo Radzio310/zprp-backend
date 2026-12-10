@@ -474,6 +474,8 @@ from app.mentor_bastion_search import router as mentor_bastion_search_router
 app.include_router(mentor_bastion_search_router)
 from app.mentor_vl import router as mentor_vl_router
 app.include_router(mentor_vl_router)
+from app.mentor_race import router as mentor_race_router
+app.include_router(mentor_race_router)
 from app.mentor_klip import router as mentor_klip_router
 app.include_router(mentor_klip_router)
 from app.mentor_vl_pair import router as mentor_vl_pair_router
@@ -1863,6 +1865,9 @@ async def startup():
         # Klipoteka: push o nowym klipie w mojej kolejce (co 30 min, 09.12.2026).
         from app.mentor_klip_watch import run_klip_watch
         asyncio.create_task(run_klip_watch())
+        # Wyścig po wiedzę: przypomnienia dla uczestników z włączoną zgodą (co 20 min, okno 16-20, 10.12.2026).
+        from app.mentor_race_watch import run_race_reminders
+        asyncio.create_task(run_race_reminders())
     # Automat nagrań w dniu meczu (Bastion + YouTube; bez Bastionu szuka samego YouTube) - wyłącznik MENTOR_AUTO_FOUND=0.
     from app.mentor_auto_found import run_auto_found
     asyncio.create_task(run_auto_found())

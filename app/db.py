@@ -4853,6 +4853,10 @@ from app.mentor_vl_tables import define_tables as _define_mentor_vl_tables
  mentor_klip_status, mentor_vl_answers, mentor_vl_lessons, mentor_klip_preview,
  mentor_klip_thumbs, mentor_nudges) = _define_mentor_vl_tables(metadata)
 
+# Wyścig po wiedzę w Wideotece (10.12.2026): zgoda, rejestr zdarzeń, odpowiedzi, dziennik przypomnień (`app/mentor_race_tables.py`).
+from app.mentor_race_tables import define_tables as _define_mentor_race_tables
+(mentor_race_members, mentor_race_events, mentor_race_answers, mentor_race_reminders) = _define_mentor_race_tables(metadata)
+
 # Trybuna Mentora (28.10.2026): cudze mecze oglądane przez parę, obserwowani, kolejka, półki (`app/mentor_trybuna_tables.py`).
 from app.mentor_trybuna_tables import define_tables as _define_mentor_trybuna_tables
 (

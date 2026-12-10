@@ -138,6 +138,7 @@ async def vl_list(response: Response, tab: str = "todo", season_id: Optional[int
         raise C.err(exc.status, exc.code, exc.message) from exc
     reply, scope = await _call(real, lambda cl, s, o: cl.vl_list(s, o, query))
     view = VR.list_view(reply.body)
+    await _race_open(real.judge_id, "vl_open", {"tab": tab, "filtered": bool(season_id or favourite or quiz or video_tags or educational_level or q)})
     if season_id is None and not favourite and not quiz and not video_tags and not educational_level:
         await _sync_counts(real.judge_id, view["counts"])
     view["items"] = await _tiles(real, view["items"], solved=tab == "solved", q=q)
@@ -258,6 +259,7 @@ async def vl_summary(response: Response, real: Actor = Depends(base_actor)):
     reply, scope = await _call(real, lambda cl, s, o: cl.vl_list(s, o, {"tab": "solved"}))
     view = VR.list_view(reply.body)
     stats = VR.stats(view["items"])
+    await _race_open(real.judge_id, "summary_open")
     await _sync_activity(real.judge_id, view["items"], view["counts"], stats)
     return {"counts": view["counts"], "stats": stats, "activity": await _heatmap(real.judge_id), "connection_scope": scope}
 
@@ -269,7 +271,21 @@ async def _clip(real: Actor, clip_id: int) -> Dict[str, Any]:
     view = VR.clip_view(reply.body, _frame_url(real, scope))
     await _store_clip(real, view)
     await _record_answers(real.judge_id, view)
+    await _race_clip(real.judge_id, view, answered_now=False)
     return {**view, "connection_scope": scope}
+
+
+async def _race_open(judge_id: str, kind: str, payload: Optional[Dict[str, Any]] = None) -> None:
+    """Rejestr ruchu wyścigu po wiedzę (`app/mentor_race.py`); nigdy nie rzuca."""
+    from app import mentor_race as RC
+
+    await RC.record_open(judge_id, kind, payload)
+
+
+async def _race_clip(judge_id: str, view: Dict[str, Any], *, answered_now: bool) -> None:
+    from app import mentor_race as RC
+
+    await RC.on_clip(judge_id, view, answered_now=answered_now)
 
 
 async def _record_answers(judge_id: str, view: Dict[str, Any]) -> None:
@@ -306,6 +322,7 @@ async def vl_answer(clip_id: int, body: AnswerBody, response: Response, real: Ac
     view = VR.clip_view(reply.body, _frame_url(real, scope))
     await _store_clip(real, view)
     await _record_answers(real.judge_id, view)
+    await _race_clip(real.judge_id, view, answered_now=True)
     await _log_answer(real.judge_id, clip_id, view.get("score"))
     return {**view, "connection_scope": scope, "already_answered": False}
 
