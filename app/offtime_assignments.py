@@ -9,7 +9,8 @@ Trasy `/silesia/offtimes/assigned` (kontrakt wspólny z panelem web):
   DELETE /{id}                                                  -> {ok: true}
 
 Tożsamość i rola WYŁĄCZNIE z tokenu + baz (admin / Calendar Master okręgu /
-odznaka Obsadowy w WŁASNYM okręgu z `province_judges`). Okręg zmiany i usunięcia
+odznaka Obsadowy w WŁASNYM okręgu z `province_judges` / od 08.12.2026 konto VIP
+okręgu z uprawnieniem Obsada, autor `vip:<login>`). Okręg zmiany i usunięcia
 bierzemy z wiersza w bazie, nie z żądania. Sędzia dostaje push przy dodaniu,
 zmianie i usunięciu - deep-link `kind: offtime_assigned` (jeden dispatcher w apce).
 """
@@ -31,6 +32,8 @@ from app.offtime_assignments_rules import (
     normalize_fields,
     push_data,
     push_text,
+    vip_actor_id,
+    vip_assigner_role,
 )
 from app.province_access import normalize_province
 from app.province_guard import _read_access_lists, actor_judge_id
@@ -54,15 +57,18 @@ def _forbidden(province: Any) -> HTTPException:
         status_code=status.HTTP_403_FORBIDDEN,
         detail=(
             f"Wpisywanie niedyspozycji innym sędziom{where} wymaga odznaki Obsadowy, "
-            "uprawnień Calendar Mastera albo administratora."
+            "konta VIP okręgu z uprawnieniem Obsada, uprawnień Calendar Mastera "
+            "albo administratora."
         ),
     )
 
 
 async def _actor(payload: Optional[dict], province: Any) -> Dict[str, Any]:
     """Kim jest piszący w tym okręgu: {id, name, role}. 403, gdy nikim uprawnionym."""
+    if str((payload or {}).get("account_type") or "").strip().lower() == "org":
+        return await _vip_actor(payload or {}, province)
     judge_id = actor_judge_id(payload)
-    if not judge_id or str((payload or {}).get("account_type") or "").lower() == "org":
+    if not judge_id:
         raise _forbidden(province)
     masters, admins = await _read_access_lists("calendar", province)
     row = await database.fetch_one(
@@ -82,6 +88,25 @@ async def _actor(payload: Optional[dict], province: Any) -> Dict[str, Any]:
         (payload or {}).get("full_name") or (payload or {}).get("name") or ""
     )
     return {"id": judge_id, "name": str(name or ""), "role": role}
+
+
+async def _vip_actor(payload: dict, province: Any) -> Dict[str, Any]:
+    """Konto VIP panelu web: rekord `baza_vips` z uprawnieniem Obsada w tym okręgu."""
+    from app.province_panel_guard import _lookup
+
+    login = str(payload.get("sub") or "").strip()
+    if not login:
+        raise _forbidden(province)
+    _is_admin, vip = await _lookup(payload)
+    role = (
+        vip_assigner_role(vip_province=vip.province, permissions=vip.permissions, province=province)
+        if vip is not None
+        else None
+    )
+    if role is None:
+        raise _forbidden(province)
+    name = str(payload.get("display_name") or "").strip() or login
+    return {"id": vip_actor_id(login), "name": name, "role": role}
 
 
 async def _load(item_id: str):

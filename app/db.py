@@ -5109,6 +5109,11 @@ from app.exam_public_tables import define_tables as _define_exam_public_tables
 
 (exam_public_links,) = _define_exam_public_tables(metadata)
 
+# Wyniki egzaminu spoza BAZA (bot na Discordzie) dołączane przez komisję - `app/exam_discord_tables.py`.
+from app.exam_discord_tables import define_tables as _define_exam_discord_tables
+
+(exam_external_results,) = _define_exam_discord_tables(metadata)
+
 # Formularze okręgowe i listy deklaracji (docs/formularze-okregowe.md) - schemat w osobnym module.
 from app.district_forms_tables import define_tables as _define_district_forms_tables
 
@@ -5209,6 +5214,8 @@ with engine.connect() as _conn:
     _conn.execute(text("ALTER TABLE calendar_secondary ADD COLUMN IF NOT EXISTS job_note text"))
     _conn.execute(text("ALTER TABLE calendar_secondary ADD COLUMN IF NOT EXISTS legacy_left boolean NOT NULL DEFAULT false"))
     _conn.execute(text("ALTER TABLE calendar_secondary ADD COLUMN IF NOT EXISTS color_pending varchar"))
+    # Strona wyników egzaminu (08.12.2026): ustawienia strony publicznej {audience, level, theme, sections}.
+    _conn.execute(text("ALTER TABLE exam_public_links ADD COLUMN IF NOT EXISTS page_json text"))
     # Globalna polityka zewnętrznych pushy i identyfikator konkretnego buildu.
     # Obie tabele istnieją na produkcji, więc samo metadata.create_all nie
     # dołoży nowych kolumn przy wdrożeniu.

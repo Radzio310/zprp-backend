@@ -334,6 +334,28 @@ def _crew_judge_ids(state: Dict[str, Any]) -> List[str]:
     )
 
 
+def evaluated_pair_ids(state: Dict[str, Any]) -> List[str]:
+    """Para boiskowa meczu - jedyni adresaci powiadomienia o ocenie delegata.
+
+    Ocenia się sędziów boiskowych (NrSedzia_pierwszy/drugi), nie stolik i nie
+    samego delegata. Puste pole ZPRP („--- ---") nie jest sędzią.
+    """
+    return sorted(
+        {
+            value
+            for id_field, name_field in _CREW_FIELD_PAIRS[:2]
+            if (value := _str(state.get(id_field)))
+            and value != "0"
+            and value.isdigit()
+            and not is_placeholder_name(state.get(name_field))
+        }
+    )
+
+
+def delegate_evaluation_body(code: str) -> str:
+    return f"Pojawiła się ocena delegata dla meczu {code}"
+
+
 def _api_to_state(payload: Dict[str, Any], base: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     rows = payload.get("0")
     match = rows[0] if isinstance(rows, list) and rows else None
@@ -546,16 +568,23 @@ def build_change_events(
         body = f"Cofnięto zatwierdzenie protokołu meczu {code}"
     elif semantic_types == ["delegate_evaluation_available"]:
         event_type = "delegate_evaluation_available"
-        body = f"Pojawiła się ocena delegata dla meczu {code}"
+        body = delegate_evaluation_body(code)
     else:
         event_type = "match_updated" if important else "match_info_updated"
         prefix = "Zaktualizowano mecz" if important else "Zaktualizowano dane meczu"
         body = f"{prefix} {code}: {', '.join(labels)}"
 
+    # Ocena dotyczy pary boiskowej - tylko ona dostaje powiadomienie.
+    only_judge_ids = (
+        evaluated_pair_ids(new)
+        if event_type == "delegate_evaluation_available"
+        else None
+    )
     return [
         {
             "event_type": event_type,
             "body": body,
+            "only_judge_ids": only_judge_ids,
             "priority": "important" if important else "info",
             "external_push": important,
             "changed_fields": changed_fields,
@@ -657,8 +686,19 @@ async def _create_event(
     change_types: Optional[Sequence[str]] = None,
     preference_keys: Optional[Sequence[str]] = None,
     match_at: Optional[str] = None,
+    only_judge_ids: Optional[Iterable[str]] = None,
 ) -> int:
     targets = sorted({_str(j) for j in judge_ids if _str(j)})
+    if only_judge_ids is not None:
+        allowed = {_str(j) for j in only_judge_ids if _str(j)}
+        targets = [j for j in targets if j in allowed]
+    if event_type == "delegate_evaluation_available" and targets:
+        # Sędzia, który wyłączył udostępnianie arkuszy, nie dostaje zaproszenia
+        # do oceny, której i tak by nie zobaczył. Treści w powiadomieniu nie ma.
+        from app.delegate_sharing import opted_out_judges
+
+        opted_out = await opted_out_judges()
+        targets = [j for j in targets if j not in opted_out]
     if not targets:
         return 0
     if event_type in {"protocol_approved", "protocol_reopened"}:
@@ -683,6 +723,10 @@ async def _create_event(
                 return 0
         state_fp = f"protocol-cycle:{lifecycle['id'] if lifecycle else 0}"
     event_key_raw = f"{province}|{match_id}|{event_type}|{body}|{state_fp}"
+    if event_type == "delegate_evaluation_available":
+        # Jedno powiadomienie na mecz, bez względu na to, która droga je zgłosi
+        # (monitor czy archiwum ocen) i ile razy ocena zostanie poprawiona.
+        event_key_raw = f"{province}|{match_id}|delegate_evaluation_available"
     event_key = hashlib.sha256(event_key_raw.encode("utf-8")).hexdigest()
     data = {
         "kind": "province_match_change",
@@ -726,6 +770,8 @@ async def _create_event(
         .returning(province_match_events.c.id)
     )
     event_id = await database.fetch_val(stmt)
+    if not event_id and event_type == "delegate_evaluation_available":
+        return 0  # ten mecz już był ogłoszony drugą drogą
     if not event_id:
         event_id = await database.fetch_val(
             select(province_match_events.c.id).where(
@@ -995,6 +1041,7 @@ async def _upsert_match(
             change_types=event.get("change_types"),
             preference_keys=event.get("preference_keys"),
             match_at=event.get("match_at"),
+            only_judge_ids=event.get("only_judge_ids"),
         )
     return False, created
 
@@ -1325,8 +1372,11 @@ async def _approved_status_states(
     """Zatwierdzone mecze z ostatnich 31 dni do rzadkiego sprawdzenia statusu.
 
     Nie dokładamy ich do pięciominutowego przebiegu hot. Osobna, godzinna
-    pętla wykrywa cofnięcie zatwierdzenia i ewentualną ocenę delegata bez
-    ponownego uruchamiania hałaśliwych zmian pomeczowych.
+    pętla wykrywa cofnięcie zatwierdzenia bez ponownego uruchamiania
+    hałaśliwych zmian pomeczowych. Oceny delegata NIE wykrywa: publiczne API
+    nie zwraca linku `ocena2`, a komórka „Ocena" w liście meczów widzianej kontem
+    komisji jest pusta. Powiadomienie o ocenie powstaje, gdy serwer pierwszy raz
+    przyjmie arkusz od sędziego (`app/delegate_evaluation_notice.py`).
     """
     now = _now()
     active_assignment = (

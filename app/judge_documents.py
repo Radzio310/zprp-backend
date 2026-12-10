@@ -29,7 +29,7 @@ import uuid
 from typing import Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -217,6 +217,52 @@ async def raw_protocol_download(
         "download_url": f"{download_url}?name={quote(filename, safe='')}",
         "filename": filename,
     }
+
+
+#: Sufit pliku odkładanego do pobrania. Protokół ze skanów waży kilka MB;
+#: więcej to już nie protokół, tylko próba zrobienia z serwera dysku.
+STASH_MAX_BYTES = 40 * 1024 * 1024
+
+
+def stash_pdf(data: bytes, filename: Optional[str], request: Request) -> dict:
+    """Odkłada gotowy PDF na `_TTL_S` i oddaje zwykły link do pobrania.
+
+    Link otwiera przeglądarka telefonu, a `FileResponse` z nazwą pliku idzie
+    jako `attachment` - plik ląduje sam w Pobranych, bez arkusza udostępniania
+    i bez pytania o miejsce (zgłoszenie 08.12.2026).
+    """
+    if not data.startswith(b"%PDF-"):
+        raise HTTPException(400, "To nie jest plik PDF")
+    _sweep_old_files()
+    token = uuid.uuid4().hex
+    path = os.path.join(TMP_DIR, f"doc_{token}.pdf")
+    with open(path, "wb") as file:
+        file.write(data)
+    name = _safe_filename(filename, 0)
+    if name == "dokument_zprp_0.pdf":
+        name = "protokol.pdf"
+    download_url = request.url_for("download_judge_document", token=token)
+    return {
+        "download_url": f"{download_url}?name={quote(name, safe='')}",
+        "filename": name,
+    }
+
+
+@router.post(
+    "/judge/protocol/stash",
+    summary="Odłóż gotowy PDF protokołu i oddaj link do pobrania na telefon",
+)
+async def stash_protocol_pdf(
+    request: Request,
+    file: UploadFile = File(...),
+    filename: Optional[str] = Form(None),
+):
+    data = await file.read(STASH_MAX_BYTES + 1)
+    if not data:
+        raise HTTPException(400, "Pusty plik")
+    if len(data) > STASH_MAX_BYTES:
+        raise HTTPException(413, "Plik jest za duży do pobrania przez serwer")
+    return stash_pdf(data, filename or file.filename, request)
 
 
 @router.get(

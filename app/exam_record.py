@@ -58,7 +58,12 @@ async def _scope_rows(st: S.Store, exam_ids: List[str]) -> List[Dict[str, Any]]:
     a = st.t.attempts
     rows = await st.database.fetch_all(select(a.c.exam_id, a.c.judge_id, a.c.province, a.c.percent).where(and_(
         a.c.exam_id.in_(exam_ids), a.c.status.in_(RC.FINISHED), S._live(a))))
-    return [S._row(r) for r in rows]
+    from app import exam_discord as DC
+
+    # Średnia egzaminu z najlepszych wyników osób - z Discorda też (goście pod własnym kluczem).
+    extra = [{"exam_id": r["exam_id"], "judge_id": S._s(r.get("judge_id")) or f"guest:{r['id']}",
+              "province": r.get("province"), "percent": r["percent"]} for r in await DC._rows(st, exam_ids)]
+    return [S._row(r) for r in rows] + extra
 
 
 def _rule_lookup(qinfo: Mapping[str, Mapping[str, Any]]):
@@ -106,7 +111,20 @@ async def _attempts_of(st: S.Store, judge_id: str) -> List[Dict[str, Any]]:
         r["started_at"], r["finished_at"] = S._dt(r["started_at"]), S._dt(r["finished_at"])
         out.append(r)
     await S.fill_attempt_times(st, out)
-    return out
+    from app import exam_discord as DC
+
+    return out + await DC.record_rows(st, sorted(await _discord_exams(st, judge_id)), judge_id)
+
+
+async def _discord_exams(st: S.Store, judge_id: str) -> set:
+    """Egzaminy, w których sędzia ma TYLKO wynik z Discorda (bez podejścia w BAZA)."""
+    from app import exam_discord as DC
+
+    try:
+        rows = await st.database.fetch_all(select(DC._T.c.exam_id).where(DC._T.c.judge_id == judge_id))
+    except Exception:  # noqa: BLE001 - brak tabeli = brak wyników z Discorda
+        return set()
+    return {S._s(r["exam_id"]) for r in rows}
 
 
 async def judge_record(ss: SS.StatsStore, who: S.Who, judge_id: str, province: Optional[str],

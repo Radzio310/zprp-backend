@@ -34,6 +34,15 @@ async def build_report(st: S.Store, who: S.Who, exam_id: str, now: Optional[date
         S.attempts_list(st, who, exam_id), S.exam_stats(st, who, exam_id), S.missing(st, who, exam_id),
         S.load_bank(st, exam["bank_version"]))
     attempts, missing = listed["attempts"], missed["missing"]
+    # Wyniki z Discorda dołączone przez komisję: podejścia ze źródłem `discord` (najlepszy wynik osoby
+    # liczy się z obu miejsc). `S.missing` już pomija osoby z wynikiem z Discorda.
+    from app import exam_discord as DC
+    from app import exam_discord_rules as DR
+
+    for a in attempts:
+        a.setdefault("source", "baza")
+    external = await DC.report_attempts(st, exam)
+    attempts = attempts + external
     # Zdjęcia także dla nieobecnych - kartoteka Zdających pokazuje twarze wszystkich zaproszonych.
     photos = await _photos(st, [cut] if cut else S._exam_provinces(exam),
                            {a["judge_id"] for a in attempts} | {S._s(m.get("judge_id")) for m in missing})
@@ -64,10 +73,19 @@ async def build_report(st: S.Store, who: S.Who, exam_id: str, now: Optional[date
         rows = await st.database.fetch_all(select(st.t.attempts.c.id, st.t.attempts.c.score_json)
                                            .where(st.t.attempts.c.id.in_(ids)))
         scores = {r["id"]: S._loads(r["score_json"], None) for r in rows}
+        # Wybory osób (strona wyników: rozkład odpowiedzi najtrudniejszych pytań w grupie, po zakończeniu egzaminu).
+        picked: Dict[tuple, Any] = {}
+        if ids:
+            ans = st.t.answers
+            for r in await st.database.fetch_all(select(ans.c.attempt_id, ans.c.qid, ans.c.selected_json)
+                                                 .where(ans.c.attempt_id.in_(ids))):
+                picked[(r["attempt_id"], r["qid"])] = S._loads(r["selected_json"], None) or []
         for a in attempts:
             sc = scores.get(a["attempt_id"]) or {}
             a["questions"] = [{"qid": q["qid"], "number": (bank.get(q["qid"]) or {}).get("number"), "correct": q.get("correct"),
-                               "voided": q.get("voided"), "points": q.get("points")} for q in sc.get("questions") or []]
+                               "voided": q.get("voided"), "points": q.get("points"), "max": q.get("max"),
+                               "selected": picked.get((a["attempt_id"], q["qid"]), [])}
+                              for q in sc.get("questions") or []]
 
     pass_percent = float(exam["config"]["pass_percent"])
     provinces_seen = {a.get("province") for a in attempts} | {m.get("province") for m in missing}
@@ -81,6 +99,11 @@ async def build_report(st: S.Store, who: S.Who, exam_id: str, now: Optional[date
     summary = R.summary(attempts, len(missing), pass_percent, guests)
     web = await _web_judges(st, exam_id, {a["judge_id"] for a in attempts})
     summary["web_people"] = None if web is None else len(web)
+    #: Kto pisał gdzie (BAZA / Discord / oba, goście z Discorda) - pasek liczb i strona publiczna.
+    summary["sources"] = DR.source_split(attempts) if external else None
+    ranking = R.ranking(attempts)
+    if external:
+        DR.annotate_sources(ranking, attempts)
     from app import exam_results_actions as A
 
     reminders = await A.reminder_status(st, exam_id)
@@ -93,7 +116,7 @@ async def build_report(st: S.Store, who: S.Who, exam_id: str, now: Optional[date
         "weakest_rules": R.weakest_rules(questions, limit=0),
         "violations": R.violation_map(attempts),
         "provinces": R.province_comparison(attempts, missing) if national or (not cut and len(provinces_seen) > 1) else [],
-        "ranking": R.ranking(attempts),
+        "ranking": ranking,
         "missing": missing,
         "attempts": attempts,
         #: Zdjęcia sędziów z listy okręgu (`province_judges.photo_url`) - podium, rozkład, kartoteka.
@@ -102,6 +125,8 @@ async def build_report(st: S.Store, who: S.Who, exam_id: str, now: Optional[date
         "web_judges": None if web is None else sorted(web),
         #: Ostatnie ręczne przypomnienie komisji (licznik przy „Przypomnij niepiszącym").
         "reminders": reminders,
+        #: Stan importu z Discorda (przycisk w teczce): ile osób, kiedy, kto.
+        "discord": DC._status([e for e in await DC._rows(st, [exam_id]) if S._in_cut(e.get("province"), cut)]),
     }
 
 
@@ -152,3 +177,46 @@ async def void_preview(st: S.Store, who: S.Who, exam_id: str, qid: str) -> Dict[
         st.t.attempts.c.exam_id == exam_id, st.t.attempts.c.status != "in_progress", S._live(st.t.attempts))))
     scores: List[Dict[str, Any]] = [s for s in (S._loads(r["score_json"], None) for r in rows) if s]
     return {"exam_id": exam_id, **R.void_preview(scores, qid, float(exam["config"]["pass_percent"]))}
+
+
+async def page_model(st: S.Store, who: S.Who, exam_id: str, page: Dict[str, Any]) -> Dict[str, Any]:
+    """Model strony wyników (08.12.2026) z raportu z wierszami pytań (przepisy i pytania per grupa)."""
+    from app import exam_results_page_rules as PR
+
+    report = await build_report(st, who, exam_id, with_scores=True)
+    return PR.build_model(report, page)
+
+
+async def preview_model(st: S.Store, who: S.Who, exam_id: str, page: Dict[str, Any]) -> Dict[str, Any]:
+    """Model podglądu w aplikacji: jak strona publiczna, więc ze zdjęciami (gdy poziom i `page.photos` pozwalają).
+    Plik HTML/PDF zostaje bez zdjęć z sieci (samowystarczalny, monogramy)."""
+    from app import exam_results_page_rules as PR
+
+    report = await build_report(st, who, exam_id, with_scores=True)
+    photos = (report.get("photos") or {}) if PR.public_photos(page) else None
+    return PR.build_model(report, page, photos=photos)
+
+
+def compose_page(st: S.Store, who: S.Who, exam_id: str, options: Dict[str, Any]):
+    """`compose(progress)` dla `exam_export.run`: strona wyników jako HTML (też źródło PDF) albo bajty XLSX."""
+
+    async def compose(progress):
+        from app import exam_results_page_html as PH
+        from app import exam_results_page_rules as PR
+
+        model = await page_model(st, who, exam_id, options["page"])
+        progress("collect", 1, 1, None)
+        names = list(PR.ranking_names(model))
+        for i, name in enumerate(names, 1):
+            progress("rows", i, len(names), name)
+        if options["format"] == "xlsx":
+            from app import exam_results_page_xlsx as PX
+
+            progress("xlsx", 0, 1, None)
+            data: Any = await asyncio.to_thread(PX.render, model)
+        else:
+            data = await asyncio.to_thread(PH.render, model)
+        name = R.export_filename(model["exam"]["name"], options["format"], S.utcnow()).rsplit(".", 1)[0]
+        return data, name
+
+    return compose

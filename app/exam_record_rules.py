@@ -115,7 +115,12 @@ def attempt_row(
         "right": None, "wrong": None, "voided": None,
         "review_available": refusal is None, "review_reason": refusal, "review_opens_at": opens,
         "violations": int(violations),
+        "source": a.get("source") or "baza",
     }
+    if a.get("source") == "discord":
+        # Wynik z Discorda dołączony przez komisję: jest procent i czas, nie ma arkusza do przeglądu.
+        row.update(review_available=False, review_reason="Ten wynik pochodzi z egzaminu na Discordzie - BAZA nie ma jego arkusza.",
+                   review_opens_at=None, discord=a.get("discord"))
     if visible:
         row.update(percent=_f(a.get("percent", score.get("percent"))), points=score.get("points"), max=score.get("max"),
                    passed=a.get("passed", score.get("passed")), **tally(score))
@@ -127,7 +132,8 @@ def best_of(rows: Sequence[Mapping[str, Any]]) -> Optional[Mapping[str, Any]]:
     shown = [r for r in rows if r.get("visible") and r.get("percent") is not None]
     if not shown:
         return None
-    return sorted(shown, key=lambda r: (-(r["percent"] or 0.0), int(r.get("attempt_no") or 0)))[0]
+    # Remis BAZA / Discord: liczy się wynik z BAZA (ma arkusz do przeglądu).
+    return sorted(shown, key=lambda r: (-(r["percent"] or 0.0), r.get("source") == "discord", int(r.get("attempt_no") or 0)))[0]
 
 
 def build_record(
@@ -162,7 +168,10 @@ def build_record(
             "at": _iso(e.get("opens_at") or cfg.get("window_start")), "closes_at": _iso(e.get("closes_at") or cfg.get("window_end")),
             "closed": closed, "pass_percent": _f(cfg.get("pass_percent")), "question_count": cfg.get("question_count"),
             "answers_release": X.answers_release(cfg),
-            "best": {"attempt_id": best["attempt_id"], "percent": best["percent"], "passed": best["passed"]} if best else None,
+            "best": {"attempt_id": best["attempt_id"], "percent": best["percent"], "passed": best["passed"],
+                     "source": best.get("source") or "baza"} if best else None,
+            #: Gdzie sędzia pisał ten egzamin: ["baza"], ["discord"] albo oba.
+            "sources": [s for s in ("baza", "discord") if any((r.get("source") or "baza") == s for r in shaped)],
             "scope_avg": avg if (viewer == "committee" or closed) else None,
             "attempts": shaped,
         })
@@ -186,6 +195,8 @@ def build_record(
         "avg_duration_s": _mean(durations),
         "best_duration_s": min(durations) if durations else None,
         "violations": sum(r["violations"] for r in all_rows),
+        #: Egzaminy, w których sędzia ma wynik z Discorda (znaczek w kartotece).
+        "discord_tests": sum(1 for e in entries if "discord" in e["sources"]),
     }
 
     form = []

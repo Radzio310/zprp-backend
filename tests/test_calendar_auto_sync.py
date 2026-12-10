@@ -148,3 +148,40 @@ def test_limit_zapisow_na_przebieg():
     deps = Deps(my_matches=my_matches, known=none, monitored_future=empty, write=write, remove=noop, seed=noop)
     res = asyncio.run(sync_user(PROFILE, deps, now=NOW, limit=3))
     assert res.created == 3 and len(writes) == 3
+
+
+def test_przejecie_z_gieldy_synchronizuje_tylko_oddajacego_i_przejmujacego(monkeypatch):
+    """09.12.2026: po zapisie przejęcia w ZPRP kalendarz obu sędziów rusza od razu."""
+    import app.calendar_auto_sync as mod
+
+    asked = {}
+    synced = []
+
+    async def fake_profiles(judge_ids=None):
+        asked["ids"] = judge_ids
+        return [Profile(user_login=f"u{j}", judge_id=j, match_color="9", table_color="10", reminder_rules=None)
+                for j in judge_ids if j != "777"]
+
+    async def fake_sync(profile, deps, **_):
+        synced.append(profile.judge_id)
+        return mod.Result(deleted=1 if profile.judge_id == "865" else 0, created=1 if profile.judge_id == "900" else 0)
+
+    async def fake_note(*_):
+        return None
+
+    monkeypatch.setattr(mod, "_profiles", fake_profiles)
+    monkeypatch.setattr(mod, "sync_user", fake_sync)
+    monkeypatch.setattr(mod, "_note", fake_note)
+    monkeypatch.setattr(mod, "_production_deps", lambda settings: None)
+
+    totals = asyncio.run(mod.sync_judges_now(["865", " 900 ", "", "865", "777"], settings=object()))
+    assert asked["ids"] == ["777", "865", "900"]
+    assert sorted(synced) == ["865", "900"]
+    assert totals["users"] == 2 and totals["deleted"] == 1 and totals["created"] == 1
+
+
+def test_przejecie_bez_numerow_nic_nie_robi():
+    import app.calendar_auto_sync as mod
+
+    totals = asyncio.run(mod.sync_judges_now(["", None], settings=object()))
+    assert totals["users"] == 0

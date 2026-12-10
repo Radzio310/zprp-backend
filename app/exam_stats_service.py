@@ -113,7 +113,10 @@ async def _attempts(st: S.Store, exam_ids: List[str], judge_id: Optional[str] = 
         r["judge_id"] = S._s(r["judge_id"])
         out.append(r)
     await S.fill_attempt_times(st, out)
-    return out
+    # Wyniki z Discorda osób z listy (gotowy czas, bez arkusza) - po liczeniu czasów BAZA.
+    from app import exam_discord as DC
+
+    return out + await DC.record_rows(st, exam_ids, judge_id)
 
 
 def _cut_attempts(attempts: List[Dict[str, Any]], exams: List[Dict[str, Any]], scope: str, prov: Optional[str],

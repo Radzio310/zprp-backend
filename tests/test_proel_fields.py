@@ -46,7 +46,7 @@ def blob_with_cards(host=None, guest=None):
 def test_parse_path_exam():
     spec, params = parse_path("exam.host.#7")
     assert spec.name == "exam"
-    assert params == {"team": "host", "num": "7"}
+    assert params == {"team": "host", "num": "7", "pid": None}
 
 
 def test_parse_path_official():
@@ -439,6 +439,21 @@ def test_jersey_colors_are_writable_in_every_phase():
     """Zły kolor widać dopiero, gdy obie drużyny wybiegną na boisko."""
     spec, _ = parse_path("cfg.guestJerseyColor")
     assert set(spec.phases) == {"pre", "live", "post"}
+
+
+def test_kickoff_team_is_in_the_registry():
+    """Kto zaczyna mecz - wybierane w przygotowaniu, przy stoliku.
+
+    Pole tylko w blobie zginęłoby przy pełnym zapisie z drugiego urządzenia.
+    Pusty napis to cofnięty wybór i musi dojechać tak samo jak wybór.
+    """
+    spec, _ = parse_path("cfg.firstHalfStarterTeam")
+    assert spec.name == "cfg.firstHalfStarterTeam"
+    assert {"secretary", "timekeeper"} <= spec.roles
+    for value in ("guest", ""):
+        blob: dict = {"matchConfig": {}}
+        project({"cfg.firstHalfStarterTeam": entry(value)}, blob)
+        assert blob["matchConfig"]["firstHalfStarterTeam"] == value
 
 
 def test_phase_refusal_speaks_polish():

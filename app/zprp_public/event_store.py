@@ -1,0 +1,115 @@
+"""Wydarzenia portalu - tabele i zapis (09.12.2026).
+
+Tabele tworzone tu (`create_all` tylko dla nich), jak `app/obsada_view_tables.py`:
+  - `portal_event_cache` - ostatnia udana synchronizacja źródła (JSON jako Text,
+    bo sterownik `databases` oddaje JSONB napisem) + stan ostatniej próby,
+  - `portal_event_overrides` - korekty admina nakładane przy odczycie; źródło
+    nie jest nadpisywane, usunięcie korekty przywraca dane EHF.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
+
+from sqlalchemy import Boolean, Column, DateTime, String, Table, Text, delete, select
+
+from app.db import database, engine, metadata
+
+portal_event_cache = Table(
+    "portal_event_cache",
+    metadata,
+    Column("slug", String, primary_key=True),
+    Column("payload", Text, nullable=True),
+    Column("synced_at", DateTime(timezone=True), nullable=True),
+    Column("attempted_at", DateTime(timezone=True), nullable=True),
+    Column("ok", Boolean, nullable=False, server_default="1"),
+    Column("error", Text, nullable=True),
+)
+
+portal_event_overrides = Table(
+    "portal_event_overrides",
+    metadata,
+    Column("slug", String, primary_key=True),
+    Column("match_id", String, primary_key=True),
+    Column("fields", Text, nullable=False),
+    Column("updated_by", String, nullable=True),
+    Column("updated_at", DateTime(timezone=True), nullable=True),
+)
+
+metadata.create_all(engine, tables=[portal_event_cache, portal_event_overrides])
+
+
+def _loads(raw: Any) -> Any:
+    if raw is None:
+        return None
+    if isinstance(raw, (dict, list)):
+        return raw
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _iso(dt: Any) -> Optional[str]:
+    if not isinstance(dt, datetime):
+        return None
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).isoformat()
+
+
+async def load(slug: str) -> Dict[str, Any]:
+    """{payload, state} - payload {} gdy jeszcze nic nie zsynchronizowano."""
+    row = await database.fetch_one(select(portal_event_cache).where(portal_event_cache.c.slug == slug))
+    if not row:
+        return {"payload": {}, "state": {"synced_at": None, "ok": False, "error": "Dane jeszcze się synchronizują."}}
+    r = dict(row._mapping) if hasattr(row, "_mapping") else dict(row)
+    return {
+        "payload": _loads(r.get("payload")) or {},
+        "state": {"synced_at": _iso(r.get("synced_at")), "ok": bool(r.get("ok")), "error": r.get("error")},
+    }
+
+
+async def save(slug: str, payload: Optional[Dict[str, Any]], ok: bool, error: Optional[str]) -> None:
+    """Udana synchronizacja zapisuje payload; nieudana tylko stan (stare dane zostają)."""
+    now = datetime.now(timezone.utc)
+    exists = await database.fetch_val(select(portal_event_cache.c.slug).where(portal_event_cache.c.slug == slug))
+    values: Dict[str, Any] = {"attempted_at": now, "ok": ok, "error": (error or None) and str(error)[:500]}
+    if payload is not None:
+        values.update({"payload": json.dumps(payload, ensure_ascii=False, separators=(",", ":")), "synced_at": now})
+    if exists:
+        await database.execute(portal_event_cache.update().where(portal_event_cache.c.slug == slug).values(**values))
+    else:
+        await database.execute(portal_event_cache.insert().values(slug=slug, **values))
+
+
+async def overrides(slug: str) -> Dict[str, Dict[str, Any]]:
+    rows = await database.fetch_all(select(portal_event_overrides).where(portal_event_overrides.c.slug == slug))
+    out: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        r = dict(row._mapping) if hasattr(row, "_mapping") else dict(row)
+        fields = _loads(r.get("fields"))
+        if isinstance(fields, dict):
+            out[r["match_id"]] = fields
+    return out
+
+
+async def override_row(slug: str, match_id: str) -> Optional[Dict[str, Any]]:
+    row = await database.fetch_one(select(portal_event_overrides).where(
+        (portal_event_overrides.c.slug == slug) & (portal_event_overrides.c.match_id == match_id)))
+    if not row:
+        return None
+    r = dict(row._mapping) if hasattr(row, "_mapping") else dict(row)
+    return {"match_id": match_id, "fields": _loads(r.get("fields")) or {}, "updated_by": r.get("updated_by"),
+            "updated_at": _iso(r.get("updated_at"))}
+
+
+async def put_override(slug: str, match_id: str, fields: Dict[str, Any], actor: str) -> Dict[str, Any]:
+    """Pusta korekta usuwa wiersz (wracają dane źródła)."""
+    T = portal_event_overrides
+    where = (T.c.slug == slug) & (T.c.match_id == match_id)
+    await database.execute(delete(T).where(where))
+    if fields:
+        await database.execute(T.insert().values(
+            slug=slug, match_id=match_id, fields=json.dumps(fields, ensure_ascii=False),
+            updated_by=actor[:120], updated_at=datetime.now(timezone.utc)))
+    return {"match_id": match_id, "fields": fields, "updated_by": actor if fields else None}

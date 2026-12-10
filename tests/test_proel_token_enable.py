@@ -84,6 +84,7 @@ class FakeZprp:
 @pytest.fixture(autouse=True)
 def _isolate(monkeypatch):
     pt._jobs.clear()
+    pt._sessions.clear()
 
     real_sleep = asyncio.sleep
 
@@ -224,3 +225,33 @@ async def test_bad_password_is_terminal_401(monkeypatch):
     assert e.value.status_code == 401
     assert e.value.detail["code"] == "ZPRP_LOGIN"
     assert fake.calls.count("/login.php") == 1
+
+
+async def test_second_switch_reuses_session_without_login(monkeypatch):
+    fake = FakeZprp(click=["OK|S1", "OK|"])
+    _use(monkeypatch, fake)
+    assert (await _call(_req()))["token"] == "S1"
+    logins = sum(1 for c in fake.calls if c.startswith("/login.php"))
+    out = await _call(_req(enabled=False))
+    assert out["enabled"] is False
+    assert sum(1 for c in fake.calls if c.startswith("/login.php")) == logins
+
+
+async def test_stale_session_falls_back_to_fresh_login(monkeypatch):
+    fake = FakeZprp(click=["ERROR", "OK|F2"])
+    _use(monkeypatch, fake)
+    pt._sessions[pt._session_key("jan", "haslo")] = ({"PHPSESSID": "stary"}, pt.time.monotonic())
+    out = await _call(_req())
+    assert out["token"] == "F2"
+    assert any(c.startswith("/login.php") for c in fake.calls)
+    # Wygasła sesja nie zajrzała do listy meczów.
+    assert not any("statystyki" in c for c in fake.calls)
+
+
+async def test_expired_session_is_not_used(monkeypatch):
+    fake = FakeZprp(click=["OK|E3"])
+    _use(monkeypatch, fake)
+    key = pt._session_key("jan", "haslo")
+    pt._sessions[key] = ({"PHPSESSID": "stary"}, pt.time.monotonic() - pt.SESSION_TTL_S - 1)
+    assert (await _call(_req()))["token"] == "E3"
+    assert fake.calls[0].startswith("/login.php")

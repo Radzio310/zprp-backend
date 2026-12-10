@@ -68,8 +68,8 @@ def test_roster_marks_keep_the_nominal_sides():
         "gosc": [{"NrKoszulki": "3", "nazwisko": "NOWAK", "imie": "Anna", "badania_WZPR": "OK"}],
     }
     marks = roster_marks(payload)
-    assert marks["host"] == [{"number": 77, "name": "GAKIDOVA Ivana", "mark": "zprp"}]
-    assert marks["guest"] == [{"number": 3, "name": "NOWAK Anna", "mark": "wzpr"}]
+    assert marks["host"] == [{"pid": 107443, "number": 77, "name": "GAKIDOVA Ivana", "mark": "zprp"}]
+    assert marks["guest"] == [{"pid": None, "number": 3, "name": "NOWAK Anna", "mark": "wzpr"}]
     assert roster_marks(None) == {"host": [], "guest": []}
 
 
@@ -79,8 +79,8 @@ def test_roster_marks_keep_the_nominal_sides():
 def test_blob_cards_carry_path_team_and_mark():
     cards = blob_exam_cards(blob(host=[GAKIDOVA, {"number": 5, "fullName": "X Y", "exam": "zprp"}, {"fullName": "bez numeru", "exam": "manual"}]))
     assert cards == [
-        {"path": "exam.host.#77", "team": "host", "number": 77, "name": "GAKIDOVA Ivana", "mark": "manual"},
-        {"path": "exam.host.#5", "team": "host", "number": 5, "name": "X Y", "mark": "zprp"},
+        {"path": "exam.host.#77", "alt_path": None, "team": "host", "number": 77, "pid": None, "name": "GAKIDOVA Ivana", "mark": "manual"},
+        {"path": "exam.host.#5", "alt_path": None, "team": "host", "number": 5, "pid": None, "name": "X Y", "mark": "zprp"},
     ]
     assert has_manual_exams(blob(host=[GAKIDOVA]))
     assert not has_manual_exams(blob(host=[{"number": 5, "exam": "zprp"}]))

@@ -629,7 +629,8 @@ def column_visible(column: Mapping[str, Any], mode: str) -> bool:
     if mode == "observer":
         return visibility in ("all", "self")
     if mode == "own":
-        return visibility != "managers"
+        # Pole, które uczestnik wypełnia sam, zawsze wraca do jego własnego wpisu.
+        return visibility != "managers" or self_editable(column)
     if mode == "roster":
         return visibility == "all"
     if mode == "web":

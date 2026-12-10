@@ -169,6 +169,7 @@ from app.zprp_public.api import (
 from app.zprp_public.portal import router as handball_portal_router
 from app.zprp_public.live import router as handball_live_router
 from app.zprp_public.friendly import router as handball_friendly_router
+from app.zprp_public.events import router as handball_events_router, admin_router as handball_events_admin_router, run_events_scheduler
 from app.zprp_public.extras import router as handball_round3_router
 from app.zprp_public.crest import router as handball_crest_router
 from app.zprp_public.stats import router as handball_stats_router, run_stats_scheduler
@@ -621,6 +622,8 @@ app.include_router(handball_public_router)
 app.include_router(handball_portal_router)
 app.include_router(handball_live_router)
 app.include_router(handball_friendly_router)
+app.include_router(handball_events_router)
+app.include_router(handball_events_admin_router)
 app.include_router(handball_round3_router)
 app.include_router(handball_crest_router)
 app.include_router(handball_stats_router)
@@ -1811,6 +1814,8 @@ async def startup():
     _zprp_history_task = asyncio.create_task(run_history_scheduler())
     # Ekran „Statystyki": migawka sezonu i streszczenia ProEl co 15 min (`docs/stats.md`).
     asyncio.create_task(run_stats_scheduler())
+    # Wydarzenia portalu (EHF EURO 2026 i kolejne): synchronizacja co 2 min przy meczach, inaczej co 20 min.
+    asyncio.create_task(run_events_scheduler())
     # Geokoder miast portalu (Nominatim, 1 zapytanie/s, wyłącznik GEOCODE_DISABLED=1).
     from app.zprp_public.geocode import run_geocode_scheduler
     asyncio.create_task(run_geocode_scheduler())
