@@ -590,17 +590,25 @@ def focus_path(ev: Dict[str, Any], cards: List[Dict[str, Any]], groups: List[Dic
             "branches": branches(code, cards, groups)}
 
 
+# Nazwy krajów tylko w liczbie mnogiej: „Niemcy grają”, ale „Polska gra”.
+_PLURAL_NAMES = {"niemcy", "węgry", "czechy", "włochy", "wyspy owcze", "stany zjednoczone"}
+
+
+def _verb(name: str, singular: str, plural: str) -> str:
+    return plural if name.strip().lower() in _PLURAL_NAMES else singular
+
+
 def scenario_text(code: str, cards: List[Dict[str, Any]], groups: List[Dict[str, Any]]) -> Optional[str]:
     """Krótki, uczciwy opis położenia drużyny (bez prognoz, tylko liczby z tabel)."""
     name = CAT.nation(code)[0] or code
     final_rank = _final_ranks(cards).get(code)
     if final_rank:
-        return f"{name} kończy turniej na {final_rank}. miejscu."
+        return f"{name} {_verb(name, 'kończy', 'kończą')} turniej na {final_rank}. miejscu."
     ko = [c for c in cards if c["event"]["phase"] in ("semi", "final", "placement") and code in (c["home_nation"], c["away_nation"])]
     if ko:
         nxt = next((c for c in ko if c["status"] != "finished"), None)
         if nxt:
-            return f"{name} gra dalej: {nxt['round_name'].lower()}."
+            return f"{name} {_verb(name, 'gra', 'grają')} dalej: {nxt['round_name'].lower()}."
     main = next((g for g in groups if g["phase"] == "main" and any(r["nation"] == code for r in g["standings"])), None)
     if main:
         table = main["standings"]
