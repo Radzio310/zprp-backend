@@ -17,8 +17,8 @@ def define_tables(metadata):
         Column("judge_id", String, primary_key=True),
         #: kiedy aplikacja zapytała (NULL = jeszcze nie pytano)
         Column("asked_at", DateTime(timezone=True), nullable=True),
-        Column("opted_in", Boolean, nullable=False, server_default=text("0")),
-        Column("reminders", Boolean, nullable=False, server_default=text("0")),
+        Column("opted_in", Boolean, nullable=False, server_default=text("false")),
+        Column("reminders", Boolean, nullable=False, server_default=text("false")),
         #: ostatnia zmiana zgody na udział
         Column("opted_at", DateTime(timezone=True), nullable=True),
         #: PIERWSZE dołączenie (nie zmienia go wyjście i ponowny powrót) i stan startowy: liczba rozwiązanych klipów
@@ -60,7 +60,7 @@ def define_tables(metadata):
         Column("hits", Integer, nullable=True),
         Column("marks", Integer, nullable=True),
         #: pełny wynik (hits == marks)
-        Column("full", Boolean, nullable=False, server_default=text("0")),
+        Column("full", Boolean, nullable=False, server_default=text("false")),
         #: answer = odpowiedź złożona w BAZIE (zasila rekordy), read = zauważone przy odczycie (tylko głos sali)
         Column("source", String, nullable=False),
         Column("answered_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
@@ -83,7 +83,7 @@ def define_tables(metadata):
         Column("text", Text, nullable=True),
         #: liczba „do rozwiązania" w chwili wysyłki (do wykrycia nowych klipów)
         Column("todo", Integer, nullable=True),
-        Column("accepted", Boolean, nullable=False, server_default=text("0")),
+        Column("accepted", Boolean, nullable=False, server_default=text("false")),
     )
     Index("ix_mentor_race_reminders_judge_day", reminders.c.judge_id, reminders.c.day)
     return (members, events, answers, reminders)
