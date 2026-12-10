@@ -208,3 +208,46 @@ def test_details_due_windows():
 def test_match_id_roundtrip():
     assert R.parse_match_id("ev-euro2026k-202612010101030") == ("euro2026k", "202612010101030")
     assert not R.is_event_id("tow-abc") and not R.is_event_id("212530")
+
+
+# ---------------------------------------------------------------- rozgalezienia "o co graja"
+
+def _bcard(no, h, a, sh=None, sa=None, phase="main", group="II", day=11):
+    done = sh is not None
+    return {"match_id": f"ev-x-{no}", "match_number": no, "home_nation": h, "away_nation": a,
+            "status": "finished" if done else "scheduled", "score_home": sh, "score_away": sa,
+            "scheduled_at": f"2026-12-{day:02d}T18:{no % 60:02d}:00+01:00", "time_tbd": False,
+            "round_name": "Runda glowna", "event": {"phase": phase, "group": group}}
+
+
+def test_branches_last_match_split_semi_fifth_and_out():
+    from app.zprp_public import event_rules as R
+    R._BRANCH_MEMO.clear()
+    # Cztery druzyny, POL gra ostatni mecz z GER; NED pewna 1. miejsca.
+    cards = [
+        _bcard(1, "NED", "POL", 30, 20), _bcard(2, "GER", "FRA", 25, 25),
+        _bcard(3, "NED", "GER", 30, 20), _bcard(4, "POL", "FRA", 28, 22),
+        _bcard(5, "NED", "FRA", 30, 20), _bcard(6, "GER", "POL", day=13),
+    ]
+    groups = [{"key": "II", "phase": "main", "complete": False,
+               "standings": R.standings(["NED", "POL", "GER", "FRA"], [c for c in cards if c["status"] == "finished"])}]
+    b = R.branches("POL", cards, groups)
+    assert b["kind"] == "group" and b["rival"] == "GER" and b["left"] == 1
+    by = {x["result"]: x for x in b["branches"]}
+    semi = lambda x: next(z for z in x["zones"] if z["key"] == "semi")
+    # Wygrana: POL 4 pkt, GER 1 -> 2. miejsce pewne.
+    assert semi(by["win"])["state"] == "sure" and semi(by["win"])["share"] == 1.0
+    # Remis: POL 3, GER 2 -> nadal 2. miejsce.
+    assert semi(by["draw"])["state"] == "sure"
+    # Porazka: POL 2, GER 3 -> 3. miejsce, mecz o 5. miejsce.
+    assert semi(by["loss"])["state"] == "none"
+    assert next(z for z in by["loss"]["zones"] if z["key"] == "fifth")["state"] == "sure"
+    assert by["win"]["if_win_rest"] is None
+
+
+def test_branches_knockout_win_and_loss():
+    from app.zprp_public import event_rules as R
+    semi = _bcard(61, "POL", "NOR", phase="semi", group=None, day=18)
+    b = R.branches("POL", [semi], [])
+    assert b["kind"] == "knockout"
+    assert [x["zones"][0]["label"] for x in b["branches"]] == ["Finał - gra o złoto", "Mecz o 3. miejsce"]

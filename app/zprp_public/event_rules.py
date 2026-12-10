@@ -586,7 +586,8 @@ def build_teams(cards: List[Dict[str, Any]], groups: List[Dict[str, Any]]) -> Li
 def focus_path(ev: Dict[str, Any], cards: List[Dict[str, Any]], groups: List[Dict[str, Any]]) -> Dict[str, Any]:
     code = ev.get("focus_team")
     path = [c["match_id"] for c in cards if code and code in (c["home_nation"], c["away_nation"])]
-    return {"nation": code, "path": path, "scenario": scenario_text(code, cards, groups) if code else None}
+    return {"nation": code, "path": path, "scenario": scenario_text(code, cards, groups) if code else None,
+            "branches": branches(code, cards, groups)}
 
 
 def scenario_text(code: str, cards: List[Dict[str, Any]], groups: List[Dict[str, Any]]) -> Optional[str]:
@@ -639,6 +640,186 @@ def scenario_text(code: str, cards: List[Dict[str, Any]], groups: List[Dict[str,
             return f"{head} - koniec turnieju."
         return f"{head}; do rundy głównej awansują dwie pierwsze drużyny."
     return None
+
+
+# ---------------------------------------------------------------- rozgałęzienia „o co grają”
+
+_KO_NEXT = {
+    "semi": ({"label": "Finał - gra o złoto", "tone": "gold"}, {"label": "Mecz o 3. miejsce", "tone": "silver"}),
+    "final": ({"label": "Złoty medal", "tone": "gold"}, {"label": "Srebrny medal", "tone": "silver"}),
+    "Mecz o 3. miejsce": ({"label": "Brązowy medal", "tone": "gold"}, {"label": "4. miejsce", "tone": "silver"}),
+    "Mecz o 5. miejsce": ({"label": "5. miejsce", "tone": "gold"}, {"label": "6. miejsce", "tone": "silver"}),
+}
+_RESULT = {"win": "Wygrana", "draw": "Remis", "loss": "Porażka"}
+# Rachunek trwa ułamek sekundy, a zmienia się tylko po nowym wyniku w grupie.
+_BRANCH_MEMO: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
+
+
+def _zones(phase: str, n: int) -> List[Dict[str, Any]]:
+    if phase == "main":
+        return [{"key": "semi", "from": 1, "to": 2, "label": "Półfinał", "tone": "gold"},
+                {"key": "fifth", "from": 3, "to": 3, "label": "Mecz o 5. miejsce", "tone": "silver"},
+                {"key": "out", "from": 4, "to": n, "label": "Koniec turnieju", "tone": "out"}]
+    return [{"key": "main", "from": 1, "to": 2, "label": "Runda główna", "tone": "gold"},
+            {"key": "out", "from": 3, "to": n, "label": "Koniec turnieju", "tone": "out"}]
+
+
+def _pos_range(pts: Tuple[int, ...], h2h: Tuple[int, ...], games: Tuple[int, ...], me: int) -> Tuple[int, int]:
+    """Miejsce drużyny `me` (od-do) przy znanych punktach. Remis punktowy z jedną rywalką
+    rozstrzyga mecz bezpośredni, gdy dał komuś więcej punktów; resztę (bramki, remisy
+    wielu drużyn) uczciwie zostawiamy jako przedział."""
+    mine = pts[me]
+    above = sum(1 for i, p in enumerate(pts) if i != me and p > mine)
+    tied = [i for i, p in enumerate(pts) if i != me and p == mine]
+    if not tied:
+        return above + 1, above + 1
+    if len(tied) == 1:
+        r = tied[0]
+        if games[r]:
+            if h2h[r] > games[r]:
+                return above + 1, above + 1
+            if h2h[r] < games[r]:
+                return above + 2, above + 2
+    return above + 1, above + len(tied) + 1
+
+
+def _reach(base: Tuple[int, ...], h2h: Tuple[int, ...], me: int,
+           rest: List[Tuple[int, int]], fixed_me: Optional[str]) -> Dict[Tuple[Tuple[int, ...], Tuple[int, ...]], int]:
+    """Wszystkie możliwe (punkty, mecze bezpośrednie) po rozegraniu `rest` (pary indeksów)
+    z liczbą układów wyników, które do nich prowadzą. `fixed_me="win"` = mecze `me`
+    w `rest` tylko wygrane (komplet zwycięstw)."""
+    states = {(base, h2h): 1}
+    for h, a in rest:
+        nxt: Dict[Tuple[Tuple[int, ...], Tuple[int, ...]], int] = {}
+        for (pts, hh), n in states.items():
+            for o in ("home", "draw", "away"):
+                if fixed_me == "win" and me in (h, a) and not ((o == "home" and h == me) or (o == "away" and a == me)):
+                    continue
+                p = list(pts)
+                q = list(hh)
+                gh, ga = (2, 0) if o == "home" else (1, 1) if o == "draw" else (0, 2)
+                p[h] += gh
+                p[a] += ga
+                if h == me:
+                    q[a] += gh
+                elif a == me:
+                    q[h] += ga
+                k = (tuple(p), tuple(q))
+                nxt[k] = nxt.get(k, 0) + n
+        states = nxt
+    return states
+
+
+def _verdicts(states: Dict[Tuple[Tuple[int, ...], Tuple[int, ...]], int], games: Tuple[int, ...], me: int,
+              zones: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], float]:
+    """Strefy z werdyktem (pewne / możliwe / nie) i udziałem układów wyników, w których
+    drużyna na pewno kończy w strefie; drugi wynik = udział układów „zależy od bramek”."""
+    seen = {z["key"]: False for z in zones}
+    sure = {z["key"]: True for z in zones}
+    weight = {z["key"]: 0 for z in zones}
+    tie = 0
+    total = 0
+    for (pts, hh), n in states.items():
+        lo, hi = _pos_range(pts, hh, games, me)
+        total += n
+        inside = None
+        for z in zones:
+            hit = lo <= z["to"] and hi >= z["from"]
+            seen[z["key"]] = seen[z["key"]] or hit
+            if z["from"] <= lo and hi <= z["to"]:
+                inside = z["key"]
+            else:
+                sure[z["key"]] = False
+        if inside:
+            weight[inside] += n
+        else:
+            tie += n
+    total = total or 1
+    out = [{"key": z["key"], "label": z["label"], "tone": z["tone"],
+            "state": "sure" if seen[z["key"]] and sure[z["key"]] else "possible" if seen[z["key"]] else "none",
+            "share": round(weight[z["key"]] / total, 3)} for z in zones]
+    return out, round(tie / total, 3)
+
+
+def branches(code: Optional[str], cards: List[Dict[str, Any]], groups: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Co daje każdy wynik najbliższego meczu drużyny: liczone z tabeli i wszystkich
+    możliwych wyników pozostałych meczów grupy (bez prognoz, tylko arytmetyka)."""
+    if not code:
+        return None
+    mine = sorted((c for c in cards if code in (c["home_nation"], c["away_nation"]) and c["status"] != "finished"), key=_sort_key)
+    if not mine:
+        return None
+    nxt = mine[0]
+    phase = nxt["event"]["phase"]
+    rival = nxt["away_nation"] if nxt["home_nation"] == code else nxt["home_nation"]
+    head = {"match_id": nxt["match_id"], "rival": rival, "rival_name": CAT.nation(rival)[0] or rival if rival else None,
+            "rival_iso2": CAT.nation(rival)[1] if rival else None, "scheduled_at": nxt.get("scheduled_at"),
+            "time_tbd": nxt.get("time_tbd"), "phase": phase, "round_name": nxt.get("round_name")}
+    if phase in ("semi", "final", "placement"):
+        key = phase if phase in ("semi", "final") else nxt.get("round_name")
+        pair = _KO_NEXT.get(key or "")
+        if not pair:
+            return None
+        win, loss = pair
+        return {**head, "kind": "knockout", "branches": [
+            {"result": "win", "label": _RESULT["win"], "zones": [{**win, "key": "next", "state": "sure", "share": 1.0}], "tie": 0.0, "if_win_rest": None},
+            {"result": "loss", "label": _RESULT["loss"], "zones": [{**loss, "key": "next", "state": "sure", "share": 1.0}], "tie": 0.0, "if_win_rest": None},
+        ]}
+    group = next((g for g in groups if g["phase"] == phase and g["key"] == nxt["event"]["group"]), None)
+    if not group or group["complete"]:
+        return None
+    teams = [r["nation"] for r in group["standings"]]
+    if code not in teams:
+        return None
+    idx = {c: i for i, c in enumerate(teams)}
+    me = idx[code]
+    base = tuple(r["points"] for r in group["standings"])
+    codes, pool = _group_pool(cards, phase, group["key"], _counted(cards))
+    h2h = [0] * len(teams)
+    games = [0] * len(teams)
+    for m in pool:
+        h, a = m["home_nation"], m["away_nation"]
+        if code not in (h, a) or h not in idx or a not in idx:
+            continue
+        r = idx[a] if h == code else idx[h]
+        gf, ga = (m["score_home"], m["score_away"]) if h == code else (m["score_away"], m["score_home"])
+        h2h[r] += 2 if gf > ga else 1 if gf == ga else 0
+        games[r] += 1
+    left = [c for c in cards if c["event"]["phase"] == phase and c["event"]["group"] == group["key"] and c["status"] != "finished"
+            and c["home_nation"] in idx and c["away_nation"] in idx]
+    for c in left:  # mecze bezpośrednie jeszcze do rozegrania też liczą się do porównania
+        if code in (c["home_nation"], c["away_nation"]):
+            games[idx[c["away_nation"] if c["home_nation"] == code else c["home_nation"]]] += 1
+    rest = [(idx[c["home_nation"]], idx[c["away_nation"]]) for c in left if c["match_id"] != nxt["match_id"]]
+    sig = (code, nxt["match_id"], tuple(base), tuple(h2h), tuple(games), tuple(rest))
+    hit = _BRANCH_MEMO.get(sig)
+    if hit is not None:
+        return {**head, **hit}
+    zones = _zones(phase, len(teams))
+    gtuple = tuple(games)
+    more = any(me in pr for pr in rest)
+    out = []
+    for res in ("win", "draw", "loss"):
+        p = list(base)
+        q = list(h2h)
+        gain = 2 if res == "win" else 1 if res == "draw" else 0
+        p[me] += gain
+        q[idx[rival]] += gain
+        p[idx[rival]] += 2 - gain
+        start = (tuple(p), tuple(q))
+        zs, tie = _verdicts(_reach(start[0], start[1], me, rest, None), gtuple, me, zones)
+        row = {"result": res, "label": _RESULT[res], "points": p[me], "max_points": p[me] + 2 * sum(1 for pr in rest if me in pr),
+               "zones": zs, "tie": tie, "if_win_rest": None}
+        if more:
+            bz, btie = _verdicts(_reach(start[0], start[1], me, rest, "win"), gtuple, me, zones)
+            row["if_win_rest"] = {**bz[0], "tie": btie}
+        out.append(row)
+    body = {"kind": "group", "group": group["key"], "points": base[me], "pos": next(r["pos"] for r in group["standings"] if r["nation"] == code),
+            "left": sum(1 for c in left if code in (c["home_nation"], c["away_nation"])), "branches": out}
+    if len(_BRANCH_MEMO) > 32:
+        _BRANCH_MEMO.clear()
+    _BRANCH_MEMO[sig] = body
+    return {**head, **body}
 
 
 # ---------------------------------------------------------------- obsady
