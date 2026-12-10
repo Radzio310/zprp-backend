@@ -4016,6 +4016,15 @@ async def approve_offer(
     # Kalendarz Google w tle: oddającemu wpis znika, przejmującemu się pojawia -
     # w tej samej chwili co powiadomienia, nie po kwadransowym przebiegu. Tylko
     # gdy migawka się poprawiła (inaczej serwer wciąż widziałby starą obsadę).
+    # Przypomnienie przed meczem to oczekujący wiersz push na serwerze: oddającemu
+    # musi zniknąć w tej samej chwili, nie dopiero przy odświeżeniu aplikacji.
+    from app.push.scheduler import cancel_pending_match_reminders
+
+    await cancel_pending_match_reminders(
+        [_s(offer["from_judge_id"])],
+        _s(offer["match_id"]),
+        _s(offer.get("match_code")) or _s((patched or {}).get("RozgrywkiCode")),
+    )
     if patched:
         from app.calendar_auto_sync import sync_judges_now
 
