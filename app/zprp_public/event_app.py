@@ -124,6 +124,40 @@ def _focus_table(code: str, groups: List[Dict[str, Any]]) -> Optional[Dict[str, 
     }
 
 
+def _outlook(code: str, table: Optional[Dict[str, Any]], mine: List[Dict[str, Any]], scenario: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Sytuacja drużyny jako dane do grafiki (zamiast zdania): miejsce, punkty, mecze do
+    rozegrania w tej fazie, strefy tabeli i werdykt. Werdykt bierze ten sam rachunek co
+    zdanie `scenario` (event_rules.scenario_text) - tu tylko czytamy jego wynik."""
+    if not table:
+        return None
+    me = next((r for r in table["rows"] if r["nation"] == code), None)
+    if not me:
+        return None
+    phase = table["phase"]
+    left = sum(1 for c in mine if (c.get("event") or {}).get("phase") == phase and c["status"] != "finished")
+    if phase == "main":
+        zones = [
+            {"from": 1, "to": 2, "label": "Półfinał", "tone": "gold"},
+            {"from": 3, "to": 3, "label": "Mecz o 5. miejsce", "tone": "silver"},
+            {"from": 4, "to": len(table["rows"]), "label": "Koniec turnieju", "tone": "out"},
+        ]
+    else:
+        zones = [
+            {"from": 1, "to": 2, "label": "Runda główna", "tone": "gold"},
+            {"from": 3, "to": len(table["rows"]), "label": "Koniec turnieju", "tone": "out"},
+        ]
+    text = (scenario or "").lower()
+    if "zapewniony" in text or "awans" in text:
+        verdict = "secured"
+    elif "poza zasięgiem" in text or "koniec turnieju" in text:
+        verdict = "out"
+    else:
+        verdict = "open"
+    return {"phase": phase, "pos": me["pos"], "points": me["points"], "played": me.get("played"),
+            "left": left, "max_points": (me["points"] or 0) + 2 * left, "zones": zones, "verdict": verdict,
+            "complete": table["complete"]}
+
+
 def digest(full: Dict[str, Any], ev: Dict[str, Any], now: datetime) -> Dict[str, Any]:
     cards: List[Dict[str, Any]] = full.get("matches") or []
     today = now.astimezone(R.WARSAW).date()
@@ -154,8 +188,10 @@ def digest(full: Dict[str, Any], ev: Dict[str, Any], now: datetime) -> Dict[str,
             "next": slim(focus_next),
             "scenario": (full.get("focus") or {}).get("scenario"),
             "table": None if focus_ko else _focus_table(code, full.get("groups") or []),
+            "outlook": None,
             "path": [slim(c) for c in focus_ko] if focus_ko else None,
         }
+        focus["outlook"] = _outlook(code, focus["table"], mine, focus["scenario"])
 
     return {
         "slug": full["slug"],

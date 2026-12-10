@@ -61,6 +61,10 @@ def test_digest_today_focus_table_and_recent():
     assert f["nation"] == "POL" and f["name"] == "Polska"
     assert f["next"]["status"] != "finished" and "POL" in (f["next"]["home_nation"], f["next"]["away_nation"])
     assert f["table"] and any(r["nation"] == "POL" for r in f["table"]["rows"]) and f["path"] is None
+    o = f["outlook"]
+    me = next(r for r in f["table"]["rows"] if r["nation"] == "POL")
+    assert o["pos"] == me["pos"] and o["points"] == me["points"] and o["left"] >= 0
+    assert o["zones"][0]["from"] == 1 and o["verdict"] in ("secured", "open", "out")
     # Ostatnie wyniki: zakończone, bez dzisiejszych, najnowsze pierwsze, najwyżej 4.
     assert 0 < len(d["recent"]) <= 4
     assert all(m["status"] == "finished" for m in d["recent"])
