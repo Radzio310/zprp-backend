@@ -270,3 +270,49 @@ def test_podpowiedz_proel_tylko_dla_zgodnego_meczu_i_w_okolicy():
     assert [e["key"] for e in h["events"]] == ["a", "b"] and h["sync"] is None
     assert len(KR.proel_hint(tl, None, {"match_start_s": 30})["events"]) == 3
     assert KR.proel_hint(tl, None, None) is None and KR.proel_hint({"available": False}, 2526, None) is None
+
+
+# --- Klipy meczu, indeks i push o nowym klipie (09.12.2026) ---
+
+
+def test_klipy_meczu_i_indeks(env):
+    async def go():
+        env.fake.klist[f"personal-{A}"] = (200, LIST)
+        real = await actor(env, A)
+        one = await env.klip.klip_match(Response(), game_code=" lck/63 ", real=real)
+        none = await env.klip.klip_match(Response(), game_code="XYZ/1", real=real)
+        bad = await denied(env.klip.klip_match(Response(), game_code="<script>", real=real))
+        idx = await env.klip.klip_index(Response(), real=real)
+        return one, none, bad, idx
+
+    one, none, bad, idx = env.run(go)
+    assert one["game_code"] == "LCK/63" and {i["clip_code"] for i in one["items"]} == {"E3821_1", "E3821_2"}
+    assert none["items"] == [] and bad[0] == 422
+    lck = next(m for m in idx["matches"] if m["game_code"] == "LCK/63")
+    assert lck["total"] == 2 and lck["todo"] == 1 and lck["with_pair"] == 1
+
+
+def test_push_tylko_o_nowym_klipie_w_mojej_kolejce(env):
+    from app import mentor_klip_watch as W
+
+    sent = []
+
+    async def fake_notify(judge, items):
+        sent.append((judge, [i["clip_id"] for i in items]))
+
+    env.mp.setattr(W, "notify", fake_notify)
+
+    async def go():
+        turn = {**LIST, "items": [LIST["items"][0]]}
+        env.fake.klist[f"personal-{A}"] = (200, turn)
+        first = await W.watch_judge(env.client, A)  # pierwszy odczyt: tylko zapamiętuje
+        again = await W.watch_judge(env.client, A)  # nic nowego
+        new = dict(LIST["items"][0], clip_id=3900, clip_code="E3900_1")
+        env.fake.klist[f"personal-{A}"] = (200, {**LIST, "items": [LIST["items"][0], new]})
+        fresh = await W.watch_judge(env.client, A)
+        return first, again, fresh
+
+    first, again, fresh = env.run(go)
+    assert (first, again, fresh) == (0, 0, 1) and sent == [(A, [3900])]
+    data = W.push_data([{"clip_id": 3900, "game_code": "LCK/63", "date": "2026-12-04"}])
+    assert data["type"] == "handball_bastion" and data["clipId"] == "3900" and data["gameCode"] == "LCK/63"
