@@ -748,6 +748,54 @@ def build_event(ev: Dict[str, Any], payload: Dict[str, Any], overrides: Dict[str
     return full
 
 
+def _group_pool(cards: List[Dict[str, Any]], phase: str, key: str, played: List[Dict[str, Any]]) -> Tuple[List[str], List[Dict[str, Any]]]:
+    """(drużyny grupy, mecze do tabeli) - jak w `build_groups` (runda główna z przeniesionymi meczami)."""
+    gcards = [c for c in cards if c["event"]["phase"] == phase and c["event"]["group"] == key]
+    codes = _nations_in(gcards)
+    if phase == "preliminary":
+        return codes, [m for m in played if m["event"]["phase"] == "preliminary" and m["event"]["group"] == key]
+    s = set(codes)
+    carried = [m for m in played if m["event"]["phase"] == "preliminary" and m["home_nation"] in s and m["away_nation"] in s]
+    return codes, carried + [m for m in played if m["event"]["phase"] == "main" and m["event"]["group"] == key]
+
+
+_TABLE_KEYS = ("pos", "nation", "iso2", "name", "played", "won", "drawn", "lost", "goals_for", "goals_against", "diff", "points", "form")
+
+
+def _slim(table: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [{k: r.get(k) for k in _TABLE_KEYS} for r in table]
+
+
+def match_table(cards: List[Dict[str, Any]], card: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Tabela grupy meczu: przed nim, po nim (gdy rozegrany) i stawka (co da wygrana/remis/porażka)."""
+    phase, key = card["event"]["phase"], card["event"]["group"]
+    if phase not in ("preliminary", "main") or not key or not card.get("home_nation") or not card.get("away_nation"):
+        return None
+    codes, pool = _group_pool(cards, phase, key, _counted(cards))
+    if not codes:
+        return None
+    me = card["match_id"]
+    ko = card.get("scheduled_at") or ""
+    earlier = [m for m in pool if m["match_id"] != me and (m.get("scheduled_at") or "") < ko]
+    before = standings(codes, earlier)
+    after = standings(codes, earlier + [card]) if card["status"] == "finished" and card in pool else None
+    stake = None
+    if card["status"] != "finished":
+        stake = {"home": {}, "away": {}}
+        for outcome, (sh, sa) in (("home_win", (1, 0)), ("draw", (0, 0)), ("away_win", (0, 1))):
+            sim = dict(card, status="finished", score_home=sh, score_away=sa)
+            table = standings(codes, earlier + [sim])
+            pos = {r["nation"]: r["pos"] for r in table}
+            stake["home"][outcome] = pos.get(card["home_nation"])
+            stake["away"][outcome] = pos.get(card["away_nation"])
+    label = f"Grupa {key}"
+    return {"phase": phase, "phase_label": card["event"]["phase_label"], "group": key, "group_label": label,
+            "highlight": [card["home_nation"], card["away_nation"]], "before": _slim(before),
+            "after": _slim(after) if after else None, "stake": stake,
+            "remaining": sum(1 for c in cards if c["event"]["phase"] == phase and c["event"]["group"] == key
+                             and c["status"] != "finished" and c["match_id"] != me)}
+
+
 def _report_view(rep: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if not rep:
         return None
@@ -793,6 +841,7 @@ def match_detail(ev: Dict[str, Any], full: Dict[str, Any], details: Dict[str, Di
         "sources": sources,
         "changes": (payload.get("changes") or {}).get(src_id) or [],
         "ticker_available": state != "scheduled",
+        "table": match_table(full["matches"], card),
         "venue": venue,
         "tv": ev.get("tv", []),
     }

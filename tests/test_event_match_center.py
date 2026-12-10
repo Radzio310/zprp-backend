@@ -253,3 +253,21 @@ def test_mine_matches_name_regardless_of_order_and_accents():
     mine = DU.mine(items, "Ewa ZIELINSKA | Śląski Związek")
     assert [(m["sheet_no"], m["my_function"]) for m in mine] == [(49, "timekeeper")]
     assert DU.mine(items, "") == []
+
+
+# ---------------------------------------------------------------- tabela grupy w karcie meczu
+
+def test_match_table_before_after_and_stake():
+    payload, full = _full()
+    c30 = _card(full, "030")  # FAR - POL 29:35, ostatnia kolejka grupy E
+    t = R.match_table(full["matches"], c30)
+    assert t["group_label"] == "Grupa E" and t["highlight"] == ["FAR", "POL"]
+    pol_before = next(r for r in t["before"] if r["nation"] == "POL")
+    pol_after = next(r for r in t["after"] if r["nation"] == "POL")
+    assert pol_after["points"] == pol_before["points"] + 2 and pol_after["played"] == pol_before["played"] + 1
+    assert t["stake"] is None
+    c49 = _card(full, "049")
+    t49 = R.match_table(full["matches"], c49)
+    assert t49["after"] is None and set(t49["stake"]["home"]) == {"home_win", "draw", "away_win"}
+    assert t49["stake"]["away"]["away_win"] <= t49["stake"]["away"]["home_win"]
+    assert R.match_table(full["matches"], _card(full, "065")) is None  # finał: bez tabeli
