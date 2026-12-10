@@ -24,7 +24,7 @@ from fastapi import APIRouter, Body, Depends, File, Header, HTTPException, Query
 
 from app.admin_guard import admin_write_guard
 from app.zprp_public import event_catalog as CAT, event_report as REP, event_rules as R, event_stats as ES, event_store as S
-from app.zprp_public import event_duties as DU, event_ticker as TK
+from app.zprp_public import event_app as AP, event_duties as DU, event_ticker as TK
 
 log = logging.getLogger(__name__)
 
@@ -230,6 +230,102 @@ async def events_feed() -> Dict[str, Any]:
     upcoming = [c for c in sorted(cards, key=R._sort_key)
                 if c["status"] == "scheduled" and _dt(c) and _dt(c).astimezone(R.WARSAW).date() >= today][:8]
     return {"today": todays, "recent": recent, "upcoming": upcoming, "events": [_summary_of(s["full"]) for s in states]}
+
+
+# ---------------------------------------------------------------- kafel w aplikacji BAZA
+# Wszystkie wydarzenia z katalogu trafiają do panelu admina aplikacji; kafel na ekranie
+# głównym widać, gdy wydarzenie jest włączone i „teraz” mieści się w jego oknie.
+
+
+async def _app_admin(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    from app import admin_guard as G
+
+    payload = _payload_of(authorization)
+    allowed, _reason = await G._authorize(G.TIER_ADMIN, "", None, payload)
+    if not allowed:
+        raise HTTPException(403, "Ustawienia wydarzeń zmienia tylko administrator.")
+    return payload
+
+
+@router.get("/events/app")
+async def events_app() -> Dict[str, Any]:
+    """Kafle wydarzeń na ekran główny aplikacji BAZA (włączone i w oknie widoczności)."""
+    now = _now()
+    settings = await S.app_settings()
+    items = []
+    for slug, ev in CAT.EVENTS.items():
+        win = AP.window_for(ev, settings.get(slug))
+        if not AP.visible(win, now):
+            continue
+        st = await _state(slug)
+        items.append(AP.app_item(st["full"], ev, win, now))
+    return {"items": items, "generated_at": now.isoformat()}
+
+
+@router.get("/events/app/settings")
+async def events_app_settings() -> Dict[str, Any]:
+    """Wszystkie wydarzenia katalogu z włącznikiem i oknem (panel admina aplikacji)."""
+    now = _now()
+    settings = await S.app_settings()
+    items = []
+    for slug, ev in CAT.EVENTS.items():
+        s = settings.get(slug)
+        win = AP.window_for(ev, s)
+        items.append({
+            "slug": slug,
+            "name": ev.get("name"),
+            "short_name": ev.get("short_name"),
+            "starts_on": ev.get("starts_on"),
+            "ends_on": ev.get("ends_on"),
+            "accent": ev.get("accent"),
+            "accent2": ev.get("accent2"),
+            "enabled": win["enabled"],
+            "show_from": win["from"].isoformat(),
+            "show_until": win["until"].isoformat(),
+            "default_from": win["default_from"].isoformat(),
+            "default_until": win["default_until"].isoformat(),
+            "custom": win["custom"],
+            "visible_now": AP.visible(win, now),
+            "stage": AP.stage(ev, now),
+            "updated_by": (s or {}).get("updated_by"),
+            "updated_at": (s or {}).get("updated_at").isoformat() if (s or {}).get("updated_at") else None,
+            "url": AP.page_url(slug),
+        })
+    return {"items": items, "now": now.isoformat()}
+
+
+@router.put("/events/app/settings/{slug}")
+async def put_events_app_setting(slug: str, body: Dict[str, Any] = Body(...), who: Dict[str, Any] = Depends(_app_admin)) -> Dict[str, Any]:
+    """Włącznik i okno widoczności kafla. `show_from`/`show_until` = null wraca do okna domyślnego."""
+    ev = CAT.get(slug)
+    if not ev:
+        raise HTTPException(404, "Nie znaleziono wydarzenia")
+
+    def when(key: str) -> Optional[datetime]:
+        raw = body.get(key)
+        if raw in (None, ""):
+            return None
+        dt = R.parse_client_dt(raw)
+        if dt is None:
+            raise HTTPException(400, "Niepoprawna data (oczekiwany format ISO)")
+        return dt
+
+    show_from, show_until = when("show_from"), when("show_until")
+    base = AP.default_window(ev)
+    if (show_from or base["from"]) >= (show_until or base["until"]):
+        raise HTTPException(400, "Koniec widoczności musi być po początku.")
+    await S.put_app_setting(slug, bool(body.get("enabled", True)), show_from, show_until, _actor(who))
+    return await events_app_settings()
+
+
+@router.get("/events/app/{slug}/digest")
+async def events_app_digest(slug: str) -> Dict[str, Any]:
+    """Skrót „co się dziś dzieje” do pełnoekranowego podglądu w aplikacji BAZA."""
+    ev = CAT.get(slug)
+    if not ev:
+        raise HTTPException(404, "Nie znaleziono wydarzenia")
+    st = await _state(slug)
+    return AP.digest(st["full"], ev, _now())
 
 
 @router.get("/events/matches")

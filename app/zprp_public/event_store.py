@@ -74,8 +74,21 @@ portal_event_duty_decisions = Table(
     Column("decided_at", DateTime(timezone=True), nullable=True),
 )
 
+# Kafel wydarzenia na ekranie głównym aplikacji BAZA: włącznik i okno widoczności
+# (brak wiersza = włączone, okno domyślne z `event_app.default_window`).
+portal_event_app = Table(
+    "portal_event_app",
+    metadata,
+    Column("slug", String, primary_key=True),
+    Column("enabled", Boolean, nullable=False, default=True),
+    Column("show_from", DateTime(timezone=True), nullable=True),
+    Column("show_until", DateTime(timezone=True), nullable=True),
+    Column("updated_by", String, nullable=True),
+    Column("updated_at", DateTime(timezone=True), nullable=True),
+)
+
 metadata.create_all(engine, tables=[portal_event_cache, portal_event_overrides, portal_event_ticker,
-                                    portal_event_duty_imports, portal_event_duty_decisions])
+                                    portal_event_duty_imports, portal_event_duty_decisions, portal_event_app])
 
 
 def _loads(raw: Any) -> Any:
@@ -222,3 +235,33 @@ async def put_duty_decision(slug: str, sheet_no: int, match_id: Optional[str], c
     if not clear:
         await database.execute(T.insert().values(slug=slug, sheet_no=sheet_no, match_id=match_id,
                                                  decided_by=(actor or "")[:120] or None, decided_at=datetime.now(timezone.utc)))
+
+
+def _aware(dt: Any) -> Optional[datetime]:
+    if not isinstance(dt, datetime):
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+async def app_settings() -> Dict[str, Dict[str, Any]]:
+    """Ustawienia kafli aplikacji BAZA: slug -> {enabled, show_from, show_until, updated_by, updated_at}."""
+    T = portal_event_app
+    rows = await database.fetch_all(select(T))
+    out: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        r = _row(row)
+        out[r["slug"]] = {
+            "enabled": bool(r.get("enabled", True)),
+            "show_from": _aware(r.get("show_from")),
+            "show_until": _aware(r.get("show_until")),
+            "updated_by": r.get("updated_by"),
+            "updated_at": _aware(r.get("updated_at")),
+        }
+    return out
+
+
+async def put_app_setting(slug: str, enabled: bool, show_from: Optional[datetime], show_until: Optional[datetime], actor: str) -> None:
+    T = portal_event_app
+    await database.execute(delete(T).where(T.c.slug == slug))
+    await database.execute(T.insert().values(slug=slug, enabled=bool(enabled), show_from=show_from, show_until=show_until,
+                                             updated_by=(actor or "")[:120] or None, updated_at=datetime.now(timezone.utc)))
