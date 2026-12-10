@@ -10,6 +10,7 @@ from app.match_market_rules import state_dict
 from .fcm import send_fcm_message
 from .device_policy import dev_pushes_enabled, device_allowed
 from .token_cleanup import invalidate_rejected_fcm_token
+from .reminder_rules import holder_rows_say_dropped, is_match_reminder, reminder_is_for_match, reminder_match_keys
 
 
 logger = logging.getLogger("app.push.scheduler")
@@ -50,6 +51,66 @@ async def _fetch_due(limit: int = 50):
         .limit(limit)
     )
     return await database.fetch_all(stmt)
+
+
+
+async def _reminder_holder_dropped(data_json: dict) -> bool:
+    """Przypomnienie o meczu, którego sędzia już nie prowadzi (giełda, zdjęcie z obsady)."""
+    if not is_match_reminder(data_json):
+        return False
+    match_id, _code = reminder_match_keys(data_json)
+    judge_id = _stripped(data_json.get("judgeId") or data_json.get("judge_id"))
+    if not match_id or not judge_id:
+        return False
+    try:
+        rows = await database.fetch_all(
+            select(province_match_judges.c.active)
+            .where(province_match_judges.c.match_id == match_id)
+            .where(province_match_judges.c.judge_id == judge_id)
+        )
+    except Exception:
+        logger.exception("przypomnienie: nie udało się sprawdzić obsady meczu %s", match_id)
+        return False
+    return holder_rows_say_dropped([{"active": r["active"]} for r in rows])
+
+
+async def cancel_pending_match_reminders(judge_ids, match_id: str, match_code: str = "") -> int:
+    """Kasuje oczekujące przypomnienia tych sędziów o tym meczu. Nigdy nie rzuca.
+
+    Wołane w chwili, gdy sędzia przestaje prowadzić mecz (wymiana na giełdzie,
+    zdjęcie z obsady). Zwraca liczbę skasowanych wierszy.
+    """
+    try:
+        ids = [str(j).strip() for j in (judge_ids or []) if str(j or "").strip()]
+        if not ids:
+            return 0
+        tokens = await database.fetch_all(
+            select(push_tokens.c.installation_id).where(push_tokens.c.judge_id.in_(ids))
+        )
+        installations = sorted({t["installation_id"] for t in tokens if t["installation_id"]})
+        if not installations:
+            return 0
+        rows = await database.fetch_all(
+            select(push_schedules.c.id, push_schedules.c.data_json)
+            .where(push_schedules.c.installation_id.in_(installations))
+            .where(push_schedules.c.status == "pending")
+        )
+        doomed = [
+            int(r["id"]) for r in rows
+            if reminder_is_for_match(state_dict(r["data_json"]), match_id, match_code)
+        ]
+        if not doomed:
+            return 0
+        await database.execute(
+            update(push_schedules)
+            .where(push_schedules.c.id.in_(doomed))
+            .where(push_schedules.c.status == "pending")
+            .values(status="cancelled", last_error="Match no longer held by judge", updated_at=_utc_now())
+        )
+        return len(doomed)
+    except Exception:
+        logger.exception("przypomnienia: nie udało się anulować dla meczu %s", match_id)
+        return 0
 
 
 async def _claim_schedule(schedule_id: int):
@@ -298,6 +359,9 @@ async def run_push_scheduler():
                 body = row["body"]
                 data_json = state_dict(row["data_json"])
                 attempts = int(row["attempts"] or 0) + 1
+                if await _reminder_holder_dropped(data_json):
+                    await _mark_failed(sid, attempts, "Judge no longer holds the match", final=True)
+                    continue
                 if data_json.get("match_start_utc") or data_json.get("type") == "match_reminder":
                     expiry = row["send_at_utc"] + timedelta(minutes=15)
                     if expiry.tzinfo is None:

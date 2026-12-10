@@ -96,8 +96,10 @@ CLIENT_EVENT_KINDS = ("app_background", "screenshot", "resume")
 EVENT_KINDS = CLIENT_EVENT_KINDS + ("time_flag", "device_change", "similarity", "room_code")
 
 #: Pole konfiguracji, którego nie wolno zmieniać, gdy ktoś już zaczął egzamin.
+#: Bez `shuffle_questions`: od 03.12.2026 jest zawsze prawdą (kolejność miesza build_paper), więc egzamin
+#: sprzed tej daty z wartością fałsz blokował każdą edycję, choć nikt tego pola nie ruszał.
 LOCKED_AFTER_START = (
-    "scope", "question_count", "set_mode", "shuffle_answers", "shuffle_questions", "allow_back",
+    "scope", "question_count", "set_mode", "shuffle_answers", "allow_back",
     "time_per_question_s", "time_total_min", "multi_scoring", "pass_percent", "max_attempts", "retake",
     "result_release", "anti", "single_hint_all", "single_hint_ids",
 )

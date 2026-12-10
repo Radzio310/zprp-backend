@@ -1177,6 +1177,9 @@ async def _mark_missing_assignments(province: str, judge_id: str, seen_ids: set[
             .values(missing_runs=missing, active=active, updated_at=_now())
         )
         if not active:
+            from app.push.scheduler import cancel_pending_match_reminders
+
+            await cancel_pending_match_reminders([judge_id], match_id, _str(row["match_code"]))
             await _notify_mentor_pairs(province, match_id)
         match_at = row["match_at"]
         if not active and (match_at is None or match_at > _now()):
