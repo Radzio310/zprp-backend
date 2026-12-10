@@ -182,6 +182,15 @@ async def test_po_starcie_zdajacych_konfiguracja_jest_zablokowana_z_powodem(st):
     assert ok["config"]["reminders_hours"] == [3]
 
 
+async def test_poprawka_wstecz_w_zamknietym_egzaminie_idzie_po_cichu(st):
+    exam, _ = await make(st)
+    await S.start_attempt(st, PLAIN, exam["id"], {}, now=OPEN + timedelta(minutes=1))
+    later = CLOSE + timedelta(days=1)
+    edited, moved = await S.update_exam(st, COMMISSION, exam["id"], {"config": {
+        "mandatory": False, "window_end": (CLOSE - timedelta(hours=1)).isoformat()}}, now=later)
+    assert moved is False and edited["config"]["mandatory"] is False
+
+
 async def test_adresaci_po_odznakach(st):
     exam, _ = await make(st, target={"include_badges": ["Delegaci"]})
     await S.start_attempt(st, DELEGATE, exam["id"], {}, now=OPEN + timedelta(minutes=1))

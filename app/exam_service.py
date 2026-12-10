@@ -489,6 +489,9 @@ async def update_exam(st: Store, who: Who, exam_id: str, body: Mapping[str, Any]
         bank_version=exam["bank_version"], opens_at=X.parse_time(config["window_start"]),
         closes_at=X.parse_time(config["window_end"]), updated_at=now))
     moved = await _sync_events(st, exam, now)
+    # Poprawki wstecz w zamknietym egzaminie ida po cichu - decyzja 10.12.2026.
+    if X.window_closed(config, now):
+        moved = False
     return exam_view(exam, now, full=True), moved
 
 
