@@ -18,10 +18,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import httpx
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response
+import hashlib
+
+from fastapi import APIRouter, Body, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile
 
 from app.admin_guard import admin_write_guard
-from app.zprp_public import event_catalog as CAT, event_rules as R, event_stats as ES, event_store as S
+from app.zprp_public import event_catalog as CAT, event_report as REP, event_rules as R, event_stats as ES, event_store as S
+from app.zprp_public import event_duties as DU, event_ticker as TK
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +38,8 @@ TIMEOUT = httpx.Timeout(20.0, connect=10.0)
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; HandballPortal/1.0)", "Accept": "application/json"}
 CACHE_TTL = 30.0
 RECENT_DAYS = 14
+REPORTS_PER_CYCLE = 12  # protokoły PDF na jeden cykl (pierwsze wypełnienie rozkłada się na kilka cykli)
+TICKER_TTL = 15.0
 
 _built: Dict[str, Dict[str, Any]] = {}  # slug -> {"at", "full", "details", "overrides"}
 _locks: Dict[str, asyncio.Lock] = {}
@@ -70,6 +75,7 @@ async def sync_event(slug: str) -> Dict[str, Any]:
         stored = await S.load(slug)
         old = stored["payload"] or {}
         details: Dict[str, Any] = dict(old.get("details") or {})
+        reports: Dict[str, Any] = dict(old.get("reports") or {})
         now = _now()
         try:
             async with httpx.AsyncClient(timeout=TIMEOUT, headers=HEADERS, follow_redirects=True) as client:
@@ -90,14 +96,51 @@ async def sync_event(slug: str) -> Dict[str, Any]:
                     except (httpx.HTTPError, ValueError) as exc:
                         log.warning("[events] szczegóły %s: %s", m["id"], exc)
                     await asyncio.sleep(0.3)  # grzecznie wobec serwisu EHF
-            await S.save(slug, {"matches": matches, "details": details}, True, None)
+                got = 0
+                for m in matches:
+                    if got >= REPORTS_PER_CYCLE:
+                        break
+                    det = details.get(m["id"])
+                    if not R.report_due(m, det, reports.get(m["id"]), now):
+                        continue
+                    rep = await _fetch_report(client, m, det["report_pdf"])
+                    if rep is not None:
+                        reports[m["id"]] = rep
+                        got += 1
+                    await asyncio.sleep(0.3)
+            changes = R.track_changes(old.get("matches") or [], matches, old.get("changes") or {}, now)
+            await S.save(slug, {"matches": matches, "details": details, "reports": reports, "changes": changes}, True, None)
             invalidate(slug)
-            return {"ok": True, "matches": len(matches), "details": fetched, "hot": R.hot(matches, now)}
+            return {"ok": True, "matches": len(matches), "details": fetched, "reports": got, "hot": R.hot(matches, now)}
         except Exception as exc:  # noqa: BLE001 - awaria źródła nie może zabić portalu
             log.warning("[events] synchronizacja %s nieudana: %s", slug, exc)
             await S.save(slug, None, False, "Źródło EHF chwilowo niedostępne - pokazujemy ostatnie dane.")
             invalidate(slug)
             return {"ok": False, "error": str(exc)[:300], "hot": R.hot(old.get("matches") or [], now)}
+
+
+def _pdf_text(data: bytes) -> str:
+    import pymupdf as fitz  # import w środku jak w protocol_convert
+
+    with fitz.open(stream=data, filetype="pdf") as doc:
+        return "\n".join(page.get_text() for page in doc)
+
+
+async def _fetch_report(client: httpx.AsyncClient, m: Dict[str, Any], url: str) -> Optional[Dict[str, Any]]:
+    """Protokół PDF spod linku EHF: numer z nagłówka sprawdzony z ID i drużynami, stolik, oficjele."""
+    try:
+        resp = await client.get(url, headers={"Accept": "application/pdf,*/*"})
+        resp.raise_for_status()
+        if not resp.content.startswith(b"%PDF"):
+            return None
+        text = await asyncio.to_thread(_pdf_text, resp.content)
+    except Exception as exc:  # noqa: BLE001 - zły PDF nie psuje synchronizacji
+        log.warning("[events] protokół %s: %s", m["id"], exc)
+        return None
+    number, _label, _ok = R.number_info(m, None)
+    expected = {side: {"nation": (m.get(side) or {}).get("nation"), "name": (m.get(side) or {}).get("name")}
+                for side in ("home", "away") if (m.get(side) or {}).get("nation")}
+    return REP.parse(text, number, expected or None, url, _now().isoformat())
 
 
 def _active_slugs(today) -> List[str]:
@@ -142,7 +185,8 @@ async def _state(slug: str) -> Dict[str, Any]:
     overrides = await S.overrides(slug)
     payload = stored["payload"] or {}
     full = R.build_event(ev, payload, overrides, _now(), stored["state"])
-    hit = {"at": time.monotonic(), "full": full, "details": payload.get("details") or {}, "overrides": overrides}
+    hit = {"at": time.monotonic(), "full": full, "details": payload.get("details") or {}, "overrides": overrides,
+           "payload": payload, "source_state": stored["state"]}
     _built[slug] = hit
     return hit
 
@@ -219,10 +263,61 @@ async def event_match(match_id: str) -> Dict[str, Any]:
     if not ev:
         raise HTTPException(404, "Nie znaleziono meczu")
     s = await _state(slug)
-    out = R.match_detail(ev, s["full"], s["details"], s["overrides"], match_id)
+    out = R.match_detail(ev, s["full"], s["details"], s["overrides"], match_id, s.get("payload"), s.get("source_state"))
     if out is None:
         raise HTTPException(404, "Nie znaleziono meczu")
     return out
+
+
+_tickers: Dict[str, Dict[str, Any]] = {}  # match_id -> {"at", "data"}
+_ticker_locks: Dict[str, asyncio.Lock] = {}
+
+
+@router.get("/events/match/{match_id}/ticker")
+async def event_ticker(match_id: str) -> Dict[str, Any]:
+    """Oś zdarzeń z relacji EHF: na żywo co ≤15 s (pamięć procesu), po meczu z bazy."""
+    parsed = R.parse_match_id(match_id)
+    ev = CAT.get(parsed[0]) if parsed else None
+    if not ev:
+        raise HTTPException(404, "Nie znaleziono meczu")
+    s = await _state(parsed[0])
+    card = next((c for c in s["full"]["matches"] if c["match_id"] == match_id), None)
+    if card is None:
+        raise HTTPException(404, "Nie znaleziono meczu")
+    src_id = parsed[1]
+    if card["status"] == "scheduled":
+        ko = R._parse_dt(card.get("scheduled_at"))
+        if ko is None or ko - _now() > timedelta(minutes=20):
+            return TK.empty(src_id, _now().isoformat())
+    hit = _tickers.get(match_id)
+    if hit and time.monotonic() - hit["at"] < TICKER_TTL:
+        return hit["data"]
+    lock = _ticker_locks.setdefault(match_id, asyncio.Lock())
+    async with lock:
+        hit = _tickers.get(match_id)
+        if hit and time.monotonic() - hit["at"] < TICKER_TTL:
+            return hit["data"]
+        if card["status"] == "finished":
+            stored = await S.ticker(match_id)
+            if stored and stored.get("state") == "finished":
+                _tickers[match_id] = {"at": time.monotonic() + 3600, "data": stored}
+                return stored
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT, headers={**HEADERS, "Origin": "https://ticker.ehf.eu",
+                                                                   "Referer": TK.TICKER_WEB.format(id=src_id)}) as client:
+                resp = await client.post(TK.TICKER_DATA, data={"matchID": src_id, "shortKeys": "false", "GetBase": "true"})
+                resp.raise_for_status()
+                data = TK.parse(resp.json(), src_id, _now().isoformat())
+        except Exception as exc:  # noqa: BLE001 - relacja jest dodatkiem, nie może wywrócić karty meczu
+            log.warning("[events] relacja %s: %s", src_id, exc)
+            if hit:
+                return hit["data"]
+            stored = await S.ticker(match_id)
+            return stored or TK.empty(src_id, _now().isoformat())
+        if data.get("state") == "finished" and data.get("events"):
+            await S.put_ticker(parsed[0], match_id, data)
+        _tickers[match_id] = {"at": time.monotonic(), "data": data}
+        return data
 
 
 @router.get("/events/{slug}/calendar.ics")
@@ -291,3 +386,103 @@ async def force_sync(slug: str) -> Dict[str, Any]:
     if not CAT.get(slug):
         raise HTTPException(404, "Nie znaleziono wydarzenia")
     return await sync_event(slug)
+
+
+# ---------------------------------------------------------------- obsada stolikowa (PRYWATNE)
+# Nigdy w widoku publicznym: pełna tablica tylko dla admina (zawsze ścisła kontrola tokenu i listy adminów,
+# niezależnie od ADMIN_WRITE_STRICT), a zalogowana osoba widzi wyłącznie własne pozycje.
+
+DUTY_MAX_BYTES = 2 * 1024 * 1024
+
+
+def _payload_of(authorization: Optional[str]) -> Dict[str, Any]:
+    from app import admin_guard as G
+
+    payload, reason = G.decode_token(G.bearer_token(authorization))
+    if payload is None:
+        raise HTTPException(401, "Zaloguj się, żeby zobaczyć obsadę.")
+    return payload
+
+
+async def _duty_admin(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    from app import admin_guard as G
+
+    payload = _payload_of(authorization)
+    allowed, _reason = await G._authorize(G.TIER_ADMIN, "", None, payload)
+    if not allowed:
+        raise HTTPException(403, "Obsadę stolikową widzi tylko administrator.")
+    return payload
+
+
+def _actor(payload: Dict[str, Any]) -> str:
+    return str(payload.get("display_name") or payload.get("sub") or "admin").split("|")[0].strip()
+
+
+async def _duty_board(slug: str, only_name: Optional[str] = None) -> Dict[str, Any]:
+    ev = CAT.get(slug)
+    if not ev:
+        raise HTTPException(404, "Nie znaleziono wydarzenia")
+    s = await _state(slug)
+    payload = s.get("payload") or {}
+    meta, rows, imports = await S.duty_latest(slug)
+    decisions = await S.duty_decisions(slug)
+    raw = {R.match_id(slug, m["id"]): m for m in payload.get("matches") or []}
+    reports = {R.match_id(slug, k): v for k, v in (payload.get("reports") or {}).items()}
+    items = DU.board(rows, s["full"]["matches"], raw, decisions, reports)
+    if only_name is not None:
+        return {"name": only_name.split("|")[0].strip() or None, "items": DU.mine(items, only_name)}
+    return {"import": meta, "imports": imports, "items": items,
+            "conflicts": sum(1 for it in items if it["status"] in ("conflict", "unmatched"))}
+
+
+@router.post("/events/{slug}/duties/import")
+async def duties_import(slug: str, file: UploadFile = File(...), who: Dict[str, Any] = Depends(_duty_admin)) -> Dict[str, Any]:
+    ev = CAT.get(slug)
+    if not ev:
+        raise HTTPException(404, "Nie znaleziono wydarzenia")
+    data = await file.read(DUTY_MAX_BYTES + 1)
+    if not data:
+        raise HTTPException(400, "Plik jest pusty.")
+    if len(data) > DUTY_MAX_BYTES:
+        raise HTTPException(413, "Plik jest za duży (do 2 MB).")
+    try:
+        rows = DU.parse_rows(DU.read_table(data, file.filename or ""), int(ev["starts_on"][:4]))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - zepsuty plik to komunikat, nie 500
+        log.warning("[events] import obsady: %s", exc)
+        raise HTTPException(400, "Nie umiem odczytać tego pliku. Wgraj arkusz .xlsx albo .csv.") from exc
+    if not rows:
+        raise HTTPException(400, "W arkuszu nie ma żadnej obsady.")
+    created = await S.put_duty_import(slug, file.filename or "", hashlib.sha256(data).hexdigest(), rows, _actor(who))
+    out = await _duty_board(slug)
+    out["created"] = created
+    return out
+
+
+@router.get("/events/{slug}/duties")
+async def duties_get(slug: str, _who: Dict[str, Any] = Depends(_duty_admin)) -> Dict[str, Any]:
+    return await _duty_board(slug)
+
+
+@router.put("/events/{slug}/duties/decision")
+async def duties_decide(slug: str, body: Dict[str, Any] = Body(...), who: Dict[str, Any] = Depends(_duty_admin)) -> Dict[str, Any]:
+    """Decyzja koordynatora: {sheet_no, match_id} wiąże pozycję arkusza z meczem; match_id null usuwa decyzję."""
+    if not CAT.get(slug):
+        raise HTTPException(404, "Nie znaleziono wydarzenia")
+    no = DU._int(body.get("sheet_no"))
+    if no is None:
+        raise HTTPException(400, "Brak numeru z arkusza.")
+    mid = body.get("match_id")
+    if mid is not None:
+        parsed = R.parse_match_id(mid)
+        if not parsed or parsed[0] != slug:
+            raise HTTPException(400, "To nie jest mecz tego wydarzenia.")
+    await S.put_duty_decision(slug, no, mid, mid is None, _actor(who))
+    return await _duty_board(slug)
+
+
+@router.get("/events/{slug}/duties/mine")
+async def duties_mine(slug: str, authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    payload = _payload_of(authorization)
+    return await _duty_board(slug, str(payload.get("display_name") or ""))

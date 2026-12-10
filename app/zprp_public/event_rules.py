@@ -20,6 +20,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from app.zprp_public import event_catalog as CAT, event_stats as ES
+from app.zprp_public.event_report import VERSION as REPORT_VERSION
 
 WARSAW = ZoneInfo("Europe/Warsaw")
 ID_PREFIX = "ev-"
@@ -134,7 +135,9 @@ def trim_details(raw: Dict[str, Any], fetched_at: Optional[str] = None) -> Dict[
     md = md if isinstance(md, dict) else {}
     det = md.get("details") if isinstance(md.get("details"), dict) else {}
     st = md.get("statistics") if isinstance(md.get("statistics"), dict) else {}
-    home, away = _stats(st.get("homeStatistics")), _stats(st.get("guestStatistics"))
+    played = bool(st.get("isLive") or st.get("isAfterMatch") or det.get("isFinished"))
+    # Przed meczem EHF oddaje same zera - to nie są statystyki (brak danych = null, nie 0).
+    home, away = (_stats(st.get("homeStatistics")), _stats(st.get("guestStatistics"))) if played else (None, None)
     lu_home, lu_away = ES.trim_lineup(det.get("homeTeam")), ES.trim_lineup(det.get("guestTeam"))
     return {
         "version": ES.DETAILS_VERSION,
@@ -296,7 +299,16 @@ def _score(m: Dict[str, Any], det: Optional[Dict[str, Any]], side: str, key: str
     return from_det if from_det is not None else m[side].get(key)
 
 
-def build_card(ev: Dict[str, Any], m: Dict[str, Any], det: Optional[Dict[str, Any]], ov: Optional[Dict[str, Any]], now: datetime) -> Dict[str, Any]:
+def number_info(m: Dict[str, Any], rep: Optional[Dict[str, Any]]) -> Tuple[Optional[int], Optional[str], bool]:
+    """Numer meczu: z nagłówka protokołu (potwierdzony); bez protokołu - końcówka ID EHF jako niepotwierdzony."""
+    if rep and rep.get("number"):
+        return _int(rep["number"]), str(rep["number"]), bool(rep.get("confirmed"))
+    tail = re.sub(r"\D", "", str(m.get("id") or ""))[-3:]
+    return (_int(tail), tail, False) if tail else (None, None, False)
+
+
+def build_card(ev: Dict[str, Any], m: Dict[str, Any], det: Optional[Dict[str, Any]], ov: Optional[Dict[str, Any]], now: datetime,
+               rep: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     ov = ov or {}
     phase, phase_label = phase_of(m)
     group = m.get("group") or None
@@ -322,7 +334,7 @@ def build_card(ev: Dict[str, Any], m: Dict[str, Any], det: Optional[Dict[str, An
     else:
         comp_name = f"{ev['short_name']} · {phase_label}"
     referees = ov.get("referees") if ov.get("referees") else (det or {}).get("referees") or []
-    number = _int(str(m["id"])[-3:])
+    number, number_label, number_confirmed = number_info(m, rep)
     return {
         "match_id": match_id(ev["slug"], m["id"]),
         "competition_id": f"ev-{ev['slug']}",
@@ -348,6 +360,9 @@ def build_card(ev: Dict[str, Any], m: Dict[str, Any], det: Optional[Dict[str, An
         "home_team_id": None, "away_team_id": None,
         "venue_key": venue_key,
         "match_number": number,
+        "number_label": number_label,
+        "number_confirmed": number_confirmed,
+        "ehf_id": str(m["id"]),
         "spectators": m.get("spectators") or (det or {}).get("spectators"),
         "referees": [p["name"] for p in referees],
         "note": ov.get("note"),
@@ -364,13 +379,15 @@ def _sort_key(card: Dict[str, Any]) -> Tuple[str, int]:
 
 
 def build_cards(ev: Dict[str, Any], matches: List[Dict[str, Any]], details: Dict[str, Dict[str, Any]],
-                overrides: Dict[str, Dict[str, Any]], now: datetime) -> List[Dict[str, Any]]:
+                overrides: Dict[str, Dict[str, Any]], now: datetime,
+                reports: Optional[Dict[str, Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     cards = []
+    reports = reports or {}
     for m in matches:
         ov = overrides.get(match_id(ev["slug"], m["id"])) or {}
         if ov.get("hidden"):
             continue
-        cards.append(build_card(ev, m, details.get(m["id"]), ov, now))
+        cards.append(build_card(ev, m, details.get(m["id"]), ov, now, reports.get(m["id"])))
     return sorted(cards, key=_sort_key)
 
 
@@ -709,7 +726,7 @@ def build_event(ev: Dict[str, Any], payload: Dict[str, Any], overrides: Dict[str
     """Pełny widok wydarzenia (`GET /events/{slug}`) z zapisanej synchronizacji."""
     matches = (payload or {}).get("matches") or []
     details = (payload or {}).get("details") or {}
-    cards = build_cards(ev, matches, details, overrides, now)
+    cards = build_cards(ev, matches, details, overrides, now, (payload or {}).get("reports") or {})
     groups = build_groups(ev, cards)
     state = source_state or {}
     full = summary(ev, cards, now)
@@ -731,23 +748,51 @@ def build_event(ev: Dict[str, Any], payload: Dict[str, Any], overrides: Dict[str
     return full
 
 
+def _report_view(rep: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not rep:
+        return None
+    return {k: rep.get(k) for k in ("number", "confirmed", "final", "start_time", "finish_time", "spectators", "timeouts",
+                                     "seven_m", "player_of_match", "table", "observer", "supervisor", "url", "fetched_at",
+                                     "mismatch")}
+
+
 def match_detail(ev: Dict[str, Any], full: Dict[str, Any], details: Dict[str, Dict[str, Any]],
-                 overrides: Dict[str, Dict[str, Any]], mid: str) -> Optional[Dict[str, Any]]:
+                 overrides: Dict[str, Dict[str, Any]], mid: str, payload: Optional[Dict[str, Any]] = None,
+                 source_state: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     card = next((c for c in full["matches"] if c["match_id"] == mid), None)
     if card is None:
         return None
-    det = details.get(parse_match_id(mid)[1]) or {}
+    payload = payload or {}
+    src_id = parse_match_id(mid)[1]
+    det = details.get(src_id) or {}
+    rep = (payload.get("reports") or {}).get(src_id)
     ov = overrides.get(mid) or {}
     venue = next((v for v in ev.get("venues", []) if v["key"] == card.get("venue_key")), None)
+    state = card["status"] if card["status"] in ("live", "finished") else "scheduled"
+    official = card.get("official_url")
+    ticker_url = f"https://ticker.ehf.eu/v3/{src_id}"
+    sources = [
+        {"key": "schedule", "label": "Terminarz EHF", "url": official, "fetched_at": (source_state or {}).get("synced_at"),
+         "ok": bool((source_state or {}).get("ok", True))},
+        {"key": "details", "label": "Szczegóły meczu EHF", "url": official, "fetched_at": det.get("fetched_at"), "ok": bool(det)},
+        {"key": "report", "label": "Protokół meczu (PDF)", "url": (rep or {}).get("url") or det.get("report_pdf"),
+         "fetched_at": (rep or {}).get("fetched_at"), "ok": bool(rep)},
+        {"key": "ticker", "label": "Relacja EHF na żywo", "url": ticker_url, "fetched_at": None, "ok": state != "scheduled"},
+    ]
     return {
         "match": card,
+        "state": state,
         "referees": ov.get("referees") or det.get("referees") or [],
         "delegates": det.get("delegates") or [],
-        "stats": det.get("stats"),
+        "stats": det.get("stats") if state != "scheduled" else None,
         "lineups": det.get("lineups"),
-        "leaders": ES.match_leaders(det.get("lineups") or {}) if det.get("lineups") else None,
+        "leaders": ES.match_leaders(det.get("lineups") or {}) if det.get("lineups") and state != "scheduled" else None,
         "links": {"report_pdf": det.get("report_pdf"), "statistics_pdf": det.get("statistics_pdf"),
-                  "play_by_play": det.get("play_by_play"), "official": card.get("official_url")},
+                  "play_by_play": det.get("play_by_play"), "official": official, "ticker": ticker_url},
+        "report": _report_view(rep),
+        "sources": sources,
+        "changes": (payload.get("changes") or {}).get(src_id) or [],
+        "ticker_available": state != "scheduled",
         "venue": venue,
         "tv": ev.get("tv", []),
     }
@@ -774,7 +819,64 @@ def details_due(m: Dict[str, Any], det: Optional[Dict[str, Any]], now: datetime)
     if ko <= now + timedelta(hours=48) and m.get("home", {}).get("nation"):
         # Najbliższe dwa dni: obsady ogłaszane z wyprzedzeniem - co godzinę.
         return fetched is None or now - fetched > timedelta(hours=1)
+    if det is None:
+        return True  # raz dla każdego meczu: link do protokołu (numer meczu) i obsada, gdy już jest
     return False
+
+
+REPORT_PRE_TTL = timedelta(hours=12)
+
+
+def report_due(m: Dict[str, Any], det: Optional[Dict[str, Any]], rep: Optional[Dict[str, Any]], now: datetime) -> bool:
+    """Czy pobrać protokół PDF: brak zapisu, starsza wersja, mecz po końcu bez protokołu końcowego,
+    a przed meczem niepotwierdzony numer - co 12 h (EHF poprawia nagłówki)."""
+    if not (det or {}).get("report_pdf"):
+        return False
+    if not rep or (_int(rep.get("version")) or 0) < REPORT_VERSION:
+        return True
+    if rep.get("url") != det.get("report_pdf"):
+        return True  # zmienił się link (np. nowa wersja protokołu)
+    over = bool(det.get("finished") or det.get("after_match") or m.get("finished"))
+    if over and not rep.get("final"):
+        fetched = _parse_dt(rep.get("fetched_at"))
+        return fetched is None or now - fetched > timedelta(minutes=10)
+    if not over and not rep.get("confirmed"):
+        fetched = _parse_dt(rep.get("fetched_at"))
+        return fetched is None or now - fetched > REPORT_PRE_TTL
+    return False
+
+
+def _slot(side: Dict[str, Any]) -> Optional[str]:
+    return (side or {}).get("nation") or (side or {}).get("name")
+
+
+def track_changes(old: List[Dict[str, Any]], new: List[Dict[str, Any]], changes: Dict[str, List[Dict[str, Any]]],
+                  now: datetime) -> Dict[str, List[Dict[str, Any]]]:
+    """Historia zmian terminu, hali i obsadzenia miejsc w parze (ten sam mecz = ten sam ID EHF, bez duplikatów)."""
+    prev = {m["id"]: m for m in old or []}
+    out = {k: list(v) for k, v in (changes or {}).items()}
+    for m in new:
+        p = prev.get(m["id"])
+        if not p:
+            continue
+        diffs = []
+        ko_old, ko_new = kickoff(p), kickoff(m)
+        when_old = ko_old.isoformat() if ko_old and p.get("has_time") else (ko_old.date().isoformat() if ko_old else None)
+        when_new = ko_new.isoformat() if ko_new and m.get("has_time") else (ko_new.date().isoformat() if ko_new else None)
+        if when_old != when_new:
+            diffs.append(("scheduled_at", when_old, when_new))
+        if (p.get("hall") or None) != (m.get("hall") or None):
+            diffs.append(("hall", p.get("hall"), m.get("hall")))
+        for side in ("home", "away"):
+            a, b = _slot(p.get(side)), _slot(m.get(side))
+            if a != b and b:
+                diffs.append((side, a, b))
+        if diffs:
+            hist = out.setdefault(m["id"], [])
+            for field, a, b in diffs:
+                hist.append({"at": now.isoformat(), "field": field, "from": a, "to": b})
+            out[m["id"]] = hist[-20:]
+    return out
 
 
 def hot(matches: List[Dict[str, Any]], now: datetime) -> bool:

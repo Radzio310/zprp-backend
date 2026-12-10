@@ -195,7 +195,8 @@ def test_details_due_windows():
     assert R.details_due(m, None, NOW) is True  # w ciągu 48 h, obsady
     assert R.details_due(m, {"fetched_at": "2026-12-09T20:00:00+00:00"}, NOW) is False
     far = next(x for x in _matches() if x["id"] == "202612010101060")  # 16.12
-    assert R.details_due(far, None, NOW) is False
+    assert R.details_due(far, None, NOW) is True  # raz: link do protokołu (numer meczu)
+    assert R.details_due(far, {"fetched_at": "2026-12-09T20:00:00+00:00", "version": 2}, NOW) is False
     done = next(x for x in _matches() if x["id"] == "202612010101001")
     assert R.details_due(done, None, NOW) is True
     assert R.details_due(done, {"fetched_at": "2026-12-09T10:00:00+00:00", "version": 2}, NOW) is False
