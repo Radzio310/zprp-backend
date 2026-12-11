@@ -67,6 +67,14 @@ def test_running_match_is_live_and_future_has_no_score():
     assert future["status"] == "scheduled" and future["score_home"] is None and future["halftime_home"] is None
 
 
+def test_live_first_half_has_no_halftime_zero_zero():
+    ev = {"slug": "euro2026k", "short_name": "EHF EURO 2026", "accent": "#000", "accent2": "#111", "venues": [], "city_venue": {}}
+    m = {"id": "202612010101051", "home": {"nation": "NED"}, "away": {"nation": "FRA"}, "group": "II", "has_time": True}
+    ov = {"status": "live", "score_home": 8, "score_away": 13, "halftime_home": 0, "halftime_away": 0}
+    c = R.build_card(ev, m, None, ov, datetime(2026, 12, 11, 20, 50, tzinfo=ZoneInfo("UTC")))
+    assert c["score_home"] == 8 and c["halftime_home"] is None and c["halftime_away"] is None
+
+
 @pytest.mark.parametrize("raw,expected", [
     ("W.M61", "Zwycięzca meczu 61"),
     ("L.M62", "Przegrany meczu 62"),

@@ -322,6 +322,9 @@ def build_card(ev: Dict[str, Any], m: Dict[str, Any], det: Optional[Dict[str, An
         sh = sa = hh = ha = None
     elif sh is None or sa is None:
         hh = ha = None
+    elif status == "live" and hh == 0 and ha == 0:
+        # EHF w pierwszej połowie podaje „do przerwy 0:0” - to brak wyniku, nie wynik.
+        hh = ha = None
     ko = _parse_dt(ov["scheduled_at"]) if ov.get("scheduled_at") else kickoff(m)
     time_tbd = not m.get("has_time") and not ov.get("scheduled_at")
     venue_key = ev.get("city_venue", {}).get(str(m.get("city") or ""))
