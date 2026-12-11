@@ -454,3 +454,43 @@ def test_start_w_podgladzie_osoby_i_statystykach_admina_a_wiersz_bez_zgody_nic_n
     assert by[B]["start"] is None and by[B]["opted_in"] is False and by[B]["first_seen_at"]
     assert listing["summary"]["opted_in"] == 1 and listing["since_order"] == [A, B]  # bez startu na końcu
     assert pa["start"]["solved_at_join"] == 12 and pb["start"] is None and pb["first_seen_at"]
+
+
+def test_szturchnij_wyscigu_tylko_admin_tekst_dla_kazdego_i_limit(env):
+    calls = []
+
+    async def fake_push(j, text):
+        calls.append((j, text["title"]))
+        return j == A
+
+    env.mp.setattr(env.race, "_race_push", fake_push)
+
+    async def go():
+        await join(env, A)
+        await join(env, B)
+        await stats(env, A, 9, 3)
+        await stats(env, B, 12, 0)
+        judge = await denied(env.race.race_nudge_options(Response(), tone="auto", real=await actor(env, A)))
+        admin = await actor(env, ADMIN)
+        opts = await env.race.race_nudge_options(Response(), tone="stage", real=admin)
+        bad = await denied(env.race.race_nudge_send(env.race.RaceNudgeBody(group="nope"), Response(), real=admin))
+        sent = await env.race.race_nudge_send(env.race.RaceNudgeBody(group="not_full", tone="stage", key="k1"), Response(), real=admin)
+        again = await env.race.race_nudge_send(env.race.RaceNudgeBody(group="not_full", tone="stage", key="k1"), Response(), real=admin)
+        limit = await denied(env.race.race_nudge_send(env.race.RaceNudgeBody(group="all", key="k2"), Response(), real=admin))
+        after = await env.race.race_nudge_options(Response(), tone="auto", real=admin)
+        me = await env.race.race_me(Response(), real=admin)
+        return judge, opts, bad, sent, again, limit, after, me
+
+    judge, opts, bad, sent, again, limit, after, me = env.run(go)
+    assert judge[:2] == (403, "ADMIN_ONLY")
+    groups = {g["key"]: g["count"] for g in opts["groups"]}
+    assert groups == {"all": 2, "not_full": 1, "inactive": 2, "manual": None}
+    people = {p["judge_id"]: p for p in opts["people"]}
+    assert people[A]["preview"]["title"] == "Brakuje Ci 1 klipu do etapu „10 klipów”"
+    assert people[B]["full"] is True and people[B]["preview"]["kind"] == "full"
+    assert bad[:2] == (422, "BAD_GROUP")
+    assert (sent["sent"], sent["pushed"], sent["skipped"]) == (1, 1, [])
+    assert again == sent and len(calls) == 1 and calls[0][0] == A
+    assert limit[:2] == (429, "NUDGE_DAY_LIMIT")
+    assert after["sent_today"] is True and {p["judge_id"]: p["nudged_today"] for p in after["people"]} == {A: True, B: False}
+    assert me["can_nudge"] is True

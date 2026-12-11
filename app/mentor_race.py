@@ -22,6 +22,7 @@ from sqlalchemy import func, select, update
 
 from app import mentor_bastion as MB
 from app import mentor_panel_core as C
+from app import mentor_race_nudge_rules as NR
 from app import mentor_race_rules as RR
 from app.db import (
     mentor_bastion_connections,
@@ -297,6 +298,7 @@ async def _me(real: Actor) -> Dict[str, Any]:
         "week": dict(zip(("start", "end"), (d.isoformat() for d in RR.week_bounds(today)))),
         "ranks": None, "participants": None, "province": mine["province"],
         "start": _start(mine, route) if member and member.get("opted_in") else None,
+        "can_nudge": bool(real.is_admin),
     }
     if out["opted_in"]:
         field = await _field(today)
@@ -723,3 +725,141 @@ async def race_admin_person(judge_id: str, response: Response, real: Actor = Dep
             "badges": RR.badges(st["solved"], rec, max(lib_total, st["solved"] + st["todo"]), st["accuracy"]),
             "event_kinds": kinds, "days_30": dict(sorted(per_day.items())), "events": events, "answers": answers,
             "reminders_log": reminders}
+
+
+# ─── Szturchnij wyścigu (11.12.2026, tylko administrator) ───────────────────
+
+
+def _nudge_rule(exc: NR.NudgeRuleError) -> Exception:
+    return C.err(exc.status, exc.code, exc.message)
+
+
+async def _nudge_people(today: dt.date) -> List[Dict[str, Any]]:
+    """Uczestnicy z tym, czego potrzebuje tekst szturchnięcia: etap, seria, sprint (miejsce i brak do podium), dziś."""
+    field = await _field(today)
+    lib_total = await _lib_total()
+    week_rows = _board_rows("week", field, "", lib_total, today)
+    third = week_rows[2]["value"] if len(week_rows) >= 3 else None
+    day = today
+    nudged = {str(r["judge_id"]) for r in await C.rows(select(RM.c.judge_id).where(RM.c.day == day, RM.c.kind == NR.KIND))}
+    out: List[Dict[str, Any]] = []
+    for j, st in field.items():
+        rec = st["rec"]
+        route = RR.stages(max(lib_total, st["solved"] + st["todo"]))
+        nxt = RR.next_stage(st["solved"], route)
+        row = RR.place_of(week_rows, j)
+        week = rec["week"]
+        out.append({
+            "judge_id": j, "name": st["name"], "photo_url": st["photo_url"], "province": st["province"], "known": st["known"],
+            "solved": st["solved"], "todo": st["todo"], "total": st["solved"] + st["todo"], "week": week,
+            "week_place": row["place"] if row else None, "week_gap": (third - week + 1) if third is not None and week < third else None,
+            "streak": rec["day_streak"]["current"], "active_today": rec["today"] > 0,
+            "next_missing": nxt["missing"] if nxt else None, "next_label": nxt["label"] if nxt else None,
+            "nudged_today": j in nudged,
+        })
+    out.sort(key=lambda p: (-p["solved"], p["name"]))
+    return out
+
+
+async def _nudge_sent_today(sender: str, today: dt.date) -> Optional[Dict[str, Any]]:
+    start = dt.datetime.combine(today, dt.time.min, tzinfo=RR.WARSAW).astimezone(dt.timezone.utc)
+    row = await C.one(select(EV).where(EV.c.judge_id == sender, EV.c.kind == NR.SENT_EVENT, EV.c.ts >= start)
+                      .order_by(EV.c.ts.desc()).limit(1))
+    if not row:
+        return None
+    data = json.loads(row["payload"]) if row.get("payload") else {}
+    return {"at": MB._iso(row["ts"]), **data}
+
+
+@router.get("/bastion/race/nudge")
+async def race_nudge_options(response: Response, tone: str = Query("auto", max_length=12), real: Actor = Depends(base_actor)):
+    """Szturchnij wyścigu (tylko administrator): `{tones, groups:[{key,label,count}], people:[{judge_id,name,photo_url,
+    province,solved,total,week,full,inactive,nudged_today,preview:{kind,title,body}}], sent_today, last, manual_max}`.
+    `preview` = zdanie, które ta osoba dostanie przy wybranym tonie."""
+    response.headers["Cache-Control"] = "no-store"
+    _need_enabled()
+    _need_admin(real)
+    try:
+        NR.check_tone(tone)
+    except NR.NudgeRuleError as exc:
+        raise _nudge_rule(exc) from exc
+    today = _today()
+    me = str(real.judge_id)
+    people = await _nudge_people(today)
+    left = NR.days_left(today)
+    group_counts = NR.counts(people, me)
+    last = await _nudge_sent_today(me, today)
+    return {
+        "tones": [{"key": k, "label": NR.TONE_LABELS[k]} for k in NR.TONES],
+        "groups": [{"key": g, "label": NR.GROUP_LABELS[g], "count": group_counts.get(g)} for g in NR.GROUPS],
+        "people": [{"judge_id": p["judge_id"], "name": p["name"], "photo_url": p["photo_url"], "province": p["province"],
+                    "solved": p["solved"], "total": p["total"], "week": p["week"], "full": NR.is_full(p),
+                    "inactive": NR.is_inactive(p), "nudged_today": p["nudged_today"], "preview": NR.text_for(p, tone, left)}
+                   for p in people if p["judge_id"] != me],
+        "sent_today": last is not None, "last": last, "manual_max": NR.MANUAL_MAX,
+    }
+
+
+class RaceNudgeBody(BaseModel):
+    group: str = Field(..., max_length=12)
+    tone: str = Field("auto", max_length=12)
+    ids: List[str] = Field(default_factory=list, max_length=NR.MANUAL_MAX)
+    key: Optional[str] = Field(None, max_length=64)
+
+
+async def _race_push(judge_id: str, text: Dict[str, str]) -> bool:
+    try:
+        from app.mentor_race_watch import PREFERENCE_KEY
+        from app.push.push import send_push_to_judges_report
+
+        report = await send_push_to_judges_report([judge_id], text["title"], text["body"], NR.push_data(),
+                                                  app_variant="baza", preference_key=PREFERENCE_KEY)
+        return bool((report or {}).get("acceptedJudges"))
+    except Exception:  # noqa: BLE001 - push to grzeczność
+        logger.warning("wyścig: push szturchnięcia nieudany", exc_info=True)
+        return False
+
+
+@router.post("/bastion/race/nudge")
+async def race_nudge_send(body: RaceNudgeBody, response: Response, real: Actor = Depends(base_actor)):
+    """Wysyłka (tylko administrator, raz na dobę): każdemu odbiorcy jego zdanie i push. Odbiorca najwyżej jedno
+    szturchnięcie wyścigu na dobę. Ten sam `key` drugi raz zwraca pierwszy wynik bez ponownej wysyłki.
+    `{sent, pushed, skipped:[{judge_id, reason}], at}`."""
+    response.headers["Cache-Control"] = "no-store"
+    _need_enabled()
+    _need_admin(real)
+    today, now, me = _today(), C.now(), str(real.judge_id)
+    last = await _nudge_sent_today(me, today)
+    if last is not None:
+        if body.key and last.get("key") == body.key:
+            return {k: last.get(k) for k in ("sent", "pushed", "skipped", "at")}
+        raise C.err(429, "NUDGE_DAY_LIMIT", NR.MSG_DAY_LIMIT)
+    try:
+        tone = NR.check_tone(body.tone)
+        people = await _nudge_people(today)
+        ids = NR.recipients(people, body.group, body.ids, me)
+    except NR.NudgeRuleError as exc:
+        raise _nudge_rule(exc) from exc
+    by_id = {p["judge_id"]: p for p in people}
+    left = NR.days_left(today)
+    sent, pushed, skipped = 0, 0, []
+    todo: List[tuple] = []
+    for j in ids:
+        p = by_id[j]
+        if p["nudged_today"]:
+            skipped.append({"judge_id": j, "reason": "already_today"})
+            continue
+        todo.append((j, NR.text_for(p, tone, left)))
+    result = {"sent": len(todo), "pushed": 0, "skipped": skipped, "at": MB._iso(now)}
+    # Ślad wysyłki najpierw: limit dzienny trzyma nawet przy przerwanej wysyłce.
+    await record_event(me, NR.SENT_EVENT, None, {"key": body.key, "group": body.group, "tone": tone, **result}, ts=now)
+    for j, text in todo:
+        ok = await _race_push(j, text)
+        pushed += 1 if ok else 0
+        sent += 1
+        await C.database.execute(RM.insert().values(judge_id=j, sent_at=now, day=today, kind=NR.KIND,
+                                                     text=f"{text['title']} | {text['body']}"[:400], todo=by_id[j]["todo"], accepted=bool(ok)))
+    result.update(sent=sent, pushed=pushed)
+    await C.database.execute(update(EV).where(EV.c.judge_id == me, EV.c.kind == NR.SENT_EVENT, EV.c.ts == now).values(
+        payload=json.dumps({"key": body.key, "group": body.group, "tone": tone, **result}, ensure_ascii=False, separators=(",", ":"))))
+    return result
