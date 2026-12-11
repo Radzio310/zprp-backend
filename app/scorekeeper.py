@@ -346,7 +346,7 @@ def _card_short(c: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if not c:
         return None
     keys = ("match_id", "home_team_name", "away_team_name", "home_iso2", "away_iso2", "home_nation", "away_nation",
-            "scheduled_at", "status", "score_home", "score_away", "match_number", "round_name", "hall_name", "city")
+            "scheduled_at", "status", "score_home", "score_away", "number_label", "round_name", "hall_name", "city")
     return {k: c.get(k) for k in keys}
 
 
