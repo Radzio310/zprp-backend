@@ -494,3 +494,15 @@ def test_szturchnij_wyscigu_tylko_admin_tekst_dla_kazdego_i_limit(env):
     assert limit[:2] == (429, "NUDGE_DAY_LIMIT")
     assert after["sent_today"] is True and {p["judge_id"]: p["nudged_today"] for p in after["people"]} == {A: True, B: False}
     assert me["can_nudge"] is True
+
+
+def test_nazwisko_spoza_rejestru_okregu_z_logowania_albo_obsady(env):
+    async def go():
+        await env.ins("login_records", judge_id="1558", full_name="Jan Kowal", province="MAZOWIECKIE", photo_url="", last_login_at=None)
+        await env.ins("zprp_judges_seen", judge_id="1559", full_name="Adam NOWAK")
+        return await env.race._states(["1558", "1559", "1560"], dt.date.today())
+
+    out = env.run(go)
+    assert out["1558"]["name"] == "Jan Kowal" and out["1558"]["province"] == "MAZOWIECKIE" and out["1558"]["photo_url"] is None
+    assert out["1559"]["name"] == "Adam NOWAK"
+    assert out["1560"]["name"] == "Sędzia 1560"

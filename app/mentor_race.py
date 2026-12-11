@@ -25,6 +25,7 @@ from app import mentor_panel_core as C
 from app import mentor_race_nudge_rules as NR
 from app import mentor_race_rules as RR
 from app.db import (
+    login_records,
     mentor_bastion_connections,
     mentor_race_answers,
     mentor_race_events,
@@ -33,6 +34,7 @@ from app.db import (
     mentor_vl_user_stats,
     mentoring_pairs,
     province_judges,
+    zprp_judges_seen,
 )
 from app.mentor_panel_auth import bastion_actor as base_actor
 
@@ -46,6 +48,8 @@ RM = mentor_race_reminders
 VS = mentor_vl_user_stats
 CONN = mentor_bastion_connections
 PJ = province_judges
+LR = login_records
+JS = zprp_judges_seen
 
 
 def _need_enabled() -> None:
@@ -154,6 +158,8 @@ async def _states(ids: List[str], today: dt.date) -> Dict[str, Dict[str, Any]]:
     people: Dict[str, Dict[str, Any]] = {}
     answers: Dict[str, List[Dict[str, Any]]] = {}
     members: Dict[str, Dict[str, Any]] = {}
+    logins: Dict[str, Dict[str, Any]] = {}
+    seen: Dict[str, Dict[str, Any]] = {}
     for part in _chunks(ids):
         for r in await C.rows(select(M.c.judge_id, M.c.joined_at, M.c.solved_at_join, M.c.stage_at_join).where(M.c.judge_id.in_(part))):
             members[str(r["judge_id"])] = r
@@ -161,16 +167,23 @@ async def _states(ids: List[str], today: dt.date) -> Dict[str, Dict[str, Any]]:
             stats[str(r["judge_id"])] = r
         for r in await C.rows(select(PJ.c.judge_id, PJ.c.full_name, PJ.c.photo_url, PJ.c.province).where(PJ.c.judge_id.in_(part))):
             people[str(r["judge_id"])] = r
+        # Spoza listy okręgu (np. sędzia z innego okręgu bez wpisu w rejestrze): imię i zdjęcie z logowania do BAZY,
+        # a w ostateczności nazwisko z obsady meczów ZPRP. Dopiero bez żadnego z nich zostaje „Sędzia {numer}".
+        for r in await C.rows(select(LR.c.judge_id, LR.c.full_name, LR.c.photo_url, LR.c.province).where(LR.c.judge_id.in_(part))):
+            logins[str(r["judge_id"])] = r
+        for r in await C.rows(select(JS.c.judge_id, JS.c.full_name).where(JS.c.judge_id.in_(part))):
+            seen[str(r["judge_id"])] = r
         for r in await C.rows(select(AN.c.judge_id, AN.c.clip_id, AN.c.day, AN.c.full, AN.c.hits, AN.c.marks, AN.c.answered_at).where(AN.c.judge_id.in_(part),
                                                                                                  AN.c.source == "answer")):
             answers.setdefault(str(r["judge_id"]), []).append({"day": r["day"], "full": r["full"], "at": r["answered_at"],
                                                                "hits": r["hits"], "marks": r["marks"], "clip_id": r["clip_id"]})
     out: Dict[str, Dict[str, Any]] = {}
     for j in ids:
-        st, who = stats.get(j), people.get(j) or {}
+        st, who, login = stats.get(j), people.get(j) or {}, logins.get(j) or {}
+        name = _txt(who.get("full_name")) or _txt(login.get("full_name")) or _txt((seen.get(j) or {}).get("full_name"))
         out[j] = {
-            "judge_id": j, "name": _txt(who.get("full_name")) or f"Sędzia {j}", "photo_url": who.get("photo_url"),
-            "province": _txt(who.get("province")) or None, "known": st is not None,
+            "judge_id": j, "name": name or f"Sędzia {j}", "photo_url": who.get("photo_url") or _txt(login.get("photo_url")) or None,
+            "province": _txt(who.get("province")) or _txt(login.get("province")) or None, "known": st is not None,
             "solved": int((st or {}).get("solved") or 0), "todo": int((st or {}).get("todo") or 0),
             "hits": int((st or {}).get("hits") or 0), "marks": int((st or {}).get("marks") or 0),
             "accuracy": (st or {}).get("accuracy"), "updated_at": MB._iso((st or {}).get("updated_at")),
