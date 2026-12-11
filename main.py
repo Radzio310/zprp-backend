@@ -57,6 +57,7 @@ from app.silesia import router as silesia_router
 from app.admin import router as admin_router
 from app.training import router as training_router
 from app.training_runs import router as training_runs_router
+from app.scorekeeper import router as scorekeeper_router
 from app.training_spk import (
     admin_router as training_spk_admin_router,
     router as training_spk_router,
@@ -414,6 +415,7 @@ app.include_router(silesia_router)
 app.include_router(admin_router)
 app.include_router(training_router)
 app.include_router(training_runs_router)
+app.include_router(scorekeeper_router)
 app.include_router(training_spk_router)
 app.include_router(training_spk_admin_router)
 # Giełda meczów. Własny prefiks `/match-market`, więc nie wchodzi pod żaden

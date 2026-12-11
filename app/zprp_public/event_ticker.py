@@ -57,7 +57,13 @@ def _actor(a: Dict[str, Any]) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
     ath = ((comp.get("composition") or {}).get("athlete") or [{}])[0] or {}
     desc = ath.get("description") or {}
     name = _person(desc.get("givenName"), desc.get("familyName"))
-    return code, ({"name": name, "number": _int(ath.get("bib"))} if name else None)
+    if not name:
+        return code, None
+    out: Dict[str, Any] = {"name": name, "number": _int(ath.get("bib"))}
+    bib = str(ath.get("bib") or "").strip().upper()
+    if out["number"] is None and len(bib) == 1 and bib.isalpha():
+        out["letter"] = bib  # osoba towarzysząca (A-E) - potrzebna do porównania kar w trybie Scorekeeper
+    return code, out
 
 
 def _team_sides(data: Dict[str, Any]) -> Dict[str, str]:

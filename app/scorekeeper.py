@@ -1,0 +1,404 @@
+# app/scorekeeper.py
+#
+# ProEl | Scorekeeper mode - mecz EHF prowadzony w ProElu dla porównania z oficjalną relacją.
+#
+# Osobny tor jak `training_runs`: mecz w aplikacji ma `isTest`, więc nie dotyka ProEla,
+# ZPRP ani statystyk portalu. Tu leży tylko przebieg (pełny stan ProEla) z wynikiem
+# porównania z EHF. Każdy prowadzący ma własny przebieg (jeden na osobę i mecz), wielu
+# może prowadzić równolegle. Zapis otwarty z miękką tożsamością w nagłówkach (jak dziennik
+# ProEla i ćwiczenia), odczyt pełny tylko dla administratora.
+#
+# Publicznie (BAZA pod Ręką, szczegóły meczu) wychodzi wyłącznie GŁÓWNY przebieg meczu w
+# kształcie osi ProEla (`MatchTimeline`) - bez nazwisk prowadzących. Główny = przypięty
+# przez administratora, inaczej najbardziej zgodny z EHF (`scorekeeper_compare.pick_main`).
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Body, Depends, Header, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from app import scorekeeper_compare as C
+from app.db import database, scorekeeper_run as SK
+from app.release_stories import require_release_admin
+from app.training_text import actor_text
+from app.zprp_public import event_rules as R, events as EV, proel_live_rules as L
+
+log = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/v1/scorekeeper", tags=["Scorekeeper"])
+
+MAX_STATE_BYTES = 2_000_000
+LIVE_WINDOW = timedelta(minutes=3)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(v: Any) -> Optional[str]:
+    if isinstance(v, datetime):
+        return (v if v.tzinfo else v.replace(tzinfo=timezone.utc)).isoformat()
+    return str(v) if v else None
+
+
+def _ts(v: Any) -> Optional[float]:
+    if isinstance(v, datetime):
+        return (v if v.tzinfo else v.replace(tzinfo=timezone.utc)).timestamp()
+    if isinstance(v, str) and v:
+        try:
+            d = datetime.fromisoformat(v.replace("Z", "+00:00"))
+            return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def _json(v: Any) -> Any:
+    if isinstance(v, str):
+        try:
+            return json.loads(v)
+        except ValueError:
+            return None
+    return v
+
+
+def _row(r: Any) -> Dict[str, Any]:
+    d = dict(r._mapping) if hasattr(r, "_mapping") else dict(r)
+    for k in ("data_json", "compare_json"):
+        d[k] = _json(d.get(k))
+    return d
+
+
+def _owner(judge_id: str, install_id: str) -> str:
+    if judge_id:
+        return f"j:{judge_id}"
+    if install_id:
+        return f"i:{install_id}"
+    raise HTTPException(400, "Brak identyfikatora prowadzącego (sędzia albo instalacja aplikacji).")
+
+
+def _is_live(d: Dict[str, Any], now: Optional[datetime] = None) -> bool:
+    upd = d.get("updated_at")
+    if d.get("status") != "active" or not isinstance(upd, datetime):
+        return False
+    upd = upd if upd.tzinfo else upd.replace(tzinfo=timezone.utc)
+    return (now or _now()) - upd <= LIVE_WINDOW
+
+
+def _summary(d: Dict[str, Any], admin: bool = False) -> Dict[str, Any]:
+    cmp_ = d.get("compare_json") or {}
+    out = {
+        "run_id": d["run_id"], "match_id": d["match_id"], "status": d["status"], "live": _is_live(d), "rev": d["rev"],
+        "score": {"home": d["score_home"], "away": d["score_away"]}, "match_ms": d["match_ms"], "half": d["half"],
+        "events_count": d["events_count"], "pct": d.get("pct"), "level": d.get("level"), "settled": d.get("settled") or 0,
+        "badge": cmp_.get("badge"), "started_at": _iso(d.get("started_at")), "updated_at": _iso(d.get("updated_at")),
+        "finished_at": _iso(d.get("finished_at")), "pinned": bool(d.get("pinned")),
+    }
+    if admin:
+        out.update({"judge_id": d.get("judge_id"), "judge_name": d.get("judge_name"), "install_id": d.get("install_id"),
+                    "device": d.get("device"), "app_version": d.get("app_version")})
+    return out
+
+
+# ---------------------------------------------------------------- dane EHF
+
+def _knockout(card: Dict[str, Any]) -> bool:
+    return (card.get("event") or {}).get("phase") not in ("preliminary", "main")
+
+
+def _lineup_side(lu: Optional[Dict[str, Any]], team_name: str) -> Dict[str, Any]:
+    lu = lu or {}
+    return {
+        "nation": lu.get("nation"), "team_name": team_name,
+        "players": [{"number": p.get("number"), "first_name": p.get("first_name"), "last_name": p.get("last_name"),
+                     "position": p.get("position"), "goalkeeper": bool(p.get("goalkeeper")), "captain": bool(p.get("captain"))}
+                    for p in lu.get("players") or []],
+        "officials": [{"letter": o.get("letter"), "name": o.get("name")} for o in lu.get("officials") or []],
+    }
+
+
+def setup_view(detail: Dict[str, Any]) -> Dict[str, Any]:
+    """Co aplikacja wczytuje do ProEla i czego jeszcze brakuje (czyste - test bez sieci)."""
+    card = detail["match"]
+    lineups = detail.get("lineups") or {}
+    home = _lineup_side(lineups.get("home"), card["home_team_name"])
+    away = _lineup_side(lineups.get("away"), card["away_team_name"])
+    missing: List[str] = []
+    for side in (home, away):
+        if not side["players"]:
+            missing.append(f"Skład: {side['team_name']}")
+        elif not side["officials"]:
+            missing.append(f"Osoby towarzyszące: {side['team_name']}")
+    if not detail.get("referees"):
+        missing.append("Sędziowie")
+    knockout = _knockout(card)
+    return {
+        "match": card,
+        "state": detail.get("state"),
+        "home": home,
+        "away": away,
+        "referees": detail.get("referees") or [],
+        "delegates": detail.get("delegates") or [],
+        "ready": bool(home["players"] and away["players"]),
+        "missing": missing,
+        "rules": {"half_min": 30, "timeouts": 3, "overtime": knockout, "shootout": knockout},
+        "pod_reka_url": f"https://www.bazapodreka.app/mecze/{card['match_id']}",
+    }
+
+
+async def _detail(match_id: str) -> Dict[str, Any]:
+    if not R.parse_match_id(match_id):
+        raise HTTPException(404, "Nie znaleziono meczu")
+    return await EV.event_match(match_id)
+
+
+async def _ticker(match_id: str) -> Dict[str, Any]:
+    try:
+        return await EV.event_ticker(match_id)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - porównanie bez EHF to „brak danych", nie błąd zapisu
+        log.warning("[scorekeeper] relacja %s: %s", match_id, exc)
+        return {"events": [], "state": "scheduled"}
+
+
+def _compare(d: Dict[str, Any], ticker: Dict[str, Any]) -> Dict[str, Any]:
+    state = d.get("data_json") or {}
+    res = C.compare(state.get("protocol") or [], ticker, now_ts=time.time(), ehf_updated_ts=_ts(ticker.get("updated_at")),
+                    our_clock_ms=d.get("match_ms"), finished=d.get("status") == "finished")
+    res["ehf_updated_at"] = ticker.get("updated_at")
+    res["ehf_fetched_at"] = ticker.get("fetched_at")
+    res["badge"] = C.badge(res)
+    return res
+
+
+def _light(res: Dict[str, Any]) -> Dict[str, Any]:
+    """To, co odkładamy w wierszu i oddajemy przy autozapisie (bez pełnej listy wierszy)."""
+    return {k: res.get(k) for k in ("level", "pct", "counts", "settled", "offset_sec", "stale_min", "ehf_state",
+                                     "ehf_horizon", "score", "first_divergence", "final", "ehf_updated_at", "badge")}
+
+
+def timeline_view(d: Dict[str, Any]) -> Dict[str, Any]:
+    """Przebieg w kształcie osi ProEla z portalu (`MatchTimeline`) - te same wykresy co mecze ZPRP."""
+    blob = d.get("data_json") or {}
+    tl = L.timeline(blob, True)
+    phase = "finished" if d.get("status") == "finished" else ("live" if _is_live(d) else "stale")
+    return {
+        "token": f"sk-{d['run_id']}-{d['rev']}",
+        "available": bool(tl["events"]) or phase == "live",
+        "phase": phase,
+        "proel_status": "finished" if phase == "finished" else "in_progress",
+        "updated_at": _iso(d.get("updated_at")),
+        "sides": "direct",
+        "half_ms": tl["half_ms"],
+        "events": tl["events"],
+        "shootout": tl["shootout"],
+        "board": L.board(blob, True) if blob else None,
+        "changed": True,
+        "server_now": _now().isoformat(),
+    }
+
+
+async def _runs_of(match_id: str) -> List[Dict[str, Any]]:
+    rows = await database.fetch_all(select(SK).where(SK.c.match_id == match_id).order_by(SK.c.started_at))
+    return [_row(r) for r in rows]
+
+
+async def _main_of(match_id: str) -> Optional[Dict[str, Any]]:
+    runs = [r for r in await _runs_of(match_id) if r["events_count"] > 0]
+    return C.pick_main(runs)
+
+
+async def _run(run_id: str) -> Dict[str, Any]:
+    r = await database.fetch_one(select(SK).where(SK.c.run_id == run_id))
+    if not r:
+        raise HTTPException(404, "Nie znaleziono przebiegu")
+    return _row(r)
+
+
+# ---------------------------------------------------------------- prowadzący (aplikacja)
+
+@router.get("/match/{match_id}/setup", summary="Dane EHF do wczytania w ProElu (Scorekeeper mode)")
+async def get_setup(match_id: str, x_judge_id: str = Header(default=""), x_installation_id: str = Header(default="")) -> Dict[str, Any]:
+    out = setup_view(await _detail(match_id))
+    judge, install = actor_text(x_judge_id, 80), actor_text(x_installation_id, 120)
+    out["mine"] = None
+    if judge or install:
+        r = await database.fetch_one(select(SK).where(SK.c.match_id == match_id, SK.c.owner_key == _owner(judge, install)))
+        out["mine"] = _summary(_row(r)) if r else None
+    return out
+
+
+class RunIn(BaseModel):
+    match_id: str
+    device: Optional[str] = None
+    appVersion: Optional[str] = None
+
+
+@router.post("/runs", summary="Rozpocznij albo wznów własny przebieg meczu")
+async def post_run(body: RunIn, x_judge_id: str = Header(default=""), x_installation_id: str = Header(default=""),
+                   x_actor_name: str = Header(default="")) -> Dict[str, Any]:
+    judge, install, name = actor_text(x_judge_id, 80), actor_text(x_installation_id, 120), actor_text(x_actor_name, 120)
+    owner = _owner(judge, install)
+    detail = await _detail(body.match_id)
+    r = await database.fetch_one(select(SK).where(SK.c.match_id == body.match_id, SK.c.owner_key == owner))
+    if r:
+        d = _row(r)
+        return {**_summary(d), "data": d.get("data_json"), "resumed": True}
+    run_id = uuid.uuid4().hex
+    await database.execute(SK.insert().values(
+        run_id=run_id, match_id=body.match_id, event_slug=detail["match"]["event"]["slug"], owner_key=owner,
+        judge_id=judge or None, judge_name=name or None, install_id=install or None,
+        device=(body.device or "")[:80] or None, app_version=(body.appVersion or "")[:40] or None,
+    ))
+    return {**_summary(await _run(run_id)), "data": None, "resumed": False}
+
+
+class SaveIn(BaseModel):
+    rev: int = 0
+    status: str = "active"
+    scoreHome: int = 0
+    scoreGuest: int = 0
+    matchMs: int = 0
+    half: int = 1
+    eventsCount: int = 0
+    dataJson: Optional[Dict[str, Any]] = Field(default=None)
+
+
+@router.put("/runs/{run_id}", summary="Autozapis przebiegu + skrót porównania z EHF")
+async def put_run(run_id: str, body: SaveIn, x_judge_id: str = Header(default=""),
+                  x_installation_id: str = Header(default="")) -> Dict[str, Any]:
+    d = await _run(run_id)
+    if d["owner_key"] != _owner(actor_text(x_judge_id, 80), actor_text(x_installation_id, 120)):
+        raise HTTPException(403, "To nie jest Twój przebieg.")
+    if body.dataJson is not None and len(json.dumps(body.dataJson).encode("utf-8")) > MAX_STATE_BYTES:
+        raise HTTPException(413, "Stan meczu jest za duży.")
+    if body.rev < d["rev"]:
+        # Starsza kopia z kolejki (telefon był offline) - nie cofamy nowszego zapisu.
+        return {**_summary(d), "stale": True}
+    status = "finished" if body.status == "finished" else "active"
+    now = _now()
+    values: Dict[str, Any] = {"rev": body.rev, "status": status, "score_home": body.scoreHome, "score_away": body.scoreGuest,
+                              "match_ms": max(0, body.matchMs), "half": body.half, "events_count": max(0, body.eventsCount),
+                              "updated_at": now}
+    if body.dataJson is not None:
+        values["data_json"] = body.dataJson
+        d["data_json"] = body.dataJson
+    if status == "finished" and not d.get("finished_at"):
+        values["finished_at"] = now
+    d.update({k: v for k, v in values.items() if k != "data_json"})
+    res = _compare(d, await _ticker(d["match_id"]))
+    light = _light(res)
+    values.update({"compare_json": light, "pct": res["pct"], "settled": res["settled"], "level": res["level"]})
+    await database.execute(SK.update().where(SK.c.run_id == run_id).values(**values))
+    return {**_summary({**d, **values}), "compare": light, "stale": False}
+
+
+@router.get("/runs/{run_id}/compare", summary="Pełne porównanie z EHF (rozwinięta plakietka, podsumowanie)")
+async def get_compare(run_id: str, x_judge_id: str = Header(default=""), x_installation_id: str = Header(default="")) -> Dict[str, Any]:
+    d = await _run(run_id)
+    if d["owner_key"] != _owner(actor_text(x_judge_id, 80), actor_text(x_installation_id, 120)):
+        raise HTTPException(403, "To nie jest Twój przebieg.")
+    res = _compare(d, await _ticker(d["match_id"]))
+    return {"run": _summary(d), "compare": res, "timeline": timeline_view(d)}
+
+
+@router.get("/mine", summary="Moje przebiegi (znacznik „wznów” na kafelku EHF)")
+async def get_mine(x_judge_id: str = Header(default=""), x_installation_id: str = Header(default="")) -> Dict[str, Any]:
+    owner = _owner(actor_text(x_judge_id, 80), actor_text(x_installation_id, 120))
+    rows = await database.fetch_all(select(SK).where(SK.c.owner_key == owner).order_by(SK.c.updated_at.desc()).limit(100))
+    return {"items": [_summary(_row(r)) for r in rows]}
+
+
+# ---------------------------------------------------------------- publicznie (BAZA pod Ręką)
+
+@router.get("/match/{match_id}/timeline", summary="Główny przebieg meczu w kształcie osi ProEla")
+async def get_public_timeline(match_id: str) -> Dict[str, Any]:
+    main = await _main_of(match_id)
+    if not main:
+        return {"token": "sk-none", "available": False, "phase": None, "events": [], "shootout": None,
+                "scorekeeper": None, "changed": True, "server_now": _now().isoformat()}
+    runs = await _runs_of(match_id)
+    return {**timeline_view(main),
+            "scorekeeper": {"runs": len(runs), "live": sum(1 for r in runs if _is_live(r)), "pct": main.get("pct"),
+                            "level": main.get("level"), "final": bool((main.get("compare_json") or {}).get("final"))}}
+
+
+# ---------------------------------------------------------------- administrator
+
+async def _cards() -> Dict[str, Dict[str, Any]]:
+    out: Dict[str, Dict[str, Any]] = {}
+    for s in await EV._visible():
+        for c in s["full"]["matches"]:
+            out[c["match_id"]] = c
+    return out
+
+
+def _card_short(c: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not c:
+        return None
+    keys = ("match_id", "home_team_name", "away_team_name", "home_iso2", "away_iso2", "home_nation", "away_nation",
+            "scheduled_at", "status", "score_home", "score_away", "match_number", "round_name", "hall_name", "city")
+    return {k: c.get(k) for k in keys}
+
+
+@router.get("/admin/overview", summary="Scorekeeper: na żywo i historia (admin)")
+async def admin_overview(_admin: str = Depends(require_release_admin)) -> Dict[str, Any]:
+    rows = [_row(r) for r in await database.fetch_all(select(SK).order_by(SK.c.updated_at.desc()).limit(2000))]
+    cards = await _cards()
+    by_match: Dict[str, List[Dict[str, Any]]] = {}
+    for r in rows:
+        by_match.setdefault(r["match_id"], []).append(r)
+    matches = []
+    for mid, runs in by_match.items():
+        main = C.pick_main([r for r in runs if r["events_count"] > 0])
+        matches.append({
+            "match": _card_short(cards.get(mid)) or {"match_id": mid},
+            "runs": len(runs), "people": len({r["owner_key"] for r in runs}), "live": sum(1 for r in runs if _is_live(r)),
+            "best_pct": max([r["pct"] for r in runs if r.get("pct") is not None] or [None], key=lambda v: -1 if v is None else v),
+            "main_run_id": main["run_id"] if main else None, "pinned": bool(main and main.get("pinned")),
+            "last_at": _iso(max(r["updated_at"] for r in runs)),
+        })
+    matches.sort(key=lambda m: (m["live"] > 0, m["last_at"] or ""), reverse=True)
+    live = [{**_summary(r, admin=True), "match": _card_short(cards.get(r["match_id"]))} for r in rows if _is_live(r)]
+    return {"live": live, "matches": matches,
+            "totals": {"runs": len(rows), "people": len({r["owner_key"] for r in rows}), "matches": len(matches), "live": len(live)}}
+
+
+@router.get("/admin/match/{match_id}", summary="Scorekeeper: przebiegi jednego meczu (admin)")
+async def admin_match(match_id: str, _admin: str = Depends(require_release_admin)) -> Dict[str, Any]:
+    runs = await _runs_of(match_id)
+    main = C.pick_main([r for r in runs if r["events_count"] > 0])
+    cards = await _cards()
+    return {"match": _card_short(cards.get(match_id)) or {"match_id": match_id},
+            "main_run_id": main["run_id"] if main else None, "pinned": bool(main and main.get("pinned")),
+            "runs": [_summary(r, admin=True) for r in sorted(runs, key=lambda r: (-(r.get("pct") or -1), r["started_at"]))]}
+
+
+@router.get("/admin/runs/{run_id}", summary="Scorekeeper: pełny przebieg z porównaniem i osią (admin)")
+async def admin_run(run_id: str, _admin: str = Depends(require_release_admin)) -> Dict[str, Any]:
+    d = await _run(run_id)
+    res = _compare(d, await _ticker(d["match_id"]))
+    return {"run": _summary(d, admin=True), "compare": res, "timeline": timeline_view(d), "data": d.get("data_json")}
+
+
+@router.put("/admin/match/{match_id}/main", summary="Scorekeeper: przypnij główny przebieg (admin)")
+async def admin_pin(match_id: str, body: Dict[str, Any] = Body(...), _admin: str = Depends(require_release_admin)) -> Dict[str, Any]:
+    run_id = body.get("run_id")
+    async with database.transaction():
+        await database.execute(SK.update().where(SK.c.match_id == match_id).values(pinned=False))
+        if run_id:
+            d = await _run(str(run_id))
+            if d["match_id"] != match_id:
+                raise HTTPException(400, "Ten przebieg dotyczy innego meczu.")
+            await database.execute(SK.update().where(SK.c.run_id == str(run_id)).values(pinned=True))
+    main = await _main_of(match_id)
+    return {"main_run_id": main["run_id"] if main else None, "pinned": bool(main and main.get("pinned"))}

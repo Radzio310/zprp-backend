@@ -471,6 +471,41 @@ training_tick = Table(
     Index("ix_training_tick_run_at", "run_id", "at"),
 )
 
+# ProEl | Scorekeeper mode: przebiegi meczów EHF prowadzone w ProElu dla porównania z relacją
+# EHF. Osobny tor jak `training_run`: nic nie trafia do `proel_matches`, ZPRP ani statystyk portalu.
+# Jeden przebieg na osobę (sędzia albo instalacja) i mecz; wielu prowadzących równolegle.
+scorekeeper_run = Table(
+    "scorekeeper_run",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("run_id", String, nullable=False, unique=True, index=True),
+    Column("match_id", String, nullable=False, index=True),  # ev-<slug>-<ehf id>
+    Column("event_slug", String, nullable=False),
+    Column("owner_key", String, nullable=False),  # j:<judge_id> albo i:<install_id>
+    Column("judge_id", String, nullable=True),
+    Column("judge_name", String, nullable=True),
+    Column("install_id", String, nullable=True),
+    Column("device", String, nullable=True),
+    Column("app_version", String, nullable=True),
+    Column("status", String, nullable=False, server_default=text("'active'")),
+    Column("rev", Integer, nullable=False, server_default=text("0")),
+    Column("score_home", Integer, nullable=False, server_default=text("0")),
+    Column("score_away", Integer, nullable=False, server_default=text("0")),
+    Column("match_ms", BigInteger, nullable=False, server_default=text("0")),
+    Column("half", Integer, nullable=False, server_default=text("1")),
+    Column("events_count", Integer, nullable=False, server_default=text("0")),
+    Column("data_json", JSONB, nullable=True),
+    Column("compare_json", JSONB, nullable=True),
+    Column("pct", Integer, nullable=True),
+    Column("settled", Integer, nullable=False, server_default=text("0")),
+    Column("level", String, nullable=True),
+    Column("pinned", Boolean, nullable=False, server_default=text("false")),
+    Column("started_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
+    Column("updated_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
+    Column("finished_at", DateTime(timezone=True), nullable=True),
+    UniqueConstraint("match_id", "owner_key", name="uq_scorekeeper_run_owner"),
+)
+
 # 10c) Szkolenie STAŁE na jednym meczu (Superpuchar SPK/1).
 #
 # Osobno od `training_run`, choć obie tabele trzymają „przebieg ćwiczenia".
