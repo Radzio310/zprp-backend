@@ -32,6 +32,7 @@ from app.proel_auth import proel_actor
 from app.proel_journal import log_match_event, soft_actor
 from app.proel_match_key import is_shared_key
 from app.proel_training_key import is_training_key
+from app.zprp_public.proel_live_rules import OT_STAGE_MS, _stage_of as _ot_stage_of
 from app.protocol_shootout import (
     recorded_shot_count as _recorded_shot_count,
     shootout_row_slots as _shootout_row_slots,
@@ -3447,6 +3448,9 @@ def _extract_timeline_events(data_json: Dict[str, Any]) -> Tuple[List[Dict[str, 
         if half == 1:
             evs1.append(ev)
         elif half == 2:
+            # Dogrywka (Scorekeeper mode) ma wlasne strony - `_overtime_pages`.
+            if _ot_stage_of(ev, _protocol_half_ms(data_json)) > 0:
+                continue
             evs2.append(ev)
 
     def _ev_ms(e: Dict[str, Any]) -> int:
@@ -3715,6 +3719,96 @@ def _fill_timeline_pages(
     )
 
     return True
+
+
+# ─────────────────────── dogrywka (Scorekeeper mode) ───────────────────────
+#
+# Każdy etap dogrywki (2 × 5 min) dostaje własną kartkę - kopię strony pierwszej,
+# tak jak rzuty karne. Lewy blok przebiegu to I połowa dogrywki, prawy - II,
+# czyli dokładnie układ połów meczu. Etap zdarzenia liczy ta sama reguła co
+# portal (`proel_live_rules._stage_of`), więc zwykłe mecze ProEla, w których
+# dogrywki nie ma, drukują się bez zmian.
+
+OT_HALF_MS = OT_STAGE_MS // 2
+OT_STAGE_NAMES = {1: "I DOGRYWKA", 2: "II DOGRYWKA"}
+
+
+def _protocol_half_ms(data_json: Dict[str, Any]) -> int:
+    mc = data_json.get("matchConfig") or {}
+    return _safe_int(mc.get("halfTime") or 30, 30) * 60 * 1000
+
+
+def _overtime_events(data_json: Dict[str, Any]) -> Dict[int, Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]:
+    """{etap: (I połowa dogrywki, II połowa dogrywki)} - tylko etapy, które się odbyły.
+
+    Granica połów dogrywki nie ma znacznika, więc zdarzenie dokładnie na niej
+    (np. 65:00) zostaje przy starszej połowie - jak każda granica bez znacznika.
+    """
+    hms = _protocol_half_ms(data_json)
+    reg = 2 * hms
+    reached = max(0, min(2, _safe_int(data_json.get("otStage"), 0)))
+    out: Dict[int, Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]] = {}
+    for ev in _filter_protocol_events_for_timeline(data_json.get("protocol") or []):
+        if not isinstance(ev, dict) or ev.get("shootout"):
+            continue
+        if ev.get("type") not in ("goal", "penaltyKickScored", "penaltyKickMissed"):
+            continue
+        stage = _ot_stage_of(ev, hms)
+        if stage <= 0:
+            continue
+        reached = max(reached, stage)
+        mid = reg + (stage - 1) * OT_STAGE_MS + OT_HALF_MS
+        first, second = out.setdefault(stage, ([], []))
+        (first if _safe_int(ev.get("time"), 0) <= mid else second).append(ev)
+    for stage in range(1, reached + 1):
+        first, second = out.setdefault(stage, ([], []))
+        first.sort(key=lambda e: _safe_int(e.get("time"), 0))
+        second.sort(key=lambda e: _safe_int(e.get("time"), 0))
+    return dict(sorted(out.items()))
+
+
+def _fill_overtime_page(
+    ws,
+    ws_raw,
+    *,
+    stage: int,
+    first: List[Dict[str, Any]],
+    second: List[Dict[str, Any]],
+    half_ms: int,
+    start_host: int,
+    start_guest: int,
+) -> Tuple[int, int]:
+    """Kartka etapu dogrywki. Zwraca wynik po etapie (start następnego)."""
+    reg = 2 * half_ms
+    begin = reg + (stage - 1) * OT_STAGE_MS
+
+    # Opisy rubryk po fizycznych adresach (scalenia AM9:BH9, AV8:BB8, AO10:AU10, AZ10:BF10).
+    ws_raw["AM9"].value = "Przebieg zawodów – %s" % ("I dogrywka" if stage == 1 else "II dogrywka")
+    # Rubryki są wąskie: tytuł kartki mówi już „dogrywka", więc tu same połowy.
+    ws_raw["AV8"].value = "po I połowie"
+
+    # W dogrywce nie ma czasów dla drużyny - rubryki z kopii strony 1 gasimy kreską.
+    for cell in ("AL10", "AL11", "AU10", "AU11", "AW10", "AW11", "BF10", "BF11"):
+        ws[cell].value = "---"
+
+    cols_left = dict(col_minute="AL", col_host_action="AN", col_host_score="AP",
+                     col_guest_score="AS", col_guest_action="AU")
+    cols_right = dict(col_minute="AW", col_host_action="AY", col_host_score="BA",
+                      col_guest_score="BD", col_guest_action="BF")
+    h1, g1 = _fill_timeline_half_chunk(
+        ws, evs=first[:TIMELINE_MAX_ROWS], start_row=TIMELINE_START_ROW, end_row=TIMELINE_END_ROW,
+        half_ms=half_ms, period_end_ms=begin + OT_HALF_MS,
+        start_score_host=start_host, start_score_guest=start_guest, **cols_left,
+    )
+    h2, g2 = _fill_timeline_half_chunk(
+        ws, evs=second[:TIMELINE_MAX_ROWS], start_row=TIMELINE_START_ROW, end_row=TIMELINE_END_ROW,
+        half_ms=half_ms, period_end_ms=begin + OT_STAGE_MS,
+        start_score_host=h1, start_score_guest=g1, **cols_right,
+    )
+    # „do przerwy" tej kartki = wynik po I połowie dogrywki.
+    ws["AU6"].value = str(h1)
+    ws["AY6"].value = str(g1)
+    return h2, g2
 
 
 #: Ile protokołów wolno konwertować JEDNOCZEŚNIE.
@@ -4986,6 +5080,7 @@ def _apply_protocol_page_marks(
     generated_at: str,
     audit_code: str = "",
     admin_note: str = "",
+    footer: str = "",
 ) -> None:
     """
     Nakłada na WSZYSTKIE arkusze skoroszytu nagłówek z IdZawody i stopkę z
@@ -5002,7 +5097,7 @@ def _apply_protocol_page_marks(
     wpisu"; czy widoczna treść jest prawdziwa, rozstrzyga dopiero porównanie
     z dziennikiem.
     """
-    footer = "Wygenerowano automatycznie przez użytkownika %s dnia %s" % (
+    footer = footer or "Wygenerowano automatycznie przez użytkownika %s dnia %s" % (
         generated_by,
         generated_at,
     )
@@ -5726,6 +5821,614 @@ async def _with_exam_overlay(data_json: Dict[str, Any], judge_id: str = "") -> D
         return data_json
 
 
+async def _render_protocol_pdf(
+    data_json: Dict[str, Any],
+    *,
+    generated_by: str,
+    generated_at: str,
+    audit_code: str = "",
+    admin_note: str = "",
+    match_id: str = "",
+    footer: str = "",
+) -> Tuple[str, str, Dict[str, Any]]:
+    """
+    SAM wydruk protokolu: szablon XLSX -> wypelnienie -> PDF przez LibreOffice.
+
+    Zwraca (katalog roboczy, sciezka PDF, rdzen meczu). Bez dziennika, podpisu
+    i zapisu do pobrania - to robi wolajacy. Wydzielone, zeby Scorekeeper mode
+    drukowal ten sam protokol bez wpisow w dzienniku protokolow sedziow.
+    `footer` podmienia stopke "Wygenerowano automatycznie przez...".
+    """
+    core = _get_match_core(data_json)
+    has_second_delegate = bool(core.get("delegate2"))
+
+    # Drugi delegat ma własny, dodatkowy wiersz w oficjalnym wzorze. Zwykły
+    # mecz nadal korzysta z dotychczasowego pliku, więc jego układ i wydruk
+    # pozostają bit po bicie po staremu.
+    template_name = _protocol_template_name(core)
+    template_path = SysPath(__file__).resolve().parent / "templates" / template_name
+    if not template_path.exists():
+        raise HTTPException(
+            500,
+            f"Brak szablonu XLSX: {template_path}. Umieść plik w app/templates/{template_name} i dodaj do repo.",
+        )
+
+    half_ms = core["halfTimeMin"] * 60 * 1000
+    ot_events = _overtime_events(data_json)
+
+    # penalties totals
+    pen = data_json.get("penaltyStats") or {}
+    pen_h = pen.get("host") or {}
+    pen_g = pen.get("guest") or {}
+    pk_host_total = _safe_int(pen_h.get("total"), 0)
+    pk_host_goals = _safe_int(pen_h.get("goals"), 0)
+    pk_guest_total = _safe_int(pen_g.get("total"), 0)
+    pk_guest_goals = _safe_int(pen_g.get("goals"), 0)
+
+    # timeouts
+    tt = data_json.get("teamTimeouts") or {}
+    tt_host = tt.get("host") or {}
+    tt_guest = tt.get("guest") or {}
+
+    # players stats
+    host_stats = _player_stats_map(data_json, "host")
+    guest_stats = _player_stats_map(data_json, "guest")
+    host_names = _player_fullname_map_from_cards(core.get("hostPlayerCards") or [])
+    guest_names = _player_fullname_map_from_cards(core.get("guestPlayerCards") or [])
+
+    if not host_names:
+        host_names = _player_fullname_map_from_stats(host_stats)
+    if not guest_names:
+        guest_names = _player_fullname_map_from_stats(guest_stats)
+
+    # Badania lekarskie — pusta mapa dla starszych wersji aplikacji.
+    exam_requirement = exam_requirement_for_code(core["matchNumber"])
+    host_exams = _player_exam_map_from_cards(
+        core.get("hostPlayerCards") or [], exam_requirement
+    )
+    guest_exams = _player_exam_map_from_cards(
+        core.get("guestPlayerCards") or [], exam_requirement
+    )
+    host_struck = _struck_numbers_from_cards(core.get("hostPlayerCards") or [])
+    guest_struck = _struck_numbers_from_cards(core.get("guestPlayerCards") or [])
+
+    host_comp_names = _companion_fullname_map(core.get("hostCompanions") or [])
+    guest_comp_names = _companion_fullname_map(core.get("guestCompanions") or [])
+
+    host_comp_meta = _companion_meta_map(core.get("hostCompanions") or [])
+    guest_comp_meta = _companion_meta_map(core.get("guestCompanions") or [])
+
+    # Przebieg meczu jako drugie źródło kar ławki - patrz `_companion_events_penalties`.
+    comp_events = _companion_events_penalties(data_json)
+    host_comp_pen = _companion_penalty_strings(
+        core.get("hostCompanions") or [], comp_events.get("host")
+    )
+    guest_comp_pen = _companion_penalty_strings(
+        core.get("guestCompanions") or [], comp_events.get("guest")
+    )
+
+    # winner (A/B) – przy remisie rozstrzygamy z penaltyScore
+    winner = ""
+    if core["scoreHost"] > core["scoreGuest"]:
+        winner = "A"
+    elif core["scoreGuest"] > core["scoreHost"]:
+        winner = "B"
+    else:
+        ph, pg = _parse_penalty_score(data_json.get("penaltyScore") or "")
+        if ph > pg:
+            winner = "A"
+        elif pg > ph:
+            winner = "B"
+        else:
+            winner = ""  # jeśli brak/niepoprawny penaltyScore
+
+
+    td = tempfile.mkdtemp(prefix="protocol_")  # ✅ nie usuwa się samo
+    safe_code = re.sub(r"[^0-9A-Za-z_-]+", "_", (core.get("matchNumber") or "mecz"))
+    filled_xlsx = os.path.join(td, f"protocol_{safe_code}.xlsx")
+
+    wb = load_workbook(str(template_path))
+
+    # 🔥 kluczowe: zanim cokolwiek zapiszesz / skopiujesz arkusze, rehydratacja obrazów
+    media = _load_template_media_bytes(str(template_path))
+    _rehydrate_images_in_workbook(wb, media)
+
+    # Szablon ma dołożoną kolumnę ptaszków przed dawną kolumną A, więc
+    # adresujemy arkusz przez nakładkę. `ws_raw` jest potrzebny wszędzie
+    # tam, gdzie liczą się współrzędne fizyczne: kopiowanie arkuszy,
+    # przenoszenie obrazków i wstawianie samych ptaszków.
+    ws_raw = wb.active
+    _configure_protocol_page(
+        ws_raw, has_second_delegate=has_second_delegate
+    )
+    ws = ShiftedWS(ws_raw)
+
+    # --- extras (NOWE POLA Z data_json) ---
+    mc = data_json.get("matchConfig") or {}
+    extras = mc.get("extras") or {}
+
+    # --- detailed referee notes (last page) ---
+    detailed_notes = bool(extras.get("detailedRefereeNotes")) if extras.get("detailedRefereeNotes") is not None else False
+    detailed_notes_text = (extras.get("detailedRefereeNotesText") or "").strip()
+
+    needs_detailed_notes_page = bool(detailed_notes and detailed_notes_text != "")
+
+    # data/godzina
+    ws["AB8"].value = _fmt_date_ddmmyyyy(extras.get("matchDate"))
+    ws["AH8"].value = _fmt_time_hhmm(extras.get("matchTime"))
+
+    # medyk
+    medic = extras.get("medic") or {}
+    ws["U57"].value = (medic.get("fullName") or "").strip()
+    ws["U58"].value = (medic.get("number") or "").strip()
+    # Rola z wielkiej litery: aplikacja trzyma ją małymi („ratownik
+    # medyczny"), ale na ekranie i na protokole pokazuje jako nazwę własną
+    # rubryki. Pusta rola zostawia rubrykę pustą - medyk bywa nieobecny,
+    # a kreska sugerowałaby, że ktoś tu jest bez wpisanej funkcji.
+    medic_role = (medic.get("role") or "").strip()
+    ws[MEDIC_ROLE_CELL].value = (
+        medic_role[:1].upper() + medic_role[1:] if medic_role else ""
+    )
+
+    # widzowie / pojemność
+    ws["G58"].value = extras.get("spectatorsCount") if extras.get("spectatorsCount") is not None else ""
+    ws["Q58"].value = extras.get("venueCapacity") if extras.get("venueCapacity") is not None else ""
+
+    # szczegółowe uwagi sędziów: brak -> O57, verte -> S57
+    ws["O57"].value = "X" if not detailed_notes else ""
+    ws["S57"].value = "X" if detailed_notes else ""
+
+    # rejestracja zawodów: tak -> O59, nie -> S59
+    event_reg = bool(extras.get("eventRegistration")) if extras.get("eventRegistration") is not None else False
+    ws["O59"].value = "X" if event_reg else ""
+    ws["S59"].value = "X" if not event_reg else ""
+
+    # dodatkowy raport: tak -> O60, nie -> S60
+    extra_report = bool(extras.get("extraReport")) if extras.get("extraReport") is not None else False
+    ws["O60"].value = "X" if extra_report else ""
+    ws["S60"].value = "X" if not extra_report else ""
+
+    # miejscowości sędziów (W62..W66)
+    officials = extras.get("officials") or {}
+
+    _set_cell_fallback(ws, "W62", (officials.get("referee1") or {}).get("city"), OFFICIAL_CITY_FALLBACK)
+    _set_cell_fallback(ws, "W63", (officials.get("referee2") or {}).get("city"), OFFICIAL_CITY_FALLBACK)
+    _set_cell_fallback(ws, "W64", (officials.get("secretary") or {}).get("city"), OFFICIAL_CITY_FALLBACK)
+    _set_cell_fallback(ws, "W65", (officials.get("timekeeper") or {}).get("city"), OFFICIAL_CITY_FALLBACK)
+    _set_cell_fallback(ws, "W66", (officials.get("delegate") or {}).get("city"), OFFICIAL_CITY_FALLBACK)
+    if has_second_delegate:
+        _set_cell_fallback(ws, "W67", (officials.get("delegate2") or {}).get("city"), OFFICIAL_CITY_FALLBACK)
+
+    # --- SIGNATURES (PNG z backendu) ---
+    # 1) podpisy drużyn
+    host_sig_url = _full_static_url(extras.get("hostTeamSignature") or "")
+    guest_sig_url = _full_static_url(extras.get("guestTeamSignature") or "")
+
+    host_sig_bytes = await _fetch_png_bytes(host_sig_url)
+    guest_sig_bytes = await _fetch_png_bytes(guest_sig_url)
+
+    _add_signature_image(
+        ws,
+        image_bytes=host_sig_bytes,
+        anchor_cell=SIGN_ANCHORS["hostTeamSignature"],
+        max_width_px=74,
+        max_height_px=41,
+    )
+    _add_signature_image(
+        ws,
+        image_bytes=guest_sig_bytes,
+        anchor_cell=SIGN_ANCHORS["guestTeamSignature"],
+        max_width_px=74,
+        max_height_px=41,
+    )
+
+    # 2) podpis medyka
+    medic_sig_url = _full_static_url((medic.get("signature") or "").strip())
+    medic_sig_bytes = await _fetch_png_bytes(medic_sig_url)
+    _add_signature_image(
+        ws,
+        image_bytes=medic_sig_bytes,
+        anchor_cell=SIGN_ANCHORS["medic"],
+        max_width_px=112,
+        max_height_px=37,
+    )
+
+    # 3) podpisy officials
+    def _off_sig_url(key: str) -> str:
+        return _full_static_url((((officials.get(key) or {}).get("signature")) or "").strip())
+
+    official_sig_bytes: Dict[str, bytes] = {}
+
+    signature_roles = ["referee1", "referee2", "secretary", "timekeeper", "delegate"]
+    if has_second_delegate:
+        signature_roles.append("delegate2")
+    for key in signature_roles:
+        url = _off_sig_url(key)
+        blob = await _fetch_png_bytes(url)
+        official_sig_bytes[key] = blob or b""
+
+        # Ramka podpisu sędziego, liczona z rubryki w szablonie, a nie
+        # na oko: AH..AL to pięć kolumn po 1,332 znaku, czyli 5 x 16 px.
+        # Ta sama arytmetyka trzyma ramkę medyka (AA..AG = 7 x 16 = 112).
+        # Rubryka urosła z trzech kolumn na pięć, więc szerokość idzie z
+        # 60 na 80 px - dokładnie tyle, ile jest miejsca, ani piksela
+        # w blok RZUTÓW KARNYCH zaczynający się w AM.
+        #
+        # Wysokość podnosimy razem z nią i to ona zwykle decyduje:
+        # `_add_signature_image` skaluje proporcjonalnie, a podpis po
+        # obcięciu marginesów (`_trim_ink_margins`) jest przeważnie
+        # węższy niż 5:1. Przy 16 px szerokie 80 px zostawałoby puste.
+        # Wiersz oficjela ma 17,6-19,2 px, więc 18 px wypełnia go bez
+        # wchodzenia w wiersz niżej.
+        ok = _add_signature_image(
+            ws,
+            image_bytes=blob,
+            anchor_cell=SIGN_ANCHORS[key],
+            max_width_px=OFFICIAL_SIGN_MAX_W_PX,
+            max_height_px=OFFICIAL_SIGN_MAX_H_PX,
+        )
+
+        if not ok:
+            ws[SIGN_ANCHORS[key]].value = OFFICIAL_SIGN_FALLBACK
+
+
+    # --- header mapping ---
+    ws["AY1"].value = core["matchNumber"]
+    ws["AL4"].value = core.get("venueAddress") or ""
+    ws["C4"].value = core["hostName"]
+    ws["C7"].value = core["guestName"]
+    # Nazwa drużyny w wierszach 9 i 33: scalenie zaczyna się od fizycznej
+    # kolumny D (logicznie C), tuż za etykietą „A (nazwa)" w B:C - bliżej
+    # lewej krawędzi niż dawne E:U. Szablony mają to scalenie od 2026-09-07.
+    ws["C9"].value = core["hostName"]
+    ws["C33"].value = core["guestName"]
+
+    # Kratka „ZAWODY": rodzaj rozgrywek, wiek i płeć z numeru meczu, a gdy
+    # numer nie ma litery płci - ze składów obu drużyn. Adresy fizyczne,
+    # stąd `ws_raw`. Nierozpoznany numer zostawia kratkę pustą jak dotąd.
+    _mark_protocol_header(
+        ws_raw,
+        match_number=core["matchNumber"],
+        player_names=[*host_names.values(), *guest_names.values()],
+    )
+
+    ws["AL6"].value = str(core["scoreHost"])
+    ws["AQ6"].value = str(core["scoreGuest"])
+    ws["AU6"].value = str(core["halfScoreHost"])
+    ws["AY6"].value = str(core["halfScoreGuest"])
+    ws["BB6"].value = winner
+
+    # --- timeouts mapping ---
+    _place_timeouts(ws, team_timeouts=tt_host, half_ms=half_ms, is_host=True)
+    _place_timeouts(ws, team_timeouts=tt_guest, half_ms=half_ms, is_host=False)
+
+    # --- penalties totals ---
+    ws["AN61"].value = str(pk_host_total)
+    ws["AR61"].value = str(pk_host_goals)
+    ws["AY61"].value = str(pk_guest_total)
+    ws["BC61"].value = str(pk_guest_goals)
+
+    # --- players numbers + stats ---
+    # UWAGA: ptaszki wstawiamy TU, czyli PRZED wb.copy_worksheet niżej —
+    # dzięki temu _copy_images_safe przeniesie je na stronę 2 i na stronę
+    # rzutów karnych. Przeniesienie tego bloku poniżej kopiowania sprawi,
+    # że ptaszki znikną z kolejnych stron.
+    _fill_players_block(
+        ws,
+        players=core["hostPlayers"],
+        stats_by_number=host_stats,
+        fullnames_by_number=host_names,
+        start_row=HOST_PLAYER_START_ROW,
+        end_row=HOST_PLAYER_END_ROW,
+        exam_by_number=host_exams,
+        mark_ws=ws_raw,
+        max_minute=core["halfTimeMin"] * 2 + 10 * len(ot_events),
+        struck_numbers=host_struck,
+    )
+    _fill_players_block(
+        ws,
+        players=core["guestPlayers"],
+        stats_by_number=guest_stats,
+        fullnames_by_number=guest_names,
+        start_row=GUEST_PLAYER_START_ROW,
+        end_row=GUEST_PLAYER_END_ROW,
+        exam_by_number=guest_exams,
+        mark_ws=ws_raw,
+        max_minute=core["halfTimeMin"] * 2 + 10 * len(ot_events),
+        struck_numbers=guest_struck,
+    )
+
+    # Osoby towarzyszące gospodarzy
+    ws["B27"].value  = host_comp_names.get("A", "")
+    ws["K27"].value  = host_comp_names.get("B", "")
+    ws["R27"].value  = host_comp_names.get("C", "")
+    ws["Y27"].value  = host_comp_names.get("D", "")
+    ws["AF27"].value = host_comp_names.get("E", "")
+
+    # Osoby towarzyszące gości
+    ws["B51"].value  = guest_comp_names.get("A", "")
+    ws["K51"].value  = guest_comp_names.get("B", "")
+    ws["R51"].value  = guest_comp_names.get("C", "")
+    ws["Y51"].value  = guest_comp_names.get("D", "")
+    ws["AF51"].value = guest_comp_names.get("E", "")
+
+    # =========================
+    # FUNKCJA + LICENCJA osób towarzyszących
+    # (wg Twojego mapowania komórek)
+    # =========================
+
+    # GOSPODARZE:
+    # A: function A28, license A29
+    ws["A28"].value  = host_comp_meta.get("A", {}).get("function", "")
+    ws["A29"].value  = host_comp_meta.get("A", {}).get("license", "")
+
+    # B: function J28, license J29
+    ws["J28"].value  = host_comp_meta.get("B", {}).get("function", "")
+    ws["J29"].value  = host_comp_meta.get("B", {}).get("license", "")
+
+    # C: function Q28, license Q29
+    ws["Q28"].value  = host_comp_meta.get("C", {}).get("function", "")
+    ws["Q29"].value  = host_comp_meta.get("C", {}).get("license", "")
+
+    # D: function X28, license X29
+    ws["X28"].value  = host_comp_meta.get("D", {}).get("function", "")
+    ws["X29"].value  = host_comp_meta.get("D", {}).get("license", "")
+
+    # E: function AE28, license AE29
+    ws["AE28"].value = host_comp_meta.get("E", {}).get("function", "")
+    ws["AE29"].value = host_comp_meta.get("E", {}).get("license", "")
+
+
+    # GOŚCIE:
+    # A: function A52, license A53
+    ws["A52"].value  = guest_comp_meta.get("A", {}).get("function", "")
+    ws["A53"].value  = guest_comp_meta.get("A", {}).get("license", "")
+
+    # B: function J52, license J53
+    ws["J52"].value  = guest_comp_meta.get("B", {}).get("function", "")
+    ws["J53"].value  = guest_comp_meta.get("B", {}).get("license", "")
+
+    # C: function Q52, license Q53
+    ws["Q52"].value  = guest_comp_meta.get("C", {}).get("function", "")
+    ws["Q53"].value  = guest_comp_meta.get("C", {}).get("license", "")
+
+    # D: function X52, license X53
+    ws["X52"].value  = guest_comp_meta.get("D", {}).get("function", "")
+    ws["X53"].value  = guest_comp_meta.get("D", {}).get("license", "")
+
+    # E: function AE52, license AE53
+    ws["AE52"].value = guest_comp_meta.get("E", {}).get("function", "")
+    ws["AE53"].value = guest_comp_meta.get("E", {}).get("license", "")
+
+
+    # --- Kary osób towarzyszących (format: U/2'/D - MM:SS) ---
+
+    # HOST A..E (row 30)
+    ws["A30"].value  = host_comp_pen.get("A", {}).get("warn", "---")
+    ws["D30"].value  = host_comp_pen.get("A", {}).get("p2", "---")
+    ws["G30"].value  = host_comp_pen.get("A", {}).get("disq", "---")
+
+    ws["J30"].value  = host_comp_pen.get("B", {}).get("warn", "---")
+    ws["L30"].value  = host_comp_pen.get("B", {}).get("p2", "---")
+    ws["O30"].value  = host_comp_pen.get("B", {}).get("disq", "---")
+
+    ws["Q30"].value  = host_comp_pen.get("C", {}).get("warn", "---")
+    ws["S30"].value  = host_comp_pen.get("C", {}).get("p2", "---")
+    ws["V30"].value  = host_comp_pen.get("C", {}).get("disq", "---")
+
+    ws["X30"].value  = host_comp_pen.get("D", {}).get("warn", "---")
+    ws["Z30"].value  = host_comp_pen.get("D", {}).get("p2", "---")
+    ws["AC30"].value = host_comp_pen.get("D", {}).get("disq", "---")
+
+    ws["AE30"].value = host_comp_pen.get("E", {}).get("warn", "---")
+    ws["AH30"].value = host_comp_pen.get("E", {}).get("p2", "---")
+    ws["AJ30"].value = host_comp_pen.get("E", {}).get("disq", "---")
+
+    # GUEST A..E (row 54)
+    ws["A54"].value  = guest_comp_pen.get("A", {}).get("warn", "---")
+    ws["D54"].value  = guest_comp_pen.get("A", {}).get("p2", "---")
+    ws["G54"].value  = guest_comp_pen.get("A", {}).get("disq", "---")
+
+    ws["J54"].value  = guest_comp_pen.get("B", {}).get("warn", "---")
+    ws["L54"].value  = guest_comp_pen.get("B", {}).get("p2", "---")
+    ws["O54"].value  = guest_comp_pen.get("B", {}).get("disq", "---")
+
+    ws["Q54"].value  = guest_comp_pen.get("C", {}).get("warn", "---")
+    ws["S54"].value  = guest_comp_pen.get("C", {}).get("p2", "---")
+    ws["V54"].value  = guest_comp_pen.get("C", {}).get("disq", "---")
+
+    ws["X54"].value  = guest_comp_pen.get("D", {}).get("warn", "---")
+    ws["Z54"].value  = guest_comp_pen.get("D", {}).get("p2", "---")
+    ws["AC54"].value = guest_comp_pen.get("D", {}).get("disq", "---")
+
+    ws["AE54"].value = guest_comp_pen.get("E", {}).get("warn", "---")
+    ws["AH54"].value = guest_comp_pen.get("E", {}).get("p2", "---")
+    ws["AJ54"].value = guest_comp_pen.get("E", {}).get("disq", "---")
+
+    # --- Companion crossouts (B-E) if empty ---
+    _apply_companion_crossouts(
+        ws,
+        host_names=host_comp_names,
+        host_meta=host_comp_meta,
+        host_pen=host_comp_pen,
+        guest_names=guest_comp_names,
+        guest_meta=guest_comp_meta,
+        guest_pen=guest_comp_pen,
+    )
+
+    # Sędziowie
+    _set_cell_fallback(ws, "I62", core.get("referee1"), OFFICIAL_NAME_FALLBACK)
+    _set_cell_fallback(ws, "I63", core.get("referee2"), OFFICIAL_NAME_FALLBACK)
+    _set_cell_fallback(ws, "I64", core.get("secretary"), OFFICIAL_NAME_FALLBACK)
+    _set_cell_fallback(ws, "I65", core.get("timekeeper"), OFFICIAL_NAME_FALLBACK)
+    _set_cell_fallback(ws, "I66", core.get("delegate"), OFFICIAL_NAME_FALLBACK)
+    if has_second_delegate:
+        _set_cell_fallback(ws, "I67", core.get("delegate2"), OFFICIAL_NAME_FALLBACK)
+
+    # --- timeline (match events) + optional pages (overflow + shootout) ---
+    evs1, evs2 = _extract_timeline_events(data_json)
+    needs_timeline_page2 = (len(evs1) > TIMELINE_MAX_ROWS) or (len(evs2) > TIMELINE_MAX_ROWS)
+
+    needs_shootout_page = _shootout_needed(data_json)
+
+    # Tworzymy listę stron (arkuszy) w kolejności: 1, (2 - overflow), (shootout), (UWAGI - zawsze ostatnie jeśli warunek)
+    pages = [ws]
+
+    ws2 = None
+    if needs_timeline_page2:
+        ws2_raw = wb.copy_worksheet(ws_raw)
+        _copy_images_safe(ws_raw, ws2_raw)
+        try:
+            ws2_raw.title = "Strona 2"
+        except Exception:
+            pass
+        ws2 = ShiftedWS(ws2_raw)
+        pages.append(ws2)
+
+    # Dogrywka: kartka na każdy rozegrany etap, przed rzutami karnymi.
+    ot_pages: List[Tuple[int, Any, Any]] = []
+    for stage in ot_events:
+        ws_ot_raw = wb.copy_worksheet(ws_raw)
+        _copy_images_safe(ws_raw, ws_ot_raw)
+        try:
+            ws_ot_raw.title = "Dogrywka %d" % stage
+        except Exception:
+            pass
+        ws_ot = ShiftedWS(ws_ot_raw)
+        ot_pages.append((stage, ws_ot, ws_ot_raw))
+        pages.append(ws_ot)
+
+    ws_shoot = None
+    if needs_shootout_page:
+        ws_shoot_raw = wb.copy_worksheet(ws_raw)
+        _copy_images_safe(ws_raw, ws_shoot_raw)
+        try:
+            ws_shoot_raw.title = "Rzuty karne"
+        except Exception:
+            pass
+        ws_shoot = ShiftedWS(ws_shoot_raw)
+        pages.append(ws_shoot)
+
+    ws_notes = None
+    notes_header_rows: List[int] = []
+    if needs_detailed_notes_page:
+        date_ddmmyyyy = _fmt_date_ddmmyyyy(extras.get("matchDate") or "")
+        place = _notes_place(core)
+
+        # preferuj dane z extras.officials (bo tam masz fullName + signature)
+        ref1_name = ((officials.get("referee1") or {}).get("fullName") or core.get("referee1") or "").strip()
+        ref2_name = ((officials.get("referee2") or {}).get("fullName") or core.get("referee2") or "").strip()
+
+        ref1_sig = official_sig_bytes.get("referee1", b"")
+        ref2_sig = official_sig_bytes.get("referee2", b"")
+
+        # Numery stron znamy dopiero po zbudowaniu wszystkich arkuszy, a
+        # sama strona uwag może zająć więcej niż jedną kartkę - dlatego
+        # helper oddaje wiersze nagłówków, a wpisujemy w nie numery niżej.
+        ws_notes, notes_header_rows = _create_detailed_notes_sheet(
+            wb,
+            date_ddmmyyyy=date_ddmmyyyy,
+            place=place,
+            notes_text=detailed_notes_text,
+            referee1_name=ref1_name,
+            referee2_name=ref2_name,
+            referee1_sig_bytes=ref1_sig,
+            referee2_sig_bytes=ref2_sig,
+        )
+        pages.append(ws_notes)
+
+    # 1) Numeracja stron. Arkusz uwag NIE jest jedną stroną - przy długim
+    #    opisie rozlewa się na kilka kartek, więc do sumy wchodzi tyle
+    #    stron, ile nagłówków w nim postawiliśmy.
+    notes_pages = len(notes_header_rows)
+    protocol_pages = len(pages) - (1 if ws_notes is not None else 0)
+    total_pages = protocol_pages + notes_pages
+
+    # Arkusze protokołu: AQ2 = STRONA X/N (jak dotychczas)
+    # Kartki dogrywki i - gdy dogrywka była - karnych mówią w nawiasie, czym są.
+    page_kind = {id(p): OT_STAGE_NAMES.get(st, "DOGRYWKA") for st, p, _ in ot_pages}
+    if ot_pages and ws_shoot is not None:
+        page_kind[id(ws_shoot)] = "RZUTY KARNE"
+    if total_pages > 1:
+        for i, p in enumerate(pages, start=1):
+            if p is ws_notes:
+                continue
+            kind = page_kind.get(id(p))
+            p["AQ2"].value = f"STRONA {i}/{total_pages}" + (f" ({kind})" if kind else "")
+    else:
+        ws["AQ2"].value = ""
+
+    # Strony uwag numerujemy dalej, od miejsca, w którym skończył protokół.
+    if ws_notes is not None:
+        for i, hdr_row in enumerate(notes_header_rows):
+            ws_notes.cell(row=hdr_row, column=1).value = (
+                f"Strona {protocol_pages + 1 + i}/{total_pages}"
+            )
+
+    # 2) Wypełnij przebieg meczu na stronach 1 oraz (opcjonalnie) 2
+    if needs_timeline_page2 and ws2 is not None:
+        _fill_timeline_pages(
+            ws,
+            ws2,
+            data_json=data_json,
+            half_ms=half_ms,
+            half_score_host=core["halfScoreHost"],
+            half_score_guest=core["halfScoreGuest"],
+        )
+    else:
+        _fill_timeline_pages(
+            ws,
+            None,
+            data_json=data_json,
+            half_ms=half_ms,
+            half_score_host=core["halfScoreHost"],
+            half_score_guest=core["halfScoreGuest"],
+        )
+
+    # 2b) Dogrywka: start = wynik po czasie regulaminowym, potem po każdym etapie.
+    if ot_pages:
+        _reg1, reg2 = _extract_timeline_events(data_json)
+        h_at, g_at = _advance_scores_for_events(
+            reg2, core["halfScoreHost"], core["halfScoreGuest"]
+        )
+        for stage, ws_ot, ws_ot_raw in ot_pages:
+            first, second = ot_events[stage]
+            h_at, g_at = _fill_overtime_page(
+                ws_ot, ws_ot_raw, stage=stage, first=first, second=second,
+                half_ms=half_ms, start_host=h_at, start_guest=g_at,
+            )
+
+    # 3) Jeśli jest strona karnych – podmień przebieg na "RZUTY KARNE"
+    if ws_shoot is not None:
+        _fill_shootout_page(ws_shoot, data_json=data_json)
+
+
+    # Nagłówek/stopka DOPIERO tutaj — po wszystkich `copy_worksheet`, żeby
+    # objęły też stronę uwag i stronę rzutów karnych.
+    _apply_protocol_page_marks(
+        wb,
+        match_id=match_id,
+        generated_by=generated_by,
+        generated_at=generated_at,
+        audit_code=audit_code,
+        admin_note=admin_note,
+        footer=footer,
+    )
+
+    wb.save(filled_xlsx)
+
+    # --- convert to PDF ---
+    # `_convert_xlsx_to_pdf` woła `subprocess.run` na LibreOffice, co blokuje
+    # wątek na kilka sekund. Ta funkcja jest `async def`, a serwer startuje
+    # jako `uvicorn main:app` BEZ `--workers`, więc jedna pętla zdarzeń
+    # obsługuje całą flotę: bez `to_thread` generowanie jednego protokołu
+    # zawiesza KAŻDE inne żądanie w tym czasie.
+    # Miejsce w kolejce PRZED odpaleniem LibreOffice - patrz `_pdf_slot`.
+    async with _pdf_slot():
+        pdf_path = await asyncio.to_thread(_convert_xlsx_to_pdf, filled_xlsx, td)
+    return td, pdf_path, core
+
+
 @router.post(
     "/judge/results/protocol/pdf",
     summary="Generuj PDF z protokołu na podstawie data_json (ProEl) i szablonu XLSX",
@@ -5804,561 +6507,15 @@ async def generate_protocol_pdf(
     # opisuje to, co przysłał sędzia, a nie to, co dołożył serwer.
     data_json = await _with_exam_overlay(data_json, actor_judge_id)
 
-    core = _get_match_core(data_json)
-    has_second_delegate = bool(core.get("delegate2"))
-
-    # Drugi delegat ma własny, dodatkowy wiersz w oficjalnym wzorze. Zwykły
-    # mecz nadal korzysta z dotychczasowego pliku, więc jego układ i wydruk
-    # pozostają bit po bicie po staremu.
-    template_name = _protocol_template_name(core)
-    template_path = SysPath(__file__).resolve().parent / "templates" / template_name
-    if not template_path.exists():
-        raise HTTPException(
-            500,
-            f"Brak szablonu XLSX: {template_path}. Umieść plik w app/templates/{template_name} i dodaj do repo.",
-        )
-
-    half_ms = core["halfTimeMin"] * 60 * 1000
-
-    # penalties totals
-    pen = data_json.get("penaltyStats") or {}
-    pen_h = pen.get("host") or {}
-    pen_g = pen.get("guest") or {}
-    pk_host_total = _safe_int(pen_h.get("total"), 0)
-    pk_host_goals = _safe_int(pen_h.get("goals"), 0)
-    pk_guest_total = _safe_int(pen_g.get("total"), 0)
-    pk_guest_goals = _safe_int(pen_g.get("goals"), 0)
-
-    # timeouts
-    tt = data_json.get("teamTimeouts") or {}
-    tt_host = tt.get("host") or {}
-    tt_guest = tt.get("guest") or {}
-
-    # players stats
-    host_stats = _player_stats_map(data_json, "host")
-    guest_stats = _player_stats_map(data_json, "guest")
-    host_names = _player_fullname_map_from_cards(core.get("hostPlayerCards") or [])
-    guest_names = _player_fullname_map_from_cards(core.get("guestPlayerCards") or [])
-
-    if not host_names:
-        host_names = _player_fullname_map_from_stats(host_stats)
-    if not guest_names:
-        guest_names = _player_fullname_map_from_stats(guest_stats)
-
-    # Badania lekarskie — pusta mapa dla starszych wersji aplikacji.
-    exam_requirement = exam_requirement_for_code(match_number)
-    host_exams = _player_exam_map_from_cards(
-        core.get("hostPlayerCards") or [], exam_requirement
-    )
-    guest_exams = _player_exam_map_from_cards(
-        core.get("guestPlayerCards") or [], exam_requirement
-    )
-    host_struck = _struck_numbers_from_cards(core.get("hostPlayerCards") or [])
-    guest_struck = _struck_numbers_from_cards(core.get("guestPlayerCards") or [])
-
-    host_comp_names = _companion_fullname_map(core.get("hostCompanions") or [])
-    guest_comp_names = _companion_fullname_map(core.get("guestCompanions") or [])
-
-    host_comp_meta = _companion_meta_map(core.get("hostCompanions") or [])
-    guest_comp_meta = _companion_meta_map(core.get("guestCompanions") or [])
-
-    # Przebieg meczu jako drugie źródło kar ławki - patrz `_companion_events_penalties`.
-    comp_events = _companion_events_penalties(data_json)
-    host_comp_pen = _companion_penalty_strings(
-        core.get("hostCompanions") or [], comp_events.get("host")
-    )
-    guest_comp_pen = _companion_penalty_strings(
-        core.get("guestCompanions") or [], comp_events.get("guest")
-    )
-
-    # winner (A/B) – przy remisie rozstrzygamy z penaltyScore
-    winner = ""
-    if core["scoreHost"] > core["scoreGuest"]:
-        winner = "A"
-    elif core["scoreGuest"] > core["scoreHost"]:
-        winner = "B"
-    else:
-        ph, pg = _parse_penalty_score(data_json.get("penaltyScore") or "")
-        if ph > pg:
-            winner = "A"
-        elif pg > ph:
-            winner = "B"
-        else:
-            winner = ""  # jeśli brak/niepoprawny penaltyScore
-
-
     try:
-        td = tempfile.mkdtemp(prefix="protocol_")  # ✅ nie usuwa się samo
-        safe_code = re.sub(r"[^0-9A-Za-z_-]+", "_", (core.get("matchNumber") or "mecz"))
-        filled_xlsx = os.path.join(td, f"protocol_{safe_code}.xlsx")
-
-        wb = load_workbook(str(template_path))
-
-        # 🔥 kluczowe: zanim cokolwiek zapiszesz / skopiujesz arkusze, rehydratacja obrazów
-        media = _load_template_media_bytes(str(template_path))
-        _rehydrate_images_in_workbook(wb, media)
-
-        # Szablon ma dołożoną kolumnę ptaszków przed dawną kolumną A, więc
-        # adresujemy arkusz przez nakładkę. `ws_raw` jest potrzebny wszędzie
-        # tam, gdzie liczą się współrzędne fizyczne: kopiowanie arkuszy,
-        # przenoszenie obrazków i wstawianie samych ptaszków.
-        ws_raw = wb.active
-        _configure_protocol_page(
-            ws_raw, has_second_delegate=has_second_delegate
-        )
-        ws = ShiftedWS(ws_raw)
-
-        # --- extras (NOWE POLA Z data_json) ---
-        mc = data_json.get("matchConfig") or {}
-        extras = mc.get("extras") or {}
-
-        # --- detailed referee notes (last page) ---
-        detailed_notes = bool(extras.get("detailedRefereeNotes")) if extras.get("detailedRefereeNotes") is not None else False
-        detailed_notes_text = (extras.get("detailedRefereeNotesText") or "").strip()
-
-        needs_detailed_notes_page = bool(detailed_notes and detailed_notes_text != "")
-
-        # data/godzina
-        ws["AB8"].value = _fmt_date_ddmmyyyy(extras.get("matchDate"))
-        ws["AH8"].value = _fmt_time_hhmm(extras.get("matchTime"))
-
-        # medyk
-        medic = extras.get("medic") or {}
-        ws["U57"].value = (medic.get("fullName") or "").strip()
-        ws["U58"].value = (medic.get("number") or "").strip()
-        # Rola z wielkiej litery: aplikacja trzyma ją małymi („ratownik
-        # medyczny"), ale na ekranie i na protokole pokazuje jako nazwę własną
-        # rubryki. Pusta rola zostawia rubrykę pustą - medyk bywa nieobecny,
-        # a kreska sugerowałaby, że ktoś tu jest bez wpisanej funkcji.
-        medic_role = (medic.get("role") or "").strip()
-        ws[MEDIC_ROLE_CELL].value = (
-            medic_role[:1].upper() + medic_role[1:] if medic_role else ""
-        )
-
-        # widzowie / pojemność
-        ws["G58"].value = extras.get("spectatorsCount") if extras.get("spectatorsCount") is not None else ""
-        ws["Q58"].value = extras.get("venueCapacity") if extras.get("venueCapacity") is not None else ""
-
-        # szczegółowe uwagi sędziów: brak -> O57, verte -> S57
-        ws["O57"].value = "X" if not detailed_notes else ""
-        ws["S57"].value = "X" if detailed_notes else ""
-
-        # rejestracja zawodów: tak -> O59, nie -> S59
-        event_reg = bool(extras.get("eventRegistration")) if extras.get("eventRegistration") is not None else False
-        ws["O59"].value = "X" if event_reg else ""
-        ws["S59"].value = "X" if not event_reg else ""
-
-        # dodatkowy raport: tak -> O60, nie -> S60
-        extra_report = bool(extras.get("extraReport")) if extras.get("extraReport") is not None else False
-        ws["O60"].value = "X" if extra_report else ""
-        ws["S60"].value = "X" if not extra_report else ""
-
-        # miejscowości sędziów (W62..W66)
-        officials = extras.get("officials") or {}
-
-        _set_cell_fallback(ws, "W62", (officials.get("referee1") or {}).get("city"), OFFICIAL_CITY_FALLBACK)
-        _set_cell_fallback(ws, "W63", (officials.get("referee2") or {}).get("city"), OFFICIAL_CITY_FALLBACK)
-        _set_cell_fallback(ws, "W64", (officials.get("secretary") or {}).get("city"), OFFICIAL_CITY_FALLBACK)
-        _set_cell_fallback(ws, "W65", (officials.get("timekeeper") or {}).get("city"), OFFICIAL_CITY_FALLBACK)
-        _set_cell_fallback(ws, "W66", (officials.get("delegate") or {}).get("city"), OFFICIAL_CITY_FALLBACK)
-        if has_second_delegate:
-            _set_cell_fallback(ws, "W67", (officials.get("delegate2") or {}).get("city"), OFFICIAL_CITY_FALLBACK)
-
-        # --- SIGNATURES (PNG z backendu) ---
-        # 1) podpisy drużyn
-        host_sig_url = _full_static_url(extras.get("hostTeamSignature") or "")
-        guest_sig_url = _full_static_url(extras.get("guestTeamSignature") or "")
-
-        host_sig_bytes = await _fetch_png_bytes(host_sig_url)
-        guest_sig_bytes = await _fetch_png_bytes(guest_sig_url)
-
-        _add_signature_image(
-            ws,
-            image_bytes=host_sig_bytes,
-            anchor_cell=SIGN_ANCHORS["hostTeamSignature"],
-            max_width_px=74,
-            max_height_px=41,
-        )
-        _add_signature_image(
-            ws,
-            image_bytes=guest_sig_bytes,
-            anchor_cell=SIGN_ANCHORS["guestTeamSignature"],
-            max_width_px=74,
-            max_height_px=41,
-        )
-
-        # 2) podpis medyka
-        medic_sig_url = _full_static_url((medic.get("signature") or "").strip())
-        medic_sig_bytes = await _fetch_png_bytes(medic_sig_url)
-        _add_signature_image(
-            ws,
-            image_bytes=medic_sig_bytes,
-            anchor_cell=SIGN_ANCHORS["medic"],
-            max_width_px=112,
-            max_height_px=37,
-        )
-
-        # 3) podpisy officials
-        def _off_sig_url(key: str) -> str:
-            return _full_static_url((((officials.get(key) or {}).get("signature")) or "").strip())
-
-        official_sig_bytes: Dict[str, bytes] = {}
-
-        signature_roles = ["referee1", "referee2", "secretary", "timekeeper", "delegate"]
-        if has_second_delegate:
-            signature_roles.append("delegate2")
-        for key in signature_roles:
-            url = _off_sig_url(key)
-            blob = await _fetch_png_bytes(url)
-            official_sig_bytes[key] = blob or b""
-
-            # Ramka podpisu sędziego, liczona z rubryki w szablonie, a nie
-            # na oko: AH..AL to pięć kolumn po 1,332 znaku, czyli 5 x 16 px.
-            # Ta sama arytmetyka trzyma ramkę medyka (AA..AG = 7 x 16 = 112).
-            # Rubryka urosła z trzech kolumn na pięć, więc szerokość idzie z
-            # 60 na 80 px - dokładnie tyle, ile jest miejsca, ani piksela
-            # w blok RZUTÓW KARNYCH zaczynający się w AM.
-            #
-            # Wysokość podnosimy razem z nią i to ona zwykle decyduje:
-            # `_add_signature_image` skaluje proporcjonalnie, a podpis po
-            # obcięciu marginesów (`_trim_ink_margins`) jest przeważnie
-            # węższy niż 5:1. Przy 16 px szerokie 80 px zostawałoby puste.
-            # Wiersz oficjela ma 17,6-19,2 px, więc 18 px wypełnia go bez
-            # wchodzenia w wiersz niżej.
-            ok = _add_signature_image(
-                ws,
-                image_bytes=blob,
-                anchor_cell=SIGN_ANCHORS[key],
-                max_width_px=OFFICIAL_SIGN_MAX_W_PX,
-                max_height_px=OFFICIAL_SIGN_MAX_H_PX,
-            )
-
-            if not ok:
-                ws[SIGN_ANCHORS[key]].value = OFFICIAL_SIGN_FALLBACK
-
-
-        # --- header mapping ---
-        ws["AY1"].value = core["matchNumber"]
-        ws["AL4"].value = core.get("venueAddress") or ""
-        ws["C4"].value = core["hostName"]
-        ws["C7"].value = core["guestName"]
-        # Nazwa drużyny w wierszach 9 i 33: scalenie zaczyna się od fizycznej
-        # kolumny D (logicznie C), tuż za etykietą „A (nazwa)" w B:C - bliżej
-        # lewej krawędzi niż dawne E:U. Szablony mają to scalenie od 2026-09-07.
-        ws["C9"].value = core["hostName"]
-        ws["C33"].value = core["guestName"]
-
-        # Kratka „ZAWODY": rodzaj rozgrywek, wiek i płeć z numeru meczu, a gdy
-        # numer nie ma litery płci - ze składów obu drużyn. Adresy fizyczne,
-        # stąd `ws_raw`. Nierozpoznany numer zostawia kratkę pustą jak dotąd.
-        _mark_protocol_header(
-            ws_raw,
-            match_number=core["matchNumber"],
-            player_names=[*host_names.values(), *guest_names.values()],
-        )
-
-        ws["AL6"].value = str(core["scoreHost"])
-        ws["AQ6"].value = str(core["scoreGuest"])
-        ws["AU6"].value = str(core["halfScoreHost"])
-        ws["AY6"].value = str(core["halfScoreGuest"])
-        ws["BB6"].value = winner
-
-        # --- timeouts mapping ---
-        _place_timeouts(ws, team_timeouts=tt_host, half_ms=half_ms, is_host=True)
-        _place_timeouts(ws, team_timeouts=tt_guest, half_ms=half_ms, is_host=False)
-
-        # --- penalties totals ---
-        ws["AN61"].value = str(pk_host_total)
-        ws["AR61"].value = str(pk_host_goals)
-        ws["AY61"].value = str(pk_guest_total)
-        ws["BC61"].value = str(pk_guest_goals)
-
-        # --- players numbers + stats ---
-        # UWAGA: ptaszki wstawiamy TU, czyli PRZED wb.copy_worksheet niżej —
-        # dzięki temu _copy_images_safe przeniesie je na stronę 2 i na stronę
-        # rzutów karnych. Przeniesienie tego bloku poniżej kopiowania sprawi,
-        # że ptaszki znikną z kolejnych stron.
-        _fill_players_block(
-            ws,
-            players=core["hostPlayers"],
-            stats_by_number=host_stats,
-            fullnames_by_number=host_names,
-            start_row=HOST_PLAYER_START_ROW,
-            end_row=HOST_PLAYER_END_ROW,
-            exam_by_number=host_exams,
-            mark_ws=ws_raw,
-            max_minute=core["halfTimeMin"] * 2,
-            struck_numbers=host_struck,
-        )
-        _fill_players_block(
-            ws,
-            players=core["guestPlayers"],
-            stats_by_number=guest_stats,
-            fullnames_by_number=guest_names,
-            start_row=GUEST_PLAYER_START_ROW,
-            end_row=GUEST_PLAYER_END_ROW,
-            exam_by_number=guest_exams,
-            mark_ws=ws_raw,
-            max_minute=core["halfTimeMin"] * 2,
-            struck_numbers=guest_struck,
-        )
-
-        # Osoby towarzyszące gospodarzy
-        ws["B27"].value  = host_comp_names.get("A", "")
-        ws["K27"].value  = host_comp_names.get("B", "")
-        ws["R27"].value  = host_comp_names.get("C", "")
-        ws["Y27"].value  = host_comp_names.get("D", "")
-        ws["AF27"].value = host_comp_names.get("E", "")
-
-        # Osoby towarzyszące gości
-        ws["B51"].value  = guest_comp_names.get("A", "")
-        ws["K51"].value  = guest_comp_names.get("B", "")
-        ws["R51"].value  = guest_comp_names.get("C", "")
-        ws["Y51"].value  = guest_comp_names.get("D", "")
-        ws["AF51"].value = guest_comp_names.get("E", "")
-
-        # =========================
-        # FUNKCJA + LICENCJA osób towarzyszących
-        # (wg Twojego mapowania komórek)
-        # =========================
-
-        # GOSPODARZE:
-        # A: function A28, license A29
-        ws["A28"].value  = host_comp_meta.get("A", {}).get("function", "")
-        ws["A29"].value  = host_comp_meta.get("A", {}).get("license", "")
-
-        # B: function J28, license J29
-        ws["J28"].value  = host_comp_meta.get("B", {}).get("function", "")
-        ws["J29"].value  = host_comp_meta.get("B", {}).get("license", "")
-
-        # C: function Q28, license Q29
-        ws["Q28"].value  = host_comp_meta.get("C", {}).get("function", "")
-        ws["Q29"].value  = host_comp_meta.get("C", {}).get("license", "")
-
-        # D: function X28, license X29
-        ws["X28"].value  = host_comp_meta.get("D", {}).get("function", "")
-        ws["X29"].value  = host_comp_meta.get("D", {}).get("license", "")
-
-        # E: function AE28, license AE29
-        ws["AE28"].value = host_comp_meta.get("E", {}).get("function", "")
-        ws["AE29"].value = host_comp_meta.get("E", {}).get("license", "")
-
-
-        # GOŚCIE:
-        # A: function A52, license A53
-        ws["A52"].value  = guest_comp_meta.get("A", {}).get("function", "")
-        ws["A53"].value  = guest_comp_meta.get("A", {}).get("license", "")
-
-        # B: function J52, license J53
-        ws["J52"].value  = guest_comp_meta.get("B", {}).get("function", "")
-        ws["J53"].value  = guest_comp_meta.get("B", {}).get("license", "")
-
-        # C: function Q52, license Q53
-        ws["Q52"].value  = guest_comp_meta.get("C", {}).get("function", "")
-        ws["Q53"].value  = guest_comp_meta.get("C", {}).get("license", "")
-
-        # D: function X52, license X53
-        ws["X52"].value  = guest_comp_meta.get("D", {}).get("function", "")
-        ws["X53"].value  = guest_comp_meta.get("D", {}).get("license", "")
-
-        # E: function AE52, license AE53
-        ws["AE52"].value = guest_comp_meta.get("E", {}).get("function", "")
-        ws["AE53"].value = guest_comp_meta.get("E", {}).get("license", "")
-
-
-        # --- Kary osób towarzyszących (format: U/2'/D - MM:SS) ---
-
-        # HOST A..E (row 30)
-        ws["A30"].value  = host_comp_pen.get("A", {}).get("warn", "---")
-        ws["D30"].value  = host_comp_pen.get("A", {}).get("p2", "---")
-        ws["G30"].value  = host_comp_pen.get("A", {}).get("disq", "---")
-
-        ws["J30"].value  = host_comp_pen.get("B", {}).get("warn", "---")
-        ws["L30"].value  = host_comp_pen.get("B", {}).get("p2", "---")
-        ws["O30"].value  = host_comp_pen.get("B", {}).get("disq", "---")
-
-        ws["Q30"].value  = host_comp_pen.get("C", {}).get("warn", "---")
-        ws["S30"].value  = host_comp_pen.get("C", {}).get("p2", "---")
-        ws["V30"].value  = host_comp_pen.get("C", {}).get("disq", "---")
-
-        ws["X30"].value  = host_comp_pen.get("D", {}).get("warn", "---")
-        ws["Z30"].value  = host_comp_pen.get("D", {}).get("p2", "---")
-        ws["AC30"].value = host_comp_pen.get("D", {}).get("disq", "---")
-
-        ws["AE30"].value = host_comp_pen.get("E", {}).get("warn", "---")
-        ws["AH30"].value = host_comp_pen.get("E", {}).get("p2", "---")
-        ws["AJ30"].value = host_comp_pen.get("E", {}).get("disq", "---")
-
-        # GUEST A..E (row 54)
-        ws["A54"].value  = guest_comp_pen.get("A", {}).get("warn", "---")
-        ws["D54"].value  = guest_comp_pen.get("A", {}).get("p2", "---")
-        ws["G54"].value  = guest_comp_pen.get("A", {}).get("disq", "---")
-
-        ws["J54"].value  = guest_comp_pen.get("B", {}).get("warn", "---")
-        ws["L54"].value  = guest_comp_pen.get("B", {}).get("p2", "---")
-        ws["O54"].value  = guest_comp_pen.get("B", {}).get("disq", "---")
-
-        ws["Q54"].value  = guest_comp_pen.get("C", {}).get("warn", "---")
-        ws["S54"].value  = guest_comp_pen.get("C", {}).get("p2", "---")
-        ws["V54"].value  = guest_comp_pen.get("C", {}).get("disq", "---")
-
-        ws["X54"].value  = guest_comp_pen.get("D", {}).get("warn", "---")
-        ws["Z54"].value  = guest_comp_pen.get("D", {}).get("p2", "---")
-        ws["AC54"].value = guest_comp_pen.get("D", {}).get("disq", "---")
-
-        ws["AE54"].value = guest_comp_pen.get("E", {}).get("warn", "---")
-        ws["AH54"].value = guest_comp_pen.get("E", {}).get("p2", "---")
-        ws["AJ54"].value = guest_comp_pen.get("E", {}).get("disq", "---")
-
-        # --- Companion crossouts (B-E) if empty ---
-        _apply_companion_crossouts(
-            ws,
-            host_names=host_comp_names,
-            host_meta=host_comp_meta,
-            host_pen=host_comp_pen,
-            guest_names=guest_comp_names,
-            guest_meta=guest_comp_meta,
-            guest_pen=guest_comp_pen,
-        )
-
-        # Sędziowie
-        _set_cell_fallback(ws, "I62", core.get("referee1"), OFFICIAL_NAME_FALLBACK)
-        _set_cell_fallback(ws, "I63", core.get("referee2"), OFFICIAL_NAME_FALLBACK)
-        _set_cell_fallback(ws, "I64", core.get("secretary"), OFFICIAL_NAME_FALLBACK)
-        _set_cell_fallback(ws, "I65", core.get("timekeeper"), OFFICIAL_NAME_FALLBACK)
-        _set_cell_fallback(ws, "I66", core.get("delegate"), OFFICIAL_NAME_FALLBACK)
-        if has_second_delegate:
-            _set_cell_fallback(ws, "I67", core.get("delegate2"), OFFICIAL_NAME_FALLBACK)
-
-        # --- timeline (match events) + optional pages (overflow + shootout) ---
-        evs1, evs2 = _extract_timeline_events(data_json)
-        needs_timeline_page2 = (len(evs1) > TIMELINE_MAX_ROWS) or (len(evs2) > TIMELINE_MAX_ROWS)
-
-        needs_shootout_page = _shootout_needed(data_json)
-
-        # Tworzymy listę stron (arkuszy) w kolejności: 1, (2 - overflow), (shootout), (UWAGI - zawsze ostatnie jeśli warunek)
-        pages = [ws]
-
-        ws2 = None
-        if needs_timeline_page2:
-            ws2_raw = wb.copy_worksheet(ws_raw)
-            _copy_images_safe(ws_raw, ws2_raw)
-            try:
-                ws2_raw.title = "Strona 2"
-            except Exception:
-                pass
-            ws2 = ShiftedWS(ws2_raw)
-            pages.append(ws2)
-
-        ws_shoot = None
-        if needs_shootout_page:
-            ws_shoot_raw = wb.copy_worksheet(ws_raw)
-            _copy_images_safe(ws_raw, ws_shoot_raw)
-            try:
-                ws_shoot_raw.title = "Rzuty karne"
-            except Exception:
-                pass
-            ws_shoot = ShiftedWS(ws_shoot_raw)
-            pages.append(ws_shoot)
-
-        ws_notes = None
-        notes_header_rows: List[int] = []
-        if needs_detailed_notes_page:
-            date_ddmmyyyy = _fmt_date_ddmmyyyy(extras.get("matchDate") or "")
-            place = _notes_place(core)
-
-            # preferuj dane z extras.officials (bo tam masz fullName + signature)
-            ref1_name = ((officials.get("referee1") or {}).get("fullName") or core.get("referee1") or "").strip()
-            ref2_name = ((officials.get("referee2") or {}).get("fullName") or core.get("referee2") or "").strip()
-
-            ref1_sig = official_sig_bytes.get("referee1", b"")
-            ref2_sig = official_sig_bytes.get("referee2", b"")
-
-            # Numery stron znamy dopiero po zbudowaniu wszystkich arkuszy, a
-            # sama strona uwag może zająć więcej niż jedną kartkę - dlatego
-            # helper oddaje wiersze nagłówków, a wpisujemy w nie numery niżej.
-            ws_notes, notes_header_rows = _create_detailed_notes_sheet(
-                wb,
-                date_ddmmyyyy=date_ddmmyyyy,
-                place=place,
-                notes_text=detailed_notes_text,
-                referee1_name=ref1_name,
-                referee2_name=ref2_name,
-                referee1_sig_bytes=ref1_sig,
-                referee2_sig_bytes=ref2_sig,
-            )
-            pages.append(ws_notes)
-
-        # 1) Numeracja stron. Arkusz uwag NIE jest jedną stroną - przy długim
-        #    opisie rozlewa się na kilka kartek, więc do sumy wchodzi tyle
-        #    stron, ile nagłówków w nim postawiliśmy.
-        notes_pages = len(notes_header_rows)
-        protocol_pages = len(pages) - (1 if ws_notes is not None else 0)
-        total_pages = protocol_pages + notes_pages
-
-        # Arkusze protokołu: AQ2 = STRONA X/N (jak dotychczas)
-        if total_pages > 1:
-            for i, p in enumerate(pages, start=1):
-                if p is ws_notes:
-                    continue
-                p["AQ2"].value = f"STRONA {i}/{total_pages}"
-        else:
-            ws["AQ2"].value = ""
-
-        # Strony uwag numerujemy dalej, od miejsca, w którym skończył protokół.
-        if ws_notes is not None:
-            for i, hdr_row in enumerate(notes_header_rows):
-                ws_notes.cell(row=hdr_row, column=1).value = (
-                    f"Strona {protocol_pages + 1 + i}/{total_pages}"
-                )
-
-        # 2) Wypełnij przebieg meczu na stronach 1 oraz (opcjonalnie) 2
-        if needs_timeline_page2 and ws2 is not None:
-            _fill_timeline_pages(
-                ws,
-                ws2,
-                data_json=data_json,
-                half_ms=half_ms,
-                half_score_host=core["halfScoreHost"],
-                half_score_guest=core["halfScoreGuest"],
-            )
-        else:
-            _fill_timeline_pages(
-                ws,
-                None,
-                data_json=data_json,
-                half_ms=half_ms,
-                half_score_host=core["halfScoreHost"],
-                half_score_guest=core["halfScoreGuest"],
-            )
-
-        # 3) Jeśli jest strona karnych – podmień przebieg na "RZUTY KARNE"
-        if ws_shoot is not None:
-            _fill_shootout_page(ws_shoot, data_json=data_json)
-
-
-        # Nagłówek/stopka DOPIERO tutaj — po wszystkich `copy_worksheet`, żeby
-        # objęły też stronę uwag i stronę rzutów karnych.
-        _apply_protocol_page_marks(
-            wb,
-            match_id=zprp_match_id,
+        td, pdf_path, core = await _render_protocol_pdf(
+            data_json,
             generated_by=generated_by,
             generated_at=generated_at,
             audit_code=audit_code,
             admin_note=_admin_approval_note(data_json),
+            match_id=zprp_match_id,
         )
-
-        wb.save(filled_xlsx)
-
-        # --- convert to PDF ---
-        # `_convert_xlsx_to_pdf` woła `subprocess.run` na LibreOffice, co blokuje
-        # wątek na kilka sekund. Ta funkcja jest `async def`, a serwer startuje
-        # jako `uvicorn main:app` BEZ `--workers`, więc jedna pętla zdarzeń
-        # obsługuje całą flotę: bez `to_thread` generowanie jednego protokołu
-        # zawiesza KAŻDE inne żądanie w tym czasie.
-        # Miejsce w kolejce PRZED odpaleniem LibreOffice - patrz `_pdf_slot`.
-        async with _pdf_slot():
-            pdf_path = await asyncio.to_thread(_convert_xlsx_to_pdf, filled_xlsx, td)
 
         # Znacznik w metadanych, a potem skrót — w tej kolejności, bo liczy się
         # suma kontrolna pliku, który dostanie użytkownik.

@@ -14,18 +14,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import re
+import shutil
 import time
+import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Body, Depends, Header, HTTPException
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app import scorekeeper_compare as C
+from app.scorekeeper_protocol import protocol_blob
 from app.db import database, scorekeeper_run as SK
 from app.release_stories import require_release_admin
 from app.training_text import actor_text
@@ -332,6 +337,61 @@ async def get_public_timeline(match_id: str) -> Dict[str, Any]:
     return {**timeline_view(main),
             "scorekeeper": {"runs": len(runs), "live": sum(1 for r in runs if _is_live(r)), "pct": main.get("pct"),
                             "level": main.get("level"), "final": bool((main.get("compare_json") or {}).get("final"))}}
+
+
+# ---------------------------------------------------------------- protokół PDF (każdy)
+#
+# Ten sam wydruk co protokół ProEla (`results._render_protocol_pdf`), ale bez dziennika
+# protokołów, podpisu i wpisów meczu - to zapis nieoficjalny. Obsada z oficjalnych danych
+# EHF (sędziowie, dwaj delegaci, sekretarz i mierzący czas z protokołu EHF), bez podpisów.
+# Nazwisk prowadzących zapis nie drukujemy. PDF jest w pamięci per mecz i wersję głównego
+# przebiegu, więc kolejne pobrania nie odpalają LibreOffice.
+
+_PDF_CACHE: Dict[str, Any] = {}
+_PDF_CACHE_MAX = 24
+_PDF_LOCKS: Dict[str, asyncio.Lock] = {}
+
+
+def _pdf_filename(card: Dict[str, Any]) -> str:
+    raw = f"Protokol_{card.get('home_team_name') or ''}-{card.get('away_team_name') or ''}"
+    base = re.sub(r"[^0-9A-Za-z._-]+", "_", unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode())
+    return f"{base.strip('_') or 'Protokol'}.pdf"
+
+
+@router.get("/match/{match_id}/protocol.pdf", summary="Protokół PDF głównego przebiegu (z dogrywką i karnymi)")
+async def get_protocol_pdf(match_id: str) -> Response:
+    main = await _main_of(match_id)
+    if not main or not main.get("data_json"):
+        raise HTTPException(404, "Brak przebiegu ProEla dla tego meczu")
+    token = f"{main['run_id']}-{main['rev']}"
+    lock = _PDF_LOCKS.setdefault(match_id, asyncio.Lock())
+    async with lock:
+        hit = _PDF_CACHE.get(match_id)
+        if not hit or hit["token"] != token:
+            from app.results import _render_protocol_pdf, _warsaw_now
+
+            detail = await _detail(match_id)
+            now = _warsaw_now().strftime("%d.%m.%Y %H:%M")
+            td, pdf_path, _core = await _render_protocol_pdf(
+                protocol_blob(main["data_json"], detail),
+                generated_by="",
+                generated_at=now,
+                footer=f"ProEl | Scorekeeper mode · zapis nieoficjalny · wygenerowano {now}",
+            )
+            try:
+                with open(pdf_path, "rb") as fh:
+                    content = fh.read()
+            finally:
+                shutil.rmtree(td, ignore_errors=True)
+            while len(_PDF_CACHE) >= _PDF_CACHE_MAX:
+                _PDF_CACHE.pop(next(iter(_PDF_CACHE)))
+            hit = {"token": token, "content": content, "filename": _pdf_filename(detail.get("match") or {})}
+            _PDF_CACHE[match_id] = hit
+    return Response(
+        content=hit["content"],
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{hit["filename"]}"', "Cache-Control": "no-store"},
+    )
 
 
 # ---------------------------------------------------------------- administrator
