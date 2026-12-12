@@ -156,6 +156,32 @@ def _half_of(ev: Dict[str, Any], hms: int) -> int:
     return 2 if _int(ev.get("time")) > hms else 1
 
 
+OT_STAGE_MS = 10 * 60_000  # dogrywka 2 x 5 min (IHF/EHF)
+
+
+def _stage_of(ev: Dict[str, Any], hms: int) -> int:
+    """Etap dogrywki zdarzenia (0 = czas regulaminowy) - reguła `stageOfEvent` z BAZA/utils/overtime.ts.
+
+    Poza granicą decyduje zegar; na samej granicy (60:00, 70:00) znacznik `ot`
+    postawiony przez telefon w chwili dodania. Bez znacznika granica zostaje przy
+    starszym etapie, więc zwykłe mecze ProEla nie zmieniają się ani o bajt.
+    """
+    if _half_of(ev, hms) == 1:
+        return 0
+    t = _int(ev.get("time"))
+    reg = 2 * hms
+    mark = _int(ev.get("ot"), 0)
+    if t < reg:
+        return 0
+    if t == reg:
+        return 1 if mark >= 1 else 0
+    if t < reg + OT_STAGE_MS:
+        return 1
+    if t == reg + OT_STAGE_MS:
+        return 2 if mark >= 2 else 1
+    return 2
+
+
 def timeline(blob: Any, host_home: bool = True) -> Dict[str, Any]:
     """-> {"half_ms", "events": [...], "shootout": {...}}. Zdarzenia chronologicznie z wynikiem po każdym."""
     if not isinstance(blob, dict):
@@ -164,7 +190,7 @@ def timeline(blob: Any, host_home: bool = True) -> Dict[str, Any]:
     side = {"host": "home", "guest": "away"} if host_home else {"host": "away", "guest": "home"}
     raw = [ev for ev in _drop_removed(blob.get("protocol") or []) if ev.get("team") in side and ev.get("type") in KIND]
     regular = [ev for ev in raw if not ev.get("shootout")]
-    regular.sort(key=lambda ev: (_half_of(ev, hms), _int(ev.get("time"))))
+    regular.sort(key=lambda ev: (_half_of(ev, hms), _stage_of(ev, hms), _int(ev.get("time"))))
     score = {"home": 0, "away": 0}
     events: List[Dict[str, Any]] = []
     for ev in regular:
@@ -186,6 +212,9 @@ def timeline(blob: Any, host_home: bool = True) -> Dict[str, Any]:
         }
         if ev["type"] in TWO_MIN_LADDER:
             item["step"] = TWO_MIN_LADDER[ev["type"]]
+        stage = _stage_of(ev, hms)
+        if stage:
+            item["ot"] = stage
         events.append(item)
     return {"half_ms": hms, "events": events, "shootout": _shootout(blob, side)}
 
@@ -223,6 +252,10 @@ def clock(blob: Any) -> Dict[str, Any]:
         "saved_at_ms": _int(blob.get("savedAtMs"), 0) or None,
         "half_ms": half_ms(blob),
         "shootout": blob.get("penaltyShootoutActive") is True,
+        # Dogrywka (Scorekeeper): liczba rozpoczętych dogrywek, połowa bieżącej i rodzaj przerwy.
+        "ot_stage": max(0, min(2, _int(blob.get("otStage"), 0))),
+        "ot_half": 2 if _int(blob.get("otHalf"), 1) == 2 else 1,
+        "break_kind": blob.get("breakKind") if blob.get("breakKind") in ("half", "otBefore", "otMid") else "half",
     }
 
 

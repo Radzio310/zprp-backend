@@ -91,3 +91,20 @@ def test_drop_removed_nagrobek_przed_bramka():
     tomb = {"type": "goalRemoved", "team": "host", "player": 7, "time": 0, "half": 1,
             "extra": '{"origTime": 600000, "penalty": false}'}
     assert L._drop_removed([tomb, goal]) == []
+
+
+def test_dogrywka_etap_zdarzenia_i_zegar():
+    """Na 60:00 decyduje znacznik `ot` z telefonu, poza granica zegar; zwykly mecz bez pola."""
+    proto = [
+        {"type": "goal", "team": "host", "player": 7, "time": 3_600_000, "half": 2},
+        {"type": "goal", "team": "guest", "player": 3, "time": 3_600_000, "half": 2, "ot": 1},
+        {"type": "goal", "team": "host", "player": 7, "time": 3_900_000, "half": 2},
+        {"type": "goal", "team": "guest", "player": 3, "time": 4_200_000, "half": 2, "ot": 2},
+        {"type": "goal", "team": "host", "player": 9, "time": 4_500_000, "half": 2},
+    ]
+    tl = L.timeline(_blob(protocol=proto, otStage=2, otHalf=2, breakKind="half"))
+    assert [e.get("ot") for e in tl["events"]] == [None, 1, 1, 2, 2]
+    clock = L.clock(_blob(otStage=2, otHalf=2, breakKind="otMid"))
+    assert (clock["ot_stage"], clock["ot_half"], clock["break_kind"]) == (2, 2, "otMid")
+    assert "ot" not in L.timeline(_blob())["events"][0]
+    assert L.clock(_blob())["ot_stage"] == 0
