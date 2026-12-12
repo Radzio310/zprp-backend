@@ -111,7 +111,9 @@ def _summary(d: Dict[str, Any], admin: bool = False) -> Dict[str, Any]:
 # ---------------------------------------------------------------- dane EHF
 
 def _knockout(card: Dict[str, Any]) -> bool:
-    return (card.get("event") or {}).get("phase") not in ("preliminary", "main")
+    """Mecz z rozstrzygnieciem (dogrywka 2 x 5, potem karne). Bez znanej fazy - nie: remisu w grupie nie dogrywamy."""
+    phase = (card.get("event") or {}).get("phase")
+    return bool(phase) and phase not in ("preliminary", "main")
 
 
 def _lineup_side(lu: Optional[Dict[str, Any]], team_name: str) -> Dict[str, Any]:
