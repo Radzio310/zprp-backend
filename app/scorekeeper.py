@@ -358,40 +358,56 @@ def _pdf_filename(card: Dict[str, Any]) -> str:
     return f"{base.strip('_') or 'Protokol'}.pdf"
 
 
-@router.get("/match/{match_id}/protocol.pdf", summary="Protokół PDF głównego przebiegu (z dogrywką i karnymi)")
-async def get_protocol_pdf(match_id: str) -> Response:
-    main = await _main_of(match_id)
-    if not main or not main.get("data_json"):
+async def _pdf_response(d: Dict[str, Any]) -> Response:
+    """PDF przebiegu `d` - z pamięci, gdy ta wersja przebiegu była już drukowana."""
+    if not d.get("data_json"):
         raise HTTPException(404, "Brak przebiegu ProEla dla tego meczu")
-    token = f"{main['run_id']}-{main['rev']}"
-    lock = _PDF_LOCKS.setdefault(match_id, asyncio.Lock())
+    key, token = d["run_id"], f"{d['run_id']}-{d['rev']}"
+    lock = _PDF_LOCKS.setdefault(key, asyncio.Lock())
     async with lock:
-        hit = _PDF_CACHE.get(match_id)
+        hit = _PDF_CACHE.get(key)
         if not hit or hit["token"] != token:
             from app.results import _render_protocol_pdf, _warsaw_now
 
-            detail = await _detail(match_id)
+            detail = await _detail(d["match_id"])
             now = _warsaw_now().strftime("%d.%m.%Y %H:%M")
             td, pdf_path, _core = await _render_protocol_pdf(
-                protocol_blob(main["data_json"], detail),
+                protocol_blob(d["data_json"], detail),
                 generated_by="",
                 generated_at=now,
                 footer=f"ProEl | Scorekeeper mode · zapis nieoficjalny · wygenerowano {now}",
             )
             try:
-                with open(pdf_path, "rb") as fh:
+                with open(pdf_path, "rb") as fh:  # noqa: ASYNC230 - plik lokalny, kilkaset KB
                     content = fh.read()
             finally:
                 shutil.rmtree(td, ignore_errors=True)
             while len(_PDF_CACHE) >= _PDF_CACHE_MAX:
                 _PDF_CACHE.pop(next(iter(_PDF_CACHE)))
             hit = {"token": token, "content": content, "filename": _pdf_filename(detail.get("match") or {})}
-            _PDF_CACHE[match_id] = hit
+            _PDF_CACHE[key] = hit
     return Response(
         content=hit["content"],
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{hit["filename"]}"', "Cache-Control": "no-store"},
     )
+
+
+@router.get("/match/{match_id}/protocol.pdf", summary="Protokół PDF głównego przebiegu (z dogrywką i karnymi)")
+async def get_protocol_pdf(match_id: str) -> Response:
+    main = await _main_of(match_id)
+    if not main:
+        raise HTTPException(404, "Brak przebiegu ProEla dla tego meczu")
+    return await _pdf_response(main)
+
+
+@router.get("/runs/{run_id}/protocol.pdf", summary="Protokół PDF własnego przebiegu (podsumowanie w aplikacji)")
+async def get_run_protocol_pdf(run_id: str, x_judge_id: str = Header(default=""),
+                               x_installation_id: str = Header(default="")) -> Response:
+    d = await _run(run_id)
+    if d["owner_key"] != _owner(actor_text(x_judge_id, 80), actor_text(x_installation_id, 120)):
+        raise HTTPException(403, "To nie jest Twój przebieg.")
+    return await _pdf_response(d)
 
 
 # ---------------------------------------------------------------- administrator
