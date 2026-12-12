@@ -120,6 +120,8 @@ def parse(data: Dict[str, Any], match_id: str, fetched_at: str) -> Dict[str, Any
         base = {
             "id": str(a.get("id") or f"{a.get('order')}"), "order": _int(a.get("order")) or 0,
             "period": a.get("period"), "t": t, "sec": sec, "side": side, "player": player,
+            # Godzina wpisu (UTC) - ProEl | Scorekeeper porównuje z nią zegar prowadzącego.
+            "ts": a.get("timestamp"),
             "score": [_int(a.get("scoreH")) or 0, _int(a.get("scoreA")) or 0],
             "zone": a.get("actionAdd") if a.get("actionAdd") in ZONES else None,
             "area": a.get("loc") if a.get("loc") in AREAS else None,

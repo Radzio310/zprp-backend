@@ -14,6 +14,7 @@ puścił zegar kilka sekund później) szacujemy z par pewnych i odejmujemy.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from statistics import median
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -25,6 +26,10 @@ STALE_SEC = 180          # relacja EHF bez nowych danych dłużej = „brak dany
 PAIR_WINDOW = 75         # okno parowania zdarzeń o tym samym numerze
 WRONG_WINDOW = 40        # okno, w którym inna liczba / inna drużyna to błąd, a nie dwa różne zdarzenia
 OFFSET_WINDOW = 240      # okno do szacowania przesunięcia zegara
+CLOCK_TOL_SEC = 30       # rozbieżność zegara ProEla i EHF ponad tyle = ostrzeżenie
+LIVE_SLACK_SEC = 3       # wpis EHF o tyle późniejszy od następnego wciąż jest wpisem na żywo
+HEAD_WINDOW_SEC = 120    # odczyt musi leżeć blisko czoła relacji (najpóźniejszy czas meczu)
+SAVE_SLACK_SEC = 20      # dziennik zegara z telefonu sięga tyle po ostatnim zapisie
 
 KINDS_PL = {"goal": "bramka", "seven_miss": "niewykorzystany karny", "yellow": "upomnienie",
             "two_min": "2 minuty", "red": "dyskwalifikacja", "timeout": "czas drużyny"}
@@ -157,9 +162,112 @@ def _pair(ours: List[Dict[str, Any]], ehf: List[Dict[str, Any]], rows: List[Dict
             rows.append({"kind": o["kind"], "side": best["side"], "status": status, "sec": best["sec"], "ours": o, "ehf": best})
 
 
+def _epoch(v: Any) -> Optional[float]:
+    if not v:
+        return None
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def ehf_readings(ticker: Dict[str, Any], limit: int = 2) -> List[Tuple[float, float]]:
+    """Ostatnie odczyty zegara EHF: [(godzina wpisu w s UTC, czas meczu w s)], najnowszy pierwszy.
+
+    Bierzemy tylko wpisy zrobione na żywo. Poprawka starego zdarzenia dostaje
+    nową godzinę przy starym czasie meczu, więc wpis późniejszy od którejkolwiek
+    akcji po nim w kolejności nie jest odczytem. Do tego wpis musi leżeć blisko
+    czoła relacji. Dwa odczyty, bo poprawka najnowszego wpisu (bez akcji po nim)
+    wygląda jak świeży wpis - `clock_check` bierze mniejszą rozbieżność.
+    """
+    rows = []
+    for e in (ticker or {}).get("events") or []:
+        if str(e.get("period") or "").upper() in SHOOTOUT_PERIODS:
+            continue
+        ts = _epoch(e.get("ts"))
+        if ts is None or e.get("sec") is None:
+            continue
+        rows.append((int(e.get("order") or 0), ts, float(e.get("sec") or 0)))
+    if not rows:
+        return []
+    rows.sort()
+    head = max(r[2] for r in rows)
+    out: List[Tuple[float, float]] = []
+    later_min = float("inf")
+    for _order, ts, sec in reversed(rows):
+        live = ts <= later_min + LIVE_SLACK_SEC
+        later_min = min(later_min, ts)
+        if live and sec >= head - HEAD_WINDOW_SEC:
+            out.append((ts, sec))
+            if len(out) >= limit:
+                break
+    return out
+
+
+def our_clock_at(log: Any, wall: float, saved_at: Optional[float]) -> Optional[float]:
+    """Czas meczu w ProElu (s) o godzinie `wall` (s UTC) z dziennika zegara aplikacji.
+
+    Dziennik to wpisy {w: ms UTC, ms: czas meczu, r: 1 gdy zegar idzie}, dopisywane
+    przy każdym starcie, zatrzymaniu i zmianie czasu. Po ostatnim zapisie
+    telefonu nie wiemy, czy zegar ktoś zatrzymał - wtedy brak odczytu.
+    """
+    marks = []
+    for m in log or []:
+        if not isinstance(m, dict):
+            continue
+        try:
+            marks.append((float(m["w"]) / 1000.0, float(m["ms"]) / 1000.0, bool(m.get("r"))))
+        except (KeyError, TypeError, ValueError):
+            continue
+    if not marks:
+        return None
+    marks.sort(key=lambda m: m[0])
+    if wall < marks[0][0] or (saved_at is not None and wall > saved_at + SAVE_SLACK_SEC):
+        return None
+    prev = None
+    for m in marks:
+        if m[0] > wall:
+            break
+        prev = m
+    if prev is None:
+        return None
+    w0, s0, running = prev
+    return s0 + (wall - w0) if running else s0
+
+
+def clock_check(ticker: Dict[str, Any], log: Any, saved_at: Optional[float]) -> Optional[Dict[str, Any]]:
+    """Rozbieżność zegara: ProEl w chwili świeżego wpisu EHF kontra czas tego wpisu.
+
+    Z dwóch ostatnich odczytów liczy się mniejsza rozbieżność: prawdziwy rozjazd
+    widać w obu, a po poprawieniu zegara znika już przy następnym wpisie EHF.
+    """
+    best = None
+    for wall, ehf_sec in ehf_readings(ticker):
+        ours = our_clock_at(log, wall, saved_at)
+        if ours is None:
+            continue
+        diff = int(round(ours - ehf_sec))
+        if best is None or abs(diff) < abs(best[0]):
+            best = (diff, wall, ehf_sec, ours)
+    if best is None:
+        return None
+    diff, wall, ehf_sec, ours = best
+    return {"diff_sec": diff, "flag": abs(diff) > CLOCK_TOL_SEC, "ehf_t": mmss(ehf_sec), "ours_t": mmss(ours),
+            "at": datetime.fromtimestamp(wall, tz=timezone.utc).isoformat().replace("+00:00", "Z")}
+
+
+def clock_history(prev: Dict[str, Any], clock: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Rozjazdy zegara z kolejnych odczytów (dla admina): bez powtórek tego samego wpisu EHF, ostatnie 20."""
+    hist = [h for h in (prev.get("clock_hist") or []) if isinstance(h, dict)]
+    if clock and clock.get("flag") and not any(h.get("at") == clock.get("at") for h in hist):
+        hist.append({k: clock.get(k) for k in ("at", "diff_sec", "ehf_t", "ours_t")})
+    return hist[-20:]
+
+
 def compare(events: Iterable[Dict[str, Any]], ticker: Dict[str, Any], *, now_ts: Optional[float] = None,
             ehf_updated_ts: Optional[float] = None, our_clock_ms: Optional[float] = None,
-            finished: bool = False, offset_sec: Optional[float] = None) -> Dict[str, Any]:
+            finished: bool = False, offset_sec: Optional[float] = None,
+            clock_log: Any = None, saved_at: Optional[float] = None) -> Dict[str, Any]:
     """Pełne porównanie. `now_ts`/`ehf_updated_ts` to znaczniki czasu (s), potrzebne do „brak danych"."""
     ours = ours_items(events)
     ehf = ehf_items(ticker)
@@ -219,6 +327,10 @@ def compare(events: Iterable[Dict[str, Any]], ticker: Dict[str, Any], *, now_ts:
     else:
         level = "ok"
 
+    clock = None if settled_all else clock_check(ticker, clock_log, saved_at)
+    if clock and clock["flag"] and level == "ok":
+        level = "warn"
+
     first = next((r for r in rows if r["status"] not in ("ok", "pending")), None)
     return {
         "level": level,
@@ -234,6 +346,7 @@ def compare(events: Iterable[Dict[str, Any]], ticker: Dict[str, Any], *, now_ts:
         "first_divergence": _row_out(first) if first else None,
         "rows": [_row_out(r) for r in rows],
         "final": settled_all,
+        "clock": clock,
     }
 
 
@@ -249,10 +362,12 @@ def _row_out(r: Dict[str, Any]) -> Dict[str, Any]:
 def badge(result: Dict[str, Any]) -> Dict[str, Any]:
     """Skrót na górny pasek: tylko pewne błędy od razu, reszta po czasie (już policzone w `compare`)."""
     c = result["counts"]
-    issues = c["wrong_number"] + c["wrong_side"] + c["extra"] + c["missing"]
+    clock = result.get("clock") or {}
+    issues = c["wrong_number"] + c["wrong_side"] + c["extra"] + c["missing"] + (1 if clock.get("flag") else 0)
     return {"level": result["level"], "pct": result["pct"], "issues": issues,
             "certain": c["wrong_number"] + c["wrong_side"], "stale_min": result["stale_min"],
-            "ehf_horizon": result["ehf_horizon"]}
+            "ehf_horizon": result["ehf_horizon"],
+            "clock_diff": clock.get("diff_sec") if clock.get("flag") else None}
 
 
 def pick_main(runs: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:

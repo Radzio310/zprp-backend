@@ -128,3 +128,68 @@ def test_ticker_keeps_official_letter():
     tk = _ticker()
     letters = [e["player"].get("letter") for e in tk["events"] if e.get("player") and e["player"].get("letter")]
     assert all(len(x) == 1 for x in letters)
+
+
+# --- Zegar: ProEl w chwili swiezego wpisu EHF -----------------------------------------------------
+
+def _clock_ticker():
+    # 10:00 wpisane o 18:10:05, 10:20 o 18:10:30, a o 18:12:00 poprawka starej akcji z 2:00.
+    ev = [
+        {"order": 1, "period": "H1", "sec": 600, "ts": "2026-12-09T18:10:05Z", "type": "goal", "side": "home"},
+        {"order": 2, "period": "H1", "sec": 620, "ts": "2026-12-09T18:10:30Z", "type": "goal", "side": "away"},
+        {"order": 0, "period": "H1", "sec": 120, "ts": "2026-12-09T18:12:00Z", "type": "goal", "side": "home"},
+    ]
+    return {"events": ev, "state": "live"}
+
+
+def _w(hms):
+    return C._epoch(f"2026-12-09T{hms}Z")
+
+
+def test_ehf_readings_skip_late_edits_newest_first():
+    assert C.ehf_readings(_clock_ticker()) == [(_w("18:10:30"), 620.0), (_w("18:10:05"), 600.0)]
+
+
+def test_edit_of_newest_entry_does_not_raise_false_alarm():
+    tk = _clock_ticker()
+    tk["events"][1]["ts"] = "2026-12-09T18:14:00Z"  # najnowszy wpis poprawiony po 3,5 min
+    log = [{"w": _w("18:00:00") * 1000, "ms": 0, "r": 1}]
+    res = C.clock_check(tk, log, saved_at=_w("18:14:30"))
+    assert res["flag"] is False and res["ehf_t"] == "10:00"
+
+
+def test_clock_in_sync_is_not_flagged():
+    # Zegar ProEla puszczony o 18:00:00 od zera i nie zatrzymany: o 18:10:30 pokazuje 10:30, EHF 10:20.
+    log = [{"w": _w("18:00:00") * 1000, "ms": 0, "r": 1}]
+    res = C.clock_check(_clock_ticker(), log, saved_at=_w("18:10:40"))
+    assert res["diff_sec"] == 5 and res["flag"] is False  # 10:05 vs 10:00 (mniejsza z dwoch)
+
+
+def test_clock_divergence_over_30s_warns():
+    log = [{"w": _w("18:00:00") * 1000, "ms": 0, "r": 1}, {"w": _w("18:05:00") * 1000, "ms": 300_000, "r": 0},
+           {"w": _w("18:06:00") * 1000, "ms": 300_000, "r": 1}]
+    # Zatrzymany na minute, a EHF nie: o 18:10:30 ProEl ma 9:30, EHF 10:20.
+    res = C.compare([], _clock_ticker(), clock_log=log, saved_at=_w("18:10:40"))
+    assert res["clock"]["diff_sec"] == -50 and res["clock"]["flag"] is True
+    assert res["clock"]["ehf_t"] == "10:20" and res["clock"]["at"] == "2026-12-09T18:10:30Z"
+    assert res["level"] in ("warn", "error")
+    assert C.badge(res)["clock_diff"] == -50
+
+
+def test_no_reading_after_last_phone_save():
+    # Telefon zapisal sie przed wpisem EHF: nie wiemy, czy zegar ktos zatrzymal.
+    log = [{"w": _w("18:00:00") * 1000, "ms": 0, "r": 1}]
+    assert C.clock_check(_clock_ticker(), log, saved_at=_w("18:09:00")) is None
+    assert C.clock_check(_clock_ticker(), None, saved_at=_w("18:11:00")) is None
+
+
+def test_ticker_events_carry_entry_time():
+    tk = _ticker()
+    assert any(e.get("ts") for e in tk["events"])
+
+
+def test_clock_history_keeps_flagged_readings_once():
+    c = {"at": "2026-12-09T18:10:30Z", "diff_sec": -50, "ehf_t": "10:20", "ours_t": "09:30", "flag": True}
+    h = C.clock_history({}, c)
+    assert C.clock_history({"clock_hist": h}, c) == h == [{k: c[k] for k in ("at", "diff_sec", "ehf_t", "ours_t")}]
+    assert C.clock_history({"clock_hist": h}, {**c, "at": "x", "flag": False}) == h

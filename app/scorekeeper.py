@@ -177,10 +177,19 @@ async def _ticker(match_id: str) -> Dict[str, Any]:
         return {"events": [], "state": "scheduled"}
 
 
+def _saved_at(state: Dict[str, Any]) -> Optional[float]:
+    try:
+        v = float(state.get("savedAtMs") or 0)
+    except (TypeError, ValueError):
+        return None
+    return v / 1000.0 if v > 0 else None
+
+
 def _compare(d: Dict[str, Any], ticker: Dict[str, Any]) -> Dict[str, Any]:
     state = d.get("data_json") or {}
     res = C.compare(state.get("protocol") or [], ticker, now_ts=time.time(), ehf_updated_ts=_ts(ticker.get("updated_at")),
-                    our_clock_ms=d.get("match_ms"), finished=d.get("status") == "finished")
+                    our_clock_ms=d.get("match_ms"), finished=d.get("status") == "finished",
+                    clock_log=state.get("clockLog"), saved_at=_saved_at(state))
     res["ehf_updated_at"] = ticker.get("updated_at")
     res["ehf_fetched_at"] = ticker.get("fetched_at")
     res["badge"] = C.badge(res)
@@ -190,7 +199,8 @@ def _compare(d: Dict[str, Any], ticker: Dict[str, Any]) -> Dict[str, Any]:
 def _light(res: Dict[str, Any]) -> Dict[str, Any]:
     """To, co odkładamy w wierszu i oddajemy przy autozapisie (bez pełnej listy wierszy)."""
     return {k: res.get(k) for k in ("level", "pct", "counts", "settled", "offset_sec", "stale_min", "ehf_state",
-                                     "ehf_horizon", "score", "first_divergence", "final", "ehf_updated_at", "badge")}
+                                     "ehf_horizon", "score", "first_divergence", "final", "ehf_updated_at", "badge",
+                                     "clock")}
 
 
 def timeline_view(d: Dict[str, Any]) -> Dict[str, Any]:
@@ -304,6 +314,7 @@ async def put_run(run_id: str, body: SaveIn, x_judge_id: str = Header(default=""
     d.update({k: v for k, v in values.items() if k != "data_json"})
     res = _compare(d, await _ticker(d["match_id"]))
     light = _light(res)
+    light["clock_hist"] = C.clock_history(_json(d.get("compare_json")) or {}, res.get("clock"))
     values.update({"compare_json": light, "pct": res["pct"], "settled": res["settled"], "level": res["level"]})
     await database.execute(SK.update().where(SK.c.run_id == run_id).values(**values))
     return {**_summary({**d, **values}), "compare": light, "stale": False}
@@ -465,6 +476,7 @@ async def admin_match(match_id: str, _admin: str = Depends(require_release_admin
 async def admin_run(run_id: str, _admin: str = Depends(require_release_admin)) -> Dict[str, Any]:
     d = await _run(run_id)
     res = _compare(d, await _ticker(d["match_id"]))
+    res["clock_hist"] = (_json(d.get("compare_json")) or {}).get("clock_hist") or []
     return {"run": _summary(d, admin=True), "compare": res, "timeline": timeline_view(d), "data": d.get("data_json")}
 
 
