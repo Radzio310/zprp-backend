@@ -476,13 +476,13 @@ async def admin_overview(_admin: str = Depends(require_release_admin)) -> Dict[s
         main = C.pick_main(_main_candidates(runs))
         matches.append({
             "match": _card_short(cards.get(mid)) or {"match_id": mid},
-            "runs": len(runs), "people": len({r["owner_key"] for r in runs}), "live": sum(1 for r in runs if _is_live(r)),
+            "runs": len(runs), "people": len({r["owner_key"] for r in runs}), "live": sum(1 for r in runs if _is_live(r) and not r.get("practice")),
             "best_pct": max([r["pct"] for r in runs if r.get("pct") is not None] or [None], key=lambda v: -1 if v is None else v),
             "main_run_id": main["run_id"] if main else None, "pinned": bool(main and main.get("pinned")),
             "last_at": _iso(max(r["updated_at"] for r in runs)),
         })
     matches.sort(key=lambda m: (m["live"] > 0, m["last_at"] or ""), reverse=True)
-    live = [{**_summary(r, admin=True), "match": _card_short(cards.get(r["match_id"]))} for r in rows if _is_live(r)]
+    live = [{**_summary(r, admin=True), "match": _card_short(cards.get(r["match_id"]))} for r in rows if _is_live(r) and not r.get("practice")]
     return {"live": live, "matches": matches,
             "totals": {"runs": len(rows), "people": len({r["owner_key"] for r in rows}), "matches": len(matches), "live": len(live)}}
 
@@ -514,6 +514,8 @@ async def admin_pin(match_id: str, body: Dict[str, Any] = Body(...), _admin: str
             d = await _run(str(run_id))
             if d["match_id"] != match_id:
                 raise HTTPException(400, "Ten przebieg dotyczy innego meczu.")
+            if d.get("practice"):
+                raise HTTPException(400, "Przebieg treningowy nie może być główny.")
             await database.execute(SK.update().where(SK.c.run_id == str(run_id)).values(pinned=True))
     main = await _main_of(match_id)
     return {"main_run_id": main["run_id"] if main else None, "pinned": bool(main and main.get("pinned"))}
