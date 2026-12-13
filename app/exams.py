@@ -48,7 +48,7 @@ def _store() -> S.Store:
         t=S.Tables(
             banks=D.exam_banks, bank_questions=D.exam_bank_questions, definitions=D.exam_definitions,
             attempts=D.exam_attempts, answers=D.exam_answers, events=D.exam_events,
-            reminders=D.exam_reminders_sent, province_events=D.province_events,
+            reminders=D.exam_reminders_sent, province_events=D.province_events, scopes=D.exam_scopes,
         ),
         judges=judges,
         push=push,
@@ -196,7 +196,48 @@ async def templates(province: Optional[str] = Query(None), who: S.Who = Depends(
 @router.post("/pool", summary="Ile pytań mieści zakres (podgląd w kreatorze)")
 async def pool(body: PoolBody, who: S.Who = Depends(_who)) -> Dict[str, Any]:
     await _run(S.require_any_manage(who, body.province))
-    return await _run(S.pool_preview(_store(), body.scope))
+    prov = body.province or (None if who.is_admin else who.province)
+    return await _run(S.pool_preview(_store(), body.scope, prov, who.is_admin))
+
+
+# ---------------------------------------------------------------------------
+# Zakresy pytań okręgu (PRZED /{exam_id})
+# ---------------------------------------------------------------------------
+
+
+class ScopeBody(BaseModel):
+    name: str
+    province: Optional[str] = None
+    is_default: bool = False
+    exclude: Dict[str, Any] = Field(default_factory=dict)
+
+
+@router.get("/scopes", summary="Zakresy pytań (nazwane zestawy wyłączeń okręgu)")
+async def scopes_list(province: Optional[str] = Query(None), who: S.Who = Depends(_who)) -> Dict[str, Any]:
+    from app import exam_scope_service as SC
+
+    return await _run(SC.list_scopes(_store(), who, province))
+
+
+@router.post("/scopes", summary="Nowy zakres pytań")
+async def scopes_create(body: ScopeBody, who: S.Who = Depends(_who)) -> Dict[str, Any]:
+    from app import exam_scope_service as SC
+
+    return await _run(SC.create_scope(_store(), who, body.model_dump()))
+
+
+@router.patch("/scopes/{scope_id}", summary="Zmień zakres pytań (częściowo)")
+async def scopes_patch(scope_id: int, body: Dict[str, Any], who: S.Who = Depends(_who)) -> Dict[str, Any]:
+    from app import exam_scope_service as SC
+
+    return await _run(SC.update_scope(_store(), who, scope_id, body))
+
+
+@router.delete("/scopes/{scope_id}", summary="Usuń zakres pytań (miękko)")
+async def scopes_delete(scope_id: int, who: S.Who = Depends(_who)) -> Dict[str, Any]:
+    from app import exam_scope_service as SC
+
+    return await _run(SC.delete_scope(_store(), who, scope_id))
 
 
 @router.get("/manage", summary="Egzaminy okręgu (albo krajowe) do zarządzania")

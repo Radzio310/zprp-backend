@@ -59,6 +59,8 @@ class Tables:
     events: Any
     reminders: Any
     province_events: Any
+    #: Zakresy pytań okręgu (`exam_scopes`); None = Store bez tej tabeli (zakresy wyłączone).
+    scopes: Any = None
 
 
 @dataclass
@@ -333,14 +335,20 @@ async def _build_pool(st: Store, config: Mapping[str, Any], bank: Mapping[str, M
                       {qid: (bank.get(qid) or {}).get("rule") for qid in pool})
 
 
-async def pool_preview(st: Store, scope: Mapping[str, Any]) -> Dict[str, Any]:
+async def pool_preview(st: Store, scope: Mapping[str, Any], province: Optional[str] = None, is_admin: bool = True) -> Dict[str, Any]:
+    from app import exam_scope_service as SC
+
     version = await ensure_bank(st)
     bank = await load_bank(st, version)
+    # Podgląd w kreatorze liczy tak samo jak zapis: klucz preset_id nieobecny + znany okręg = domyślny zakres okręgu.
+    kind = "province" if _s(province) else "national"
+    scope = await SC.expand_scope(st, scope, exam_kind=kind, province=province, is_admin=is_admin)
     clean = X.clean_config({"scope": scope, "window_start": "2000-01-01T00:00:00+00:00",
                             "window_end": "2000-01-02T00:00:00+00:00"})["scope"]
     history = await _history(st) if clean["difficulty"] != "any" else None
     pool = X.resolve_pool(clean, bank.values(), history)
-    return {"bank_version": version, "count": len(pool), "qids": pool}
+    return {"bank_version": version, "count": len(pool), "qids": pool, "preset_id": clean["preset_id"],
+            "preset_name": clean["preset_name"], "exclude": clean["exclude"]}
 
 
 # ---------------------------------------------------------------------------
@@ -413,6 +421,9 @@ def exam_view(exam: Mapping[str, Any], now: datetime, *, full: bool) -> Dict[str
         "province": exam.get("province"), "template": exam.get("template"),
         "window_start": config["window_start"], "window_end": config["window_end"],
         "state": _window_state(config, now), "mandatory": config["mandatory"],
+        "preset_id": (config.get("scope") or {}).get("preset_id"),
+        "preset_name": (config.get("scope") or {}).get("preset_name"),
+        "exclude": X.clean_exclude((config.get("scope") or {}).get("exclude")),
         "audience_label": X.audience_label(config),
         "question_count": config["question_count"], "time_total_min": config["time_total_min"],
         "time_per_question_s": config["time_per_question_s"], "max_attempts": config["max_attempts"], "retake": config.get("retake", "any"),
@@ -445,7 +456,10 @@ async def create_exam(st: Store, who: Who, body: Mapping[str, Any], now: Optiona
             return {**exam_view(existing, now, full=True), "existing": True}, []
     name, description = X.clean_text(body.get("name"), body.get("description"))
     template = _s(body.get("template")) or None
-    config = X.clean_config(body.get("config") or {}, template=template)
+    from app import exam_scope_service as SC
+
+    raw_config = await SC.expand_config(st, body.get("config") or {}, exam_kind=scope, province=province, is_admin=who.is_admin)
+    config = X.clean_config(raw_config, template=template)
     version = await ensure_bank(st)
     bank = await load_bank(st, version)
     exam_id = uuid.uuid4().hex
@@ -471,6 +485,10 @@ async def update_exam(st: Store, who: Who, exam_id: str, body: Mapping[str, Any]
     base = copy.deepcopy(exam["config"])
     # Egzamin sprzed „kiedy poprawne odpowiedzi" zostaje przy dawnym zachowaniu, dopóki komisja nie wybierze.
     base.setdefault("answers_release", X.ANSWERS_RELEASE_LEGACY)
+    from app import exam_scope_service as SC
+
+    patch = await SC.expand_config(st, patch, exam_kind=exam["scope"], province=exam.get("province"),
+                                   base_scope=base.get("scope"), is_admin=who.is_admin, only_if_present=True)
     config = X.clean_config(X._merge(base, patch))
     started = await st.database.fetch_val(select(func.count()).select_from(st.t.attempts).where(st.t.attempts.c.exam_id == exam_id))
     locked = X.locked_changes(exam["config"], config)
