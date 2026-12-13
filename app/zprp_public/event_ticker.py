@@ -55,6 +55,9 @@ def _actor(a: Dict[str, Any]) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
     comp = (a.get("competitor") or [{}])[0] or {}
     code = comp.get("code")
     ath = ((comp.get("composition") or {}).get("athlete") or [{}])[0] or {}
+    if not ath.get("description"):
+        # Kara dla osoby towarzyszącej (np. żółta kartka trenera) - EHF podaje ją w `coaches`, z literą w `bib`.
+        ath = (comp.get("coaches") or [{}])[0] or {}
     desc = ath.get("description") or {}
     name = _person(desc.get("givenName"), desc.get("familyName"))
     if not name:

@@ -271,3 +271,14 @@ def test_match_table_before_after_and_stake():
     assert t49["after"] is None and set(t49["stake"]["home"]) == {"home_win", "draw", "away_win"}
     assert t49["stake"]["away"]["away_win"] <= t49["stake"]["away"]["home_win"]
     assert R.match_table(full["matches"], _card(full, "065")) is None  # finał: bez tabeli
+
+
+def test_yellow_card_for_team_official_keeps_person():
+    """EHF podaje kare osoby towarzyszacej w `coaches` (bez zawodniczki) - os ma ja podpisac."""
+    action = {"id": "y1", "period": "H1", "order": 101, "action": "YC", "when": "29:58", "scoreH": 15, "scoreA": 17,
+              "competitor": [{"code": "POL", "coaches": [{"code": 1, "bib": "B",
+                                                         "description": {"givenName": "Arne", "familyName": "Senstad"}}]}]}
+    data = {"lineup": {"guestTeam": {"team": {"id": "POL"}}}, "events": [{"actions": {"action": [action]}}]}
+    ev = [e for e in TK.parse(data, "x", "now")["events"] if e["type"] == "yellow"][0]
+    assert ev["side"] == "away"
+    assert ev["player"] == {"name": "Arne Senstad", "number": None, "letter": "B"}
