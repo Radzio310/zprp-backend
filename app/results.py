@@ -3329,7 +3329,7 @@ def _filter_protocol_events_for_timeline(protocol: List[Dict[str, Any]]) -> List
 
     filtered: List[Dict[str, Any]] = []
     # Nagrobki z origTime, które nie znalazły bramki PRZED sobą (patrz niżej).
-    pending: List[Tuple[str, Any, Any, Any]] = []
+    pending: List[Tuple[str, Any, Any, Any, Any]] = []
 
     for ev in protocol:
         if not isinstance(ev, dict):
@@ -3406,17 +3406,32 @@ def _filter_protocol_events_for_timeline(protocol: List[Dict[str, Any]]) -> List
                         break
             else:
                 if orig_time is not None:
-                    pending.append((wanted_type, team, player, orig_time))
+                    pending.append((wanted_type, team, player, orig_time, ev.get("time")))
 
     # Nagrobek przed swoją bramką: w chwili cofania zegar stał niżej niż czas
     # bramki (00:00, korekta w tył), a przebieg posortowano po czasie. origTime
     # wskazuje bramkę jednoznacznie - ta sama reguła co `pairTombstones` w aplikacji.
-    for wanted_type, team, player, orig_time in pending:
+    for wanted_type, team, player, orig_time, own_time in pending:
         for i, prev in enumerate(filtered):
             if (prev.get("type") == wanted_type and prev.get("team") == team
                     and str(prev.get("player")) == str(player) and prev.get("time") == orig_time):
                 filtered.pop(i)
                 break
+        else:
+            # Zapis sprzed 13.12.2026: cofnięcie zegara przycięło bramkę i nagrobek do
+            # tego samego czasu, a origTime został stary. Para ma wtedy ten sam czas,
+            # mniejszy od origTime - ta sama reguła co `_drop_clamped` i aplikacja.
+            try:
+                clamped = own_time is not None and float(own_time) < float(orig_time)
+            except (TypeError, ValueError):
+                clamped = False
+            if clamped:
+                for i in range(len(filtered) - 1, -1, -1):
+                    prev = filtered[i]
+                    if (isinstance(prev, dict) and prev.get("type") == wanted_type and prev.get("team") == team
+                            and str(prev.get("player")) == str(player) and prev.get("time") == own_time):
+                        filtered.pop(i)
+                        break
 
     return filtered
 
