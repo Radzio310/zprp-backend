@@ -193,3 +193,17 @@ def test_clock_history_keeps_flagged_readings_once():
     h = C.clock_history({}, c)
     assert C.clock_history({"clock_hist": h}, c) == h == [{k: c[k] for k in ("at", "diff_sec", "ehf_t", "ours_t")}]
     assert C.clock_history({"clock_hist": h}, {**c, "at": "x", "flag": False}) == h
+
+
+def test_cofnieta_bramka_po_cofnieciu_zegara_nie_liczy_sie():
+    """Bramka i nagrobek przycięte do 00:00, origTime stary (zapis sprzed 13.12.2026)."""
+    import json as _json
+
+    from app.scorekeeper_compare import ours_items
+
+    events = [
+        {"time": 0, "half": 1, "type": "goal", "team": "host", "player": 12},
+        {"time": 0, "half": 1, "type": "goalRemoved", "team": "host", "player": 12,
+         "extra": _json.dumps({"origTime": 7000, "penalty": False})},
+    ]
+    assert ours_items(events) == []

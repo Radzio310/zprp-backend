@@ -241,7 +241,9 @@ def clean_web(raw: Any) -> Dict[str, Any]:
     return {"reaction": reaction, "submit_after": after}
 
 DEFAULT_CONFIG: Dict[str, Any] = {
-    "scope": {"rules": [], "topics": [], "kinds": [], "manual_ids": [], "difficulty": "any"},
+    #: `preset_id`/`exclude`/`preset_name`: nazwany zakres pytań okręgu (migawka wyłączeń, 13.12.2026).
+    "scope": {"rules": [], "topics": [], "kinds": [], "manual_ids": [], "difficulty": "any",
+              "preset_id": None, "preset_name": None, "exclude": {"rules": [], "topics": [], "ids": []}},
     "question_count": 20,
     "set_mode": "shared",
     "shuffle_answers": True,
@@ -398,6 +400,41 @@ def clean_integrity(raw: Any) -> Dict[str, Any]:
     return out
 
 
+EXCLUDE_MAX_IDS = 3000
+
+
+def clean_exclude(raw: Any) -> Dict[str, List[Any]]:
+    """Wyłączenia zakresu: całe przepisy, tematy i pojedyncze pytania. Brak/zły kształt = nic nie wyłączone."""
+    raw = raw if isinstance(raw, Mapping) else {}
+    rules = [_int(item, "numer wyłączanego przepisu", 1, 99) for item in raw.get("rules") or []]
+    ids = _strings(raw.get("ids"))
+    if len(ids) > EXCLUDE_MAX_IDS:
+        raise ExamError("BAD_CONFIG", f"Wyłączonych pytań może być najwyżej {EXCLUDE_MAX_IDS}.")
+    return {"rules": sorted(set(rules)), "topics": _strings(raw.get("topics")), "ids": ids}
+
+
+def exclusion_is_empty(exclude: Any) -> bool:
+    exclude = exclude if isinstance(exclude, Mapping) else {}
+    return not (exclude.get("rules") or exclude.get("topics") or exclude.get("ids"))
+
+
+def is_excluded(exclude: Any, question: Mapping[str, Any]) -> bool:
+    """Czy zakres wycina to pytanie (nieznane qid w `ids` po prostu nic nie wycinają)."""
+    if not isinstance(exclude, Mapping):
+        return False
+    if question.get("qid") in set(exclude.get("ids") or []):
+        return True
+    if question.get("rule") in set(exclude.get("rules") or []):
+        return True
+    return bool(set(exclude.get("topics") or []) & set(question.get("topics") or []))
+
+
+def excluded_count(exclude: Any, questions: Iterable[Mapping[str, Any]]) -> int:
+    if exclusion_is_empty(exclude):
+        return 0
+    return sum(1 for q in questions if is_excluded(exclude, q))
+
+
 def clean_config(raw: Mapping[str, Any], *, template: Any = None) -> Dict[str, Any]:
     """Pełna, sprawdzona konfiguracja. Rzuca `ExamError` z polskim zdaniem."""
     merged = _merge(template_config(template), raw or {})
@@ -414,6 +451,9 @@ def clean_config(raw: Mapping[str, Any], *, template: Any = None) -> Dict[str, A
         "kinds": kinds,
         "manual_ids": _strings(scope_raw.get("manual_ids")),
         "difficulty": _choice(scope_raw.get("difficulty") or "any", DIFFICULTY, "trudność"),
+        "preset_id": _int(scope_raw.get("preset_id"), "numer zakresu pytań", 1, 2_000_000_000, none_ok=True),
+        "preset_name": _s(scope_raw.get("preset_name"))[:60] or None,
+        "exclude": clean_exclude(scope_raw.get("exclude")),
     }
 
     count = _int(merged.get("question_count"), "liczba pytań", 1, MAX_QUESTIONS)
@@ -536,6 +576,12 @@ def locked_changes(old: Mapping[str, Any], new: Mapping[str, Any]) -> List[str]:
             # Progi rzetelności to ocena komisji, nie zasada dla zdającego - nie są zablokowane.
             # Egzamin sprzed egzaminu na komputerze (24.10.2026) nie ma `web` - brak = domyślne.
             return {**{k: v for k, v in value.items() if k != "integrity"}, "web": value.get("web") or dict(DEFAULT_WEB)}
+        if key == "scope" and isinstance(value, Mapping):
+            # Egzamin sprzed zakresów nie ma `exclude` - brak = nic nie wyłączone. Nazwa i numer zakresu to
+            # etykieta, nie zasada: o puli decyduje migawka `exclude`.
+            ex = clean_exclude(value.get("exclude"))
+            return {**{k: v for k, v in value.items() if k not in ("preset_id", "preset_name", "exclude")},
+                    "exclude": {"rules": ex["rules"], "topics": sorted(ex["topics"]), "ids": sorted(ex["ids"])}}
         return value
 
     return [key for key in LOCKED_AFTER_START if comparable(old, key) != comparable(new, key)]
@@ -600,11 +646,15 @@ def resolve_pool(
     topics = set(scope.get("topics") or [])
     kinds = set(scope.get("kinds") or [])
     difficulty = scope.get("difficulty") or "any"
+    exclude = scope.get("exclude")
     out = []
     for q in questions:
         if manual and q["qid"] not in manual:
             continue
         if not manual:
+            # Wyłączenia (zakres okręgu) tną tylko filtry; ręczny wybór autora jest jawną decyzją i wygrywa.
+            if is_excluded(exclude, q):
+                continue
             if rules and q.get("rule") not in rules:
                 continue
             if topics and not (topics & set(q.get("topics") or [])):

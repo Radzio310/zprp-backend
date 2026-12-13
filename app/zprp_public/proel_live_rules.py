@@ -120,7 +120,7 @@ def is_public_blob(blob: Any) -> bool:
 def _drop_removed(protocol: List[Any]) -> List[Dict[str, Any]]:
     """Cofnięta bramka zabiera swoje zdarzenie (ta sama reguła co protokół PDF w `results.py`)."""
     kept: List[Dict[str, Any]] = []
-    pending: List[Tuple[str, Any, Any, Any]] = []
+    pending: List[Tuple[str, Any, Any, Any, Any]] = []
     for ev in protocol:
         if not isinstance(ev, dict):
             continue
@@ -138,15 +138,35 @@ def _drop_removed(protocol: List[Any]) -> List[Dict[str, Any]]:
                 break
         else:
             if "origTime" in extra:
-                pending.append((wanted, ev.get("team"), ev.get("player"), orig))
+                pending.append((wanted, ev.get("team"), ev.get("player"), orig, ev.get("time")))
     # Nagrobek przed swoją bramką (zegar w chwili cofania stał niżej) - jak w `results.py`.
-    for wanted, team, player, orig in pending:
+    for wanted, team, player, orig, own in pending:
         for i, prev in enumerate(kept):
             if (prev.get("type") == wanted and prev.get("team") == team
                     and str(prev.get("player")) == str(player) and prev.get("time") == orig):
                 kept.pop(i)
                 break
+        else:
+            _drop_clamped(kept, wanted, team, player, orig, own)
     return kept
+
+
+def _drop_clamped(kept: List[Dict[str, Any]], wanted: str, team: Any, player: Any, orig: Any, own: Any) -> bool:
+    """Zapis sprzed 13.12.2026: cofnięcie zegara przycięło bramkę i nagrobek do tego
+    samego czasu, a `origTime` został stary. Para ma wtedy TEN SAM czas, mniejszy od
+    `origTime` - nic innego takiego układu nie daje (jak `pairTombstones` w aplikacji)."""
+    try:
+        if own is None or orig is None or float(own) >= float(orig):
+            return False
+    except (TypeError, ValueError):
+        return False
+    for i in range(len(kept) - 1, -1, -1):
+        prev = kept[i]
+        if (prev.get("type") == wanted and prev.get("team") == team
+                and str(prev.get("player")) == str(player) and prev.get("time") == own):
+            kept.pop(i)
+            return True
+    return False
 
 
 def _half_of(ev: Dict[str, Any], hms: int) -> int:

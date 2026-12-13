@@ -5160,6 +5160,11 @@ from app.exam_discord_tables import define_tables as _define_exam_discord_tables
 
 (exam_external_results,) = _define_exam_discord_tables(metadata)
 
+# Zakresy pytań egzaminu (nazwane zestawy wyłączeń okręgu, 13.12.2026) - `app/exam_scope_tables.py`.
+from app.exam_scope_tables import define_tables as _define_exam_scope_tables
+
+(exam_scopes,) = _define_exam_scope_tables(metadata)
+
 # Formularze okręgowe i listy deklaracji (docs/formularze-okregowe.md) - schemat w osobnym module.
 from app.district_forms_tables import define_tables as _define_district_forms_tables
 
@@ -5843,6 +5848,19 @@ for _statement in _EXAM_MIGRATIONS:
         import logging as _logging
 
         _logging.getLogger("app.db").warning("Migracja egzaminu nie przeszla: %s", _statement, exc_info=True)
+
+# Zakresy pytań: indeks domyślnego zakresu i seed „Okręg śląski" (idempotentny, po create_all).
+from app.exam_scope_tables import MIGRATIONS as _EXAM_SCOPE_MIGRATIONS, SEED_STATEMENTS as _EXAM_SCOPE_SEED
+
+for _statement in [*_EXAM_SCOPE_MIGRATIONS, *_EXAM_SCOPE_SEED]:
+    try:
+        with engine.connect() as _conn:
+            _conn.execute(text(_statement))
+            _conn.commit()
+    except Exception:  # noqa: BLE001
+        import logging as _logging
+
+        _logging.getLogger("app.db").warning("Zakresy pytan egzaminu: zdanie nie przeszlo: %s", _statement[:80], exc_info=True)
 
 for _statement in _CREW_MARKET_MIGRATIONS:
     try:

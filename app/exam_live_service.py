@@ -265,7 +265,11 @@ async def create_session(ls: LiveStore, who: S.Who, body: Mapping[str, Any], now
                 raise ExamError("BAD_SCOPE", f"Tych pytań nie ma w banku: {', '.join(unknown[:5])}.")
         elif isinstance(body.get("pool"), Mapping):
             pool_cfg = body["pool"]
-            clean_scope = X.clean_config({"scope": pool_cfg.get("scope") or {}, "window_start": "2000-01-01T00:00:00+00:00",
+            from app import exam_scope_service as SC
+
+            raw_scope = await SC.expand_scope(est, pool_cfg.get("scope") or {}, exam_kind=scope, province=province,
+                                              is_admin=who.is_admin)
+            clean_scope = X.clean_config({"scope": raw_scope, "window_start": "2000-01-01T00:00:00+00:00",
                                           "window_end": "2000-01-02T00:00:00+00:00"})["scope"]
             pool = X.resolve_pool(clean_scope, bank.values(), None)
             count = X._int(pool_cfg.get("count", min(10, len(pool))), "Liczba pytań", 1, L.MAX_QUESTIONS)

@@ -25,6 +25,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequ
 
 from sqlalchemy import and_, case, delete, func, insert, literal_column, or_, select, update
 
+from app import exam_bank_convert as BC
 from app import exam_rules as X
 from app import exam_time_rules as T
 from app import province_event_rules as R
@@ -59,6 +60,8 @@ class Tables:
     events: Any
     reminders: Any
     province_events: Any
+    #: Zakresy pytań okręgu (`exam_scopes`); None = Store bez tej tabeli (zakresy wyłączone).
+    scopes: Any = None
 
 
 @dataclass
@@ -149,7 +152,8 @@ def _clean_bank_question(raw: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
-async def import_bank(st: Store, data: Mapping[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
+async def import_bank(st: Store, data: Mapping[str, Any], now: Optional[datetime] = None, note: Optional[str] = None,
+                      review: Optional[List[str]] = None) -> Dict[str, Any]:
     """Wgrywa katalog pytań jako nową wersję (po hashu zawartości). Ten sam katalog
     drugi raz nic nie dubluje - tylko ustawia go jako bieżący i odświeża ciekawostki."""
     if not isinstance(data.get("questions"), list) or not data["questions"]:
@@ -161,6 +165,8 @@ async def import_bank(st: Store, data: Mapping[str, Any], now: Optional[datetime
     db, t = st.database, st.t
     existing = await db.fetch_one(select(t.banks).where(t.banks.c.content_hash == digest))
     meta = data.get("meta") or {}
+    stored_meta = {**meta, "_catalog": {k: data.get(k) for k in ("rules", "topics", "objasnienia") if data.get(k)},
+                   "_import": {"note": _s(note)[:500] or None, "review": list(review or [])}}
     if existing:
         version, created = existing["version"], False
     else:
@@ -168,7 +174,7 @@ async def import_bank(st: Store, data: Mapping[str, Any], now: Optional[datetime
         created = True
         async with db.transaction():
             await db.execute(insert(t.banks).values(
-                version=version, content_hash=digest, meta_json=_dumps(meta), question_count=len(questions),
+                version=version, content_hash=digest, meta_json=_dumps(stored_meta), question_count=len(questions),
                 is_current=False, created_at=now or utcnow()))
             await db.execute_many(insert(t.bank_questions), [
                 {"bank_version": version, "qid": q["qid"], "number": q["number"], "rule": q["rule"], "kind": q["kind"],
@@ -231,6 +237,88 @@ async def bank_public(st: Store, *, since: Optional[str] = None, rule: Optional[
             continue
         out.append({**X.public_question(q), "topics": q.get("topics") or []})
     return {"version": version, "unchanged": False, "count": len(out), "questions": out}
+
+
+# --- Wersje banku, konwersja, katalog dla aplikacji (13.12.2026) ---------------------------------
+
+
+def _full_question(q: Mapping[str, Any]) -> Dict[str, Any]:
+    return {"id": q["qid"], "number": q["number"], "rule": q.get("rule"), "text": q["text"],
+            "answers": [{"key": a["key"], "text": a["text"], "correct": bool(a.get("correct"))} for a in q.get("answers") or []],
+            "refs": q.get("refs") or [], "topics": q.get("topics") or [], "kind": q.get("kind"), "multi": bool(q.get("multi"))}
+
+
+async def _bank_row(st: Store, version: str) -> Dict[str, Any]:
+    row = await st.database.fetch_one(select(st.t.banks).where(st.t.banks.c.version == version))
+    if not row:
+        raise ExamError("BANK_VERSION_MISSING", f"Wersja banku {version} nie istnieje.", 404)
+    return _row(row)
+
+
+async def bank_full(st: Store, version: Optional[str] = None) -> Dict[str, Any]:
+    """Katalog wskazanej (domyślnie bieżącej) wersji w formacie pełnym, z kluczami poprawności."""
+    version = version or await ensure_bank(st)
+    row = await _bank_row(st, version)
+    bank = await load_bank(st, version)
+    meta = _loads(row["meta_json"], {})
+    extra = meta.pop("_catalog", None) or {}
+    meta.pop("_import", None)
+    seed: Dict[str, Any] = {}
+    if not all(extra.get(k) for k in ("rules", "topics", "objasnienia")) and SEED_PATH.exists():
+        seed = json.loads(SEED_PATH.read_text(encoding="utf-8"))
+    questions = [_full_question(q) for q in sorted(bank.values(), key=lambda q: BC._num_key(q["number"]))]
+    meta["version"] = version
+    meta["count"] = len(questions)
+    return {"meta": meta,
+            "rules": extra.get("rules") or seed.get("rules") or BC.default_rules(),
+            "topics": extra.get("topics") or seed.get("topics") or BC.default_topics(),
+            "objasnienia": extra.get("objasnienia") or seed.get("objasnienia") or BC.default_objasnienia(),
+            "questions": questions}
+
+
+async def bank_preview(st: Store, data: Mapping[str, Any]) -> Dict[str, Any]:
+    """Raport różnic względem bieżącej wersji, bez zapisu."""
+    current = await bank_full(st)
+    _, report = BC.convert(data, current)
+    return {"ok": True, "current_version": current["meta"]["version"], "report": report}
+
+
+async def bank_import_converted(st: Store, data: Mapping[str, Any], note: Optional[str] = None,
+                                now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Konwertuje (oba formaty), zapisuje jako bieżącą wersję i oddaje raport."""
+    current = await bank_full(st)
+    full, report = BC.convert(data, current)
+    result = await import_bank(st, full, now, note=note, review=report["review"]["numbers"])
+    return {**result, "previous_version": current["meta"]["version"], "report": report}
+
+
+async def bank_versions(st: Store) -> Dict[str, Any]:
+    await ensure_bank(st)
+    rows = await st.database.fetch_all(select(st.t.banks).order_by(st.t.banks.c.created_at.desc(), st.t.banks.c.version))
+    out = []
+    for raw in rows:
+        r = _row(raw)
+        meta = _loads(r["meta_json"], {})
+        out.append({"version": r["version"], "created_at": _iso(r["created_at"]), "note": (meta.get("_import") or {}).get("note"),
+                    "question_count": r["question_count"], "is_current": bool(r["is_current"])})
+    return {"versions": out}
+
+
+async def bank_restore(st: Store, version: str) -> Dict[str, Any]:
+    await _bank_row(st, version)
+    async with st.database.transaction():
+        await st.database.execute(update(st.t.banks).values(is_current=False))
+        await st.database.execute(update(st.t.banks).where(st.t.banks.c.version == version).values(is_current=True))
+    return {"version": version, "is_current": True}
+
+
+async def catalog_public(st: Store, *, since: Optional[str] = None, version: Optional[str] = None) -> Dict[str, Any]:
+    target = version or await ensure_bank(st)
+    if since and since == target:
+        await _bank_row(st, target)
+        return {"unchanged": True, "version": target}
+    full = await bank_full(st, target)
+    return {"unchanged": False, "version": target, **full}
 
 
 # ---------------------------------------------------------------------------
@@ -333,14 +421,20 @@ async def _build_pool(st: Store, config: Mapping[str, Any], bank: Mapping[str, M
                       {qid: (bank.get(qid) or {}).get("rule") for qid in pool})
 
 
-async def pool_preview(st: Store, scope: Mapping[str, Any]) -> Dict[str, Any]:
+async def pool_preview(st: Store, scope: Mapping[str, Any], province: Optional[str] = None, is_admin: bool = True) -> Dict[str, Any]:
+    from app import exam_scope_service as SC
+
     version = await ensure_bank(st)
     bank = await load_bank(st, version)
+    # Podgląd w kreatorze liczy tak samo jak zapis: klucz preset_id nieobecny + znany okręg = domyślny zakres okręgu.
+    kind = "province" if _s(province) else "national"
+    scope = await SC.expand_scope(st, scope, exam_kind=kind, province=province, is_admin=is_admin)
     clean = X.clean_config({"scope": scope, "window_start": "2000-01-01T00:00:00+00:00",
                             "window_end": "2000-01-02T00:00:00+00:00"})["scope"]
     history = await _history(st) if clean["difficulty"] != "any" else None
     pool = X.resolve_pool(clean, bank.values(), history)
-    return {"bank_version": version, "count": len(pool), "qids": pool}
+    return {"bank_version": version, "count": len(pool), "qids": pool, "preset_id": clean["preset_id"],
+            "preset_name": clean["preset_name"], "exclude": clean["exclude"]}
 
 
 # ---------------------------------------------------------------------------
@@ -413,6 +507,9 @@ def exam_view(exam: Mapping[str, Any], now: datetime, *, full: bool) -> Dict[str
         "province": exam.get("province"), "template": exam.get("template"),
         "window_start": config["window_start"], "window_end": config["window_end"],
         "state": _window_state(config, now), "mandatory": config["mandatory"],
+        "preset_id": (config.get("scope") or {}).get("preset_id"),
+        "preset_name": (config.get("scope") or {}).get("preset_name"),
+        "exclude": X.clean_exclude((config.get("scope") or {}).get("exclude")),
         "audience_label": X.audience_label(config),
         "question_count": config["question_count"], "time_total_min": config["time_total_min"],
         "time_per_question_s": config["time_per_question_s"], "max_attempts": config["max_attempts"], "retake": config.get("retake", "any"),
@@ -445,7 +542,10 @@ async def create_exam(st: Store, who: Who, body: Mapping[str, Any], now: Optiona
             return {**exam_view(existing, now, full=True), "existing": True}, []
     name, description = X.clean_text(body.get("name"), body.get("description"))
     template = _s(body.get("template")) or None
-    config = X.clean_config(body.get("config") or {}, template=template)
+    from app import exam_scope_service as SC
+
+    raw_config = await SC.expand_config(st, body.get("config") or {}, exam_kind=scope, province=province, is_admin=who.is_admin)
+    config = X.clean_config(raw_config, template=template)
     version = await ensure_bank(st)
     bank = await load_bank(st, version)
     exam_id = uuid.uuid4().hex
@@ -471,6 +571,10 @@ async def update_exam(st: Store, who: Who, exam_id: str, body: Mapping[str, Any]
     base = copy.deepcopy(exam["config"])
     # Egzamin sprzed „kiedy poprawne odpowiedzi" zostaje przy dawnym zachowaniu, dopóki komisja nie wybierze.
     base.setdefault("answers_release", X.ANSWERS_RELEASE_LEGACY)
+    from app import exam_scope_service as SC
+
+    patch = await SC.expand_config(st, patch, exam_kind=exam["scope"], province=exam.get("province"),
+                                   base_scope=base.get("scope"), is_admin=who.is_admin, only_if_present=True)
     config = X.clean_config(X._merge(base, patch))
     started = await st.database.fetch_val(select(func.count()).select_from(st.t.attempts).where(st.t.attempts.c.exam_id == exam_id))
     locked = X.locked_changes(exam["config"], config)
