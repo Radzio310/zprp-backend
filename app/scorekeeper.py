@@ -25,11 +25,12 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, Response
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app import scorekeeper_compare as C
+from app.scorekeeper_links import LINK_TTL_S, link_ok, link_query
 from app.scorekeeper_protocol import protocol_blob
 from app.db import database, scorekeeper_run as SK
 from app.release_stories import require_release_admin
@@ -477,11 +478,26 @@ async def get_protocol_pdf(match_id: str) -> Response:
 
 @router.get("/runs/{run_id}/protocol.pdf", summary="Protokół PDF własnego przebiegu (podsumowanie w aplikacji)")
 async def get_run_protocol_pdf(run_id: str, x_judge_id: str = Header(default=""),
-                               x_installation_id: str = Header(default="")) -> Response:
+                               x_installation_id: str = Header(default=""),
+                               t: str = Query(default=""), exp: int = Query(default=0)) -> Response:
+    """Właściciel po nagłówkach albo podpisany link (systemowe pobieranie na telefonie nie niesie nagłówków)."""
+    d = await _run(run_id)
+    if not (t and link_ok(run_id, exp, t)) and d["owner_key"] != _owner(
+        actor_text(x_judge_id, 80), actor_text(x_installation_id, 120)
+    ):
+        raise HTTPException(403, "To nie jest Twój przebieg.")
+    return await _pdf_response(d)
+
+
+@router.post("/runs/{run_id}/protocol-link", summary="Krótko ważny link do PDF własnego przebiegu (pobieranie do folderu Pobrane)")
+async def post_run_protocol_link(run_id: str, x_judge_id: str = Header(default=""),
+                                 x_installation_id: str = Header(default="")) -> Dict[str, Any]:
     d = await _run(run_id)
     if d["owner_key"] != _owner(actor_text(x_judge_id, 80), actor_text(x_installation_id, 120)):
         raise HTTPException(403, "To nie jest Twój przebieg.")
-    return await _pdf_response(d)
+    if not d.get("data_json"):
+        raise HTTPException(404, "Brak przebiegu ProEla dla tego meczu")
+    return {"query": link_query(run_id), "expires_in": LINK_TTL_S}
 
 
 # ---------------------------------------------------------------- administrator

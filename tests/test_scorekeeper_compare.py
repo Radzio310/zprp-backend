@@ -207,3 +207,19 @@ def test_cofnieta_bramka_po_cofnieciu_zegara_nie_liczy_sie():
          "extra": _json.dumps({"origTime": 7000, "penalty": False})},
     ]
     assert ours_items(events) == []
+
+
+def test_protocol_link_signature_expires_and_binds_run(monkeypatch):
+    import time as _t
+
+    monkeypatch.setenv("SECRET_KEY", "test-secret")
+    from app import scorekeeper_links as S
+
+    exp = int(_t.time()) + 60
+    sig = S.link_sig("run-a", exp)
+    assert S.link_ok("run-a", exp, sig)
+    assert not S.link_ok("run-b", exp, sig)
+    assert not S.link_ok("run-a", exp, "x" * 32)
+    past = int(_t.time()) - 1
+    assert not S.link_ok("run-a", past, S.link_sig("run-a", past))
+    assert S.link_query("run-a").startswith("t=")
