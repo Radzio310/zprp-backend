@@ -154,3 +154,17 @@ def test_merge_never_lowers_and_respects_requirement():
         [{"number": 7, "fullName": "ZET Ola", "exam": "none"}], "host", conf, "any"
     )
     assert other[0]["exam"] == "none"
+
+
+def test_stored_snapshot_reads_json_text_from_database():
+    # asyncpg oddaje JSON zapisany napisem jako str - odpowiedz nie moze sie wywrocic.
+    import json as _json
+
+    from app.proel_exam_snapshot_rules import stored_snapshot
+
+    snap = {"hostPlayers": [{"number": "7"}], "guestPlayers": []}
+    assert stored_snapshot(_json.dumps(snap)) == snap
+    assert stored_snapshot(snap) == snap
+    assert stored_snapshot("nie-json") is None
+    assert stored_snapshot(None) is None
+    assert stored_snapshot("[1]") is None

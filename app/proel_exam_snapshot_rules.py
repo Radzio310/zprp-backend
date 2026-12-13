@@ -15,6 +15,16 @@ VALID_MARKS = {"none", "manual", "wzpr", "zprp"}
 MAX_PLAYERS_PER_TEAM = 64
 
 
+def stored_snapshot(value: Any) -> Dict[str, Any] | None:
+    """Migawka z bazy: JSONB bywa oddany jako napis, uszkodzona wartosc to brak migawki."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, dict) else None
+
+
 def polish_day(now: datetime) -> str:
     """Dzień kalendarzowy w Polsce, także dla czasu UTC z bazy."""
     aware = now if now.tzinfo is not None else now.replace(tzinfo=WARSAW)

@@ -18,6 +18,7 @@ from app.proel_exam_snapshot_rules import (
     merge_exam_confirmations,
     snapshot_hash,
     snapshot_is_frozen,
+    stored_snapshot,
     valid_date_key,
 )
 from app.protocol_category import exam_requirement_for_code
@@ -101,8 +102,8 @@ def _response(
     row: Dict[str, Any],
     confirmations: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    snapshot = row.get("exam_snapshot_json")
-    exists = isinstance(snapshot, dict)
+    snapshot = stored_snapshot(row.get("exam_snapshot_json"))
+    exists = snapshot is not None
     host = list((snapshot or {}).get("hostPlayers") or [])
     guest = list((snapshot or {}).get("guestPlayers") or [])
     if confirmations:
