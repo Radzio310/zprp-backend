@@ -488,7 +488,7 @@ scorekeeper_run = Table(
     Column("device", String, nullable=True),
     Column("app_version", String, nullable=True),
     Column("status", String, nullable=False, server_default=text("'active'")),
-    Column("rev", Integer, nullable=False, server_default=text("0")),
+    Column("rev", BigInteger, nullable=False, server_default=text("0")),
     Column("score_home", Integer, nullable=False, server_default=text("0")),
     Column("score_away", Integer, nullable=False, server_default=text("0")),
     Column("match_ms", BigInteger, nullable=False, server_default=text("0")),
@@ -5232,6 +5232,12 @@ with engine.connect() as _conn:
     )
     # ProEl | Scorekeeper: trening na meczu zakończonym (13.12.2026).
     _conn.execute(text("ALTER TABLE scorekeeper_run ADD COLUMN IF NOT EXISTS practice boolean NOT NULL DEFAULT false"))
+    # `rev` to godzina zapisu w ms (Date.now() z telefonu) - nie mieści się w int32 i każdy autozapis
+    # przebiegu kończył się błędem 500 (13.12.2026). Zmiana typu tylko raz, gdy kolumna jest jeszcze integer.
+    _conn.execute(text(
+        "DO $$ BEGIN IF (SELECT data_type FROM information_schema.columns WHERE table_name = 'scorekeeper_run' "
+        "AND column_name = 'rev') = 'integer' THEN ALTER TABLE scorekeeper_run ALTER COLUMN rev TYPE bigint; END IF; END $$"
+    ))
     # Premiery schema 2 (13.11.2026): idempotentne, zob. docs/migracja_release_stories_v2.sql
     _conn.execute(text("ALTER TABLE app_versions ADD COLUMN IF NOT EXISTS preview_shots jsonb NOT NULL DEFAULT '[]'::jsonb"))
     _conn.execute(text("ALTER TABLE app_versions ADD COLUMN IF NOT EXISTS required boolean NOT NULL DEFAULT false"))
