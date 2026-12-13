@@ -328,6 +328,16 @@ async def events_app_digest(slug: str) -> Dict[str, Any]:
     return AP.digest(st["full"], ev, _now())
 
 
+@router.get("/events/app/{slug}/matches")
+async def events_app_matches(slug: str) -> Dict[str, Any]:
+    """Wszystkie mecze wydarzenia (lista „Wszystkie mecze” w skrócie aplikacji BAZA)."""
+    ev = CAT.get(slug)
+    if not ev:
+        raise HTTPException(404, "Nie znaleziono wydarzenia")
+    st = await _state(slug)
+    return AP.all_matches(st["full"])
+
+
 @router.get("/events/matches")
 async def events_matches(
     date_from: Optional[str] = Query(None),

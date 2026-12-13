@@ -500,6 +500,9 @@ scorekeeper_run = Table(
     Column("settled", Integer, nullable=False, server_default=text("0")),
     Column("level", String, nullable=True),
     Column("pinned", Boolean, nullable=False, server_default=text("false")),
+    # Trening: mecz prowadzony po jego zakończeniu (z nagrania). Porównany z EHF,
+    # ale nigdy główny przebieg i nie w podglądzie na żywo.
+    Column("practice", Boolean, nullable=False, server_default=text("false")),
     Column("started_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
     Column("updated_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
     Column("finished_at", DateTime(timezone=True), nullable=True),
@@ -5227,6 +5230,8 @@ with engine.connect() as _conn:
             "WHERE status IN ('approval_pending', 'open', 'applying')"
         )
     )
+    # ProEl | Scorekeeper: trening na meczu zakończonym (13.12.2026).
+    _conn.execute(text("ALTER TABLE scorekeeper_run ADD COLUMN IF NOT EXISTS practice boolean NOT NULL DEFAULT false"))
     # Premiery schema 2 (13.11.2026): idempotentne, zob. docs/migracja_release_stories_v2.sql
     _conn.execute(text("ALTER TABLE app_versions ADD COLUMN IF NOT EXISTS preview_shots jsonb NOT NULL DEFAULT '[]'::jsonb"))
     _conn.execute(text("ALTER TABLE app_versions ADD COLUMN IF NOT EXISTS required boolean NOT NULL DEFAULT false"))

@@ -106,6 +106,7 @@ def _summary(d: Dict[str, Any], admin: bool = False) -> Dict[str, Any]:
         "events_count": d["events_count"], "pct": d.get("pct"), "level": d.get("level"), "settled": d.get("settled") or 0,
         "badge": cmp_.get("badge"), "started_at": _iso(d.get("started_at")), "updated_at": _iso(d.get("updated_at")),
         "finished_at": _iso(d.get("finished_at")), "pinned": bool(d.get("pinned")),
+        "practice": bool(d.get("practice")),
     }
     if admin:
         out.update({"judge_id": d.get("judge_id"), "judge_name": d.get("judge_name"), "install_id": d.get("install_id"),
@@ -229,9 +230,25 @@ async def _runs_of(match_id: str) -> List[Dict[str, Any]]:
     return [_row(r) for r in rows]
 
 
+def _main_candidates(runs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Przebiegi, które mogą być głównym: z zapisem i nie trening (mecz prowadzony po zakończeniu)."""
+    return [r for r in runs if r["events_count"] > 0 and not r.get("practice")]
+
+
 async def _main_of(match_id: str) -> Optional[Dict[str, Any]]:
-    runs = [r for r in await _runs_of(match_id) if r["events_count"] > 0]
-    return C.pick_main(runs)
+    return C.pick_main(_main_candidates(await _runs_of(match_id)))
+
+
+def _pdf_pages(data_json: Optional[Dict[str, Any]]) -> int:
+    """Ile kartek ma protokół PDF: dwie, plus każdy etap dogrywki, plus karne."""
+    if not data_json:
+        return 0
+    from app.results import _overtime_events, _shootout_needed
+
+    try:
+        return 2 + len(_overtime_events(data_json)) + (1 if _shootout_needed(data_json) else 0)
+    except Exception:  # noqa: BLE001 - licznik kartek to ozdoba, nie może wywrócić wejścia
+        return 2
 
 
 async def _run(run_id: str) -> Dict[str, Any]:
@@ -251,6 +268,12 @@ async def get_setup(match_id: str, x_judge_id: str = Header(default=""), x_insta
     if judge or install:
         r = await database.fetch_one(select(SK).where(SK.c.match_id == match_id, SK.c.owner_key == _owner(judge, install)))
         out["mine"] = _summary(_row(r)) if r else None
+    # Protokół PDF tylko wtedy, gdy mecz ma już główny przebieg w ProElu.
+    main = await _main_of(match_id)
+    out["protocol"] = {"pages": _pdf_pages(main.get("data_json")), "score": {"home": main["score_home"],
+                       "away": main["score_away"]}} if main else None
+    # Mecz zakończony: nowe prowadzenie będzie treningiem.
+    out["practice"] = (out.get("match") or {}).get("status") == "finished"
     return out
 
 
@@ -273,6 +296,7 @@ async def post_run(body: RunIn, x_judge_id: str = Header(default=""), x_installa
     run_id = uuid.uuid4().hex
     await database.execute(SK.insert().values(
         run_id=run_id, match_id=body.match_id, event_slug=detail["match"]["event"]["slug"], owner_key=owner,
+        practice=(detail.get("match") or {}).get("status") == "finished",
         judge_id=judge or None, judge_name=name or None, install_id=install or None,
         device=(body.device or "")[:80] or None, app_version=(body.appVersion or "")[:40] or None,
     ))
@@ -346,7 +370,8 @@ async def get_public_timeline(match_id: str) -> Dict[str, Any]:
                 "scorekeeper": None, "changed": True, "server_now": _now().isoformat()}
     runs = await _runs_of(match_id)
     return {**timeline_view(main),
-            "scorekeeper": {"runs": len(runs), "live": sum(1 for r in runs if _is_live(r)), "pct": main.get("pct"),
+            "scorekeeper": {"runs": len(runs), "live": sum(1 for r in runs if _is_live(r) and not r.get("practice")),
+                            "pct": main.get("pct"),
                             "level": main.get("level"), "final": bool((main.get("compare_json") or {}).get("final"))}}
 
 
@@ -448,7 +473,7 @@ async def admin_overview(_admin: str = Depends(require_release_admin)) -> Dict[s
         by_match.setdefault(r["match_id"], []).append(r)
     matches = []
     for mid, runs in by_match.items():
-        main = C.pick_main([r for r in runs if r["events_count"] > 0])
+        main = C.pick_main(_main_candidates(runs))
         matches.append({
             "match": _card_short(cards.get(mid)) or {"match_id": mid},
             "runs": len(runs), "people": len({r["owner_key"] for r in runs}), "live": sum(1 for r in runs if _is_live(r)),
@@ -465,7 +490,7 @@ async def admin_overview(_admin: str = Depends(require_release_admin)) -> Dict[s
 @router.get("/admin/match/{match_id}", summary="Scorekeeper: przebiegi jednego meczu (admin)")
 async def admin_match(match_id: str, _admin: str = Depends(require_release_admin)) -> Dict[str, Any]:
     runs = await _runs_of(match_id)
-    main = C.pick_main([r for r in runs if r["events_count"] > 0])
+    main = C.pick_main(_main_candidates(runs))
     cards = await _cards()
     return {"match": _card_short(cards.get(match_id)) or {"match_id": match_id},
             "main_run_id": main["run_id"] if main else None, "pinned": bool(main and main.get("pinned")),

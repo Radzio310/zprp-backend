@@ -219,3 +219,11 @@ def digest(full: Dict[str, Any], ev: Dict[str, Any], now: datetime) -> Dict[str,
                    "synced_at": (full.get("source") or {}).get("synced_at")},
         "generated_at": now.isoformat(),
     }
+
+
+def all_matches(full: Dict[str, Any]) -> Dict[str, Any]:
+    """Wszystkie mecze wydarzenia dla aplikacji: nadchodzące (od najbliższego) i zakończone (od ostatniego)."""
+    cards = _sort(list(full.get("matches") or []))
+    upcoming = [slim(c) for c in cards if c.get("status") != "finished"]
+    finished = [slim(c) for c in reversed(cards) if c.get("status") == "finished"]
+    return {"upcoming": upcoming, "finished": finished}
