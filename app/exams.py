@@ -156,6 +156,15 @@ class DeviceBody(BaseModel):
 
 class BankImportBody(BaseModel):
     data: Optional[Dict[str, Any]] = None
+    note: Optional[str] = Field(None, max_length=500)
+
+
+class BankPreviewBody(BaseModel):
+    data: Dict[str, Any]
+
+
+class BankRestoreBody(BaseModel):
+    version: str
 
 
 # ---------------------------------------------------------------------------
@@ -182,7 +191,40 @@ async def bank_import(body: BankImportBody, who: S.Who = Depends(_who)) -> Dict[
     data = body.data
     if data is None:
         data = json.loads(S.SEED_PATH.read_text(encoding="utf-8"))
-    return await _run(S.import_bank(_store(), data))
+        return await _run(S.import_bank(_store(), data, note=body.note))
+    return await _run(S.bank_import_converted(_store(), data, note=body.note))
+
+
+def _admin_only(who: S.Who) -> None:
+    if not who.is_admin:
+        raise HTTPException(403, detail={"code": "EXAM_FORBIDDEN", "message": "Bank pytań obsługuje tylko administrator aplikacji."})
+
+
+@router.post("/bank/preview", summary="Raport różnic katalogu względem bieżącej wersji, bez zapisu (admin)")
+async def bank_preview(body: BankPreviewBody, who: S.Who = Depends(_who)) -> Dict[str, Any]:
+    _admin_only(who)
+    return await _run(S.bank_preview(_store(), body.data))
+
+
+@router.get("/bank/versions", summary="Wersje banku pytań (admin)")
+async def bank_versions(who: S.Who = Depends(_who)) -> Dict[str, Any]:
+    _admin_only(who)
+    return await _run(S.bank_versions(_store()))
+
+
+@router.post("/bank/restore", summary="Ustaw starą wersję banku jako bieżącą (admin)")
+async def bank_restore(body: BankRestoreBody, who: S.Who = Depends(_who)) -> Dict[str, Any]:
+    _admin_only(who)
+    return await _run(S.bank_restore(_store(), body.version))
+
+
+@router.get("/catalog", summary="Pełny katalog pytań z kluczami (dla zalogowanych), z since/version")
+async def catalog(
+    since: Optional[str] = Query(None),
+    version: Optional[str] = Query(None),
+    who: S.Who = Depends(_who),
+) -> Dict[str, Any]:
+    return await _run(S.catalog_public(_store(), since=since, version=version))
 
 
 @router.get("/templates", summary="Szablony egzaminów")
