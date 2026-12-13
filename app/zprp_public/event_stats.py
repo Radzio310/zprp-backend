@@ -107,6 +107,27 @@ def trim_lineup(side: Any) -> Optional[Dict[str, Any]]:
     return {"nation": nation, "players": players, "officials": officials}
 
 
+def player_totals(cards: List[Dict[str, Any]], details: Dict[str, Dict[str, Any]], nation: Optional[str]) -> Dict[str, Dict[str, Any]]:
+    """Dorobek zawodniczek jednej drużyny w zakończonych meczach turnieju, po id EHF (skład w ProElu)."""
+    out: Dict[str, Dict[str, Any]] = {}
+    if not nation:
+        return out
+    for c in _finished(cards):
+        for side in ("home", "away"):
+            if c.get(f"{side}_nation") != nation:
+                continue
+            lu = ((details.get(_src(c["match_id"])) or {}).get("lineups") or {}).get(side) or {}
+            for p in lu.get("players") or []:
+                row = out.setdefault(p["id"], {"matches": 0, "goals": 0, "shots": 0, "saves": 0, "gk_shots": 0,
+                                               "warnings": 0, "two_min": 0, "red": 0, "photo": None})
+                if p["played"] or p["goals"] or p["shots"] or p["saves"] or p["gk_shots"]:
+                    row["matches"] += 1
+                for k in ("goals", "shots", "saves", "gk_shots", "warnings", "two_min", "red"):
+                    row[k] += p[k]
+                row["photo"] = row["photo"] or p["photo"]
+    return out
+
+
 # ---------------------------------------------------------------- statystyki turnieju
 
 def _pct(a: int, b: int) -> Optional[int]:

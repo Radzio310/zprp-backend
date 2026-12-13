@@ -69,3 +69,14 @@ def test_tournament_stats_from_lineups():
 def test_stats_with_no_played_matches():
     st = ES.build_stats(EV, [], {})
     assert st["players"]["scorers"] == [] and st["records"]["avg_goals"] is None
+
+
+def test_player_totals_for_scorekeeper_squad():
+    # Pelny sklad w ProElu (Scorekeeper): dorobek zawodniczek jednej druzyny po id EHF, ze zdjeciem.
+    full, details = _setup()
+    tot = ES.player_totals(full["matches"], details, "POL")
+    balsam = next(v for k, v in tot.items() if "balsam" in k.lower() or v["goals"] == 7)
+    assert balsam["goals"] >= 7 and balsam["matches"] >= 1
+    assert sum(v["goals"] for v in tot.values()) == 35
+    assert ES.player_totals(full["matches"], details, None) == {}
+    assert ES.player_totals(full["matches"], details, "XXX") == {}

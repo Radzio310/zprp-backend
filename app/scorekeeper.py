@@ -122,23 +122,39 @@ def _knockout(card: Dict[str, Any]) -> bool:
     return bool(phase) and phase not in ("preliminary", "main")
 
 
-def _lineup_side(lu: Optional[Dict[str, Any]], team_name: str) -> Dict[str, Any]:
+_TOTAL_KEYS = ("matches", "goals", "shots", "saves", "gk_shots", "warnings", "two_min", "red")
+
+
+def _lineup_side(lu: Optional[Dict[str, Any]], team_name: str,
+                 totals: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """Skład do ProEla; zdjęcie i dorobek w turnieju (`totals` po id EHF) tylko do pokazania w składzie."""
     lu = lu or {}
+    totals = totals or {}
+
+    def player(p: Dict[str, Any]) -> Dict[str, Any]:
+        t = totals.get(str(p.get("id") or "")) or {}
+        return {"number": p.get("number"), "first_name": p.get("first_name"), "last_name": p.get("last_name"),
+                "position": p.get("position"), "goalkeeper": bool(p.get("goalkeeper")), "captain": bool(p.get("captain")),
+                "photo": p.get("photo") or t.get("photo"),
+                "tournament": {k: int(t.get(k) or 0) for k in _TOTAL_KEYS} if t else None}
+
     return {
         "nation": lu.get("nation"), "team_name": team_name,
-        "players": [{"number": p.get("number"), "first_name": p.get("first_name"), "last_name": p.get("last_name"),
-                     "position": p.get("position"), "goalkeeper": bool(p.get("goalkeeper")), "captain": bool(p.get("captain"))}
-                    for p in lu.get("players") or []],
+        "players": [player(p) for p in lu.get("players") or []],
         "officials": [{"letter": o.get("letter"), "name": o.get("name")} for o in lu.get("officials") or []],
     }
 
 
-def setup_view(detail: Dict[str, Any]) -> Dict[str, Any]:
-    """Co aplikacja wczytuje do ProEla i czego jeszcze brakuje (czyste - test bez sieci)."""
+
+def setup_view(detail: Dict[str, Any], totals: Optional[Dict[str, Dict[str, Dict[str, Any]]]] = None) -> Dict[str, Any]:
+    """Co aplikacja wczytuje do ProEla i czego jeszcze brakuje (czyste - test bez sieci).
+
+    `totals`: {"home"|"away": {id EHF: dorobek w turnieju}} - zdjęcia i liczby do pełnego składu."""
     card = detail["match"]
     lineups = detail.get("lineups") or {}
-    home = _lineup_side(lineups.get("home"), card["home_team_name"])
-    away = _lineup_side(lineups.get("away"), card["away_team_name"])
+    totals = totals or {}
+    home = _lineup_side(lineups.get("home"), card["home_team_name"], totals.get("home"))
+    away = _lineup_side(lineups.get("away"), card["away_team_name"], totals.get("away"))
     missing: List[str] = []
     for side in (home, away):
         if not side["players"]:
@@ -157,9 +173,30 @@ def setup_view(detail: Dict[str, Any]) -> Dict[str, Any]:
         "delegates": detail.get("delegates") or [],
         "ready": bool(home["players"] and away["players"]),
         "missing": missing,
-        "rules": {"half_min": 30, "timeouts": 3, "overtime": knockout, "shootout": knockout},
+        # `overtime`/`shootout` zostają dla starszych buildów; nowe pozwalają na remis, dogrywkę i karne
+        # zawsze, a `ending` mówi tylko, co podpowiedzieć przy remisie.
+        "rules": {"half_min": 30, "timeouts": 3, "overtime": knockout, "shootout": knockout,
+                  "ending": "overtime" if knockout else "draw"},
         "pod_reka_url": f"https://www.bazapodreka.app/mecze/{card['match_id']}",
     }
+
+
+async def _totals(detail: Dict[str, Any]) -> Dict[str, Dict[str, Dict[str, Any]]]:
+    """Dorobek obu składów w turnieju; brak danych nie blokuje wejścia do meczu."""
+    try:
+        from app.zprp_public import event_stats as ES
+
+        parsed = R.parse_match_id(detail["match"]["match_id"])
+        s = await EV._state(parsed[0]) if parsed else None
+        if not s:
+            return {}
+        cards, details = s["full"]["matches"], s["details"]
+        lineups = detail.get("lineups") or {}
+        return {side: ES.player_totals(cards, details, (lineups.get(side) or {}).get("nation")
+                                       or detail["match"].get(f"{side}_nation")) for side in ("home", "away")}
+    except Exception as exc:  # noqa: BLE001 - statystyki to dodatek
+        log.warning("[scorekeeper] dorobek składów: %s", exc)
+        return {}
 
 
 async def _detail(match_id: str) -> Dict[str, Any]:
@@ -262,7 +299,8 @@ async def _run(run_id: str) -> Dict[str, Any]:
 
 @router.get("/match/{match_id}/setup", summary="Dane EHF do wczytania w ProElu (Scorekeeper mode)")
 async def get_setup(match_id: str, x_judge_id: str = Header(default=""), x_installation_id: str = Header(default="")) -> Dict[str, Any]:
-    out = setup_view(await _detail(match_id))
+    detail = await _detail(match_id)
+    out = setup_view(detail, await _totals(detail))
     judge, install = actor_text(x_judge_id, 80), actor_text(x_installation_id, 120)
     out["mine"] = None
     if judge or install:
