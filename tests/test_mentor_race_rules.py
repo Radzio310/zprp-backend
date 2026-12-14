@@ -277,3 +277,10 @@ def test_admin_summary_liczy_populacje_aktywnosc_i_okregi():
     assert s["provinces"][0] == {"province": "SLASK", "connected": 2, "opted_in": 1, "active_7d": 2, "solved_since": 7}
     assert s["provinces"][1]["province"] == RR.NO_PROVINCE_LABEL
     assert RR.admin_summary([], today)["accuracy"] is None
+
+
+def test_bylbys_na_miejscu_ex_aequo():
+    assert RR.would_place([], 0) == 1
+    assert RR.would_place([30, 20, 20, 5], 20) == 2
+    assert RR.would_place([30, 20, 20, 5], 21) == 2
+    assert RR.would_place([30, 20, 20, 5], 4) == 5

@@ -347,6 +347,12 @@ def place_of(rows: Sequence[Mapping[str, Any]], judge_id: str) -> Optional[Dict[
     return None
 
 
+def would_place(values: Iterable[int], mine: int) -> int:
+    """Miejsce, które zająłby niedołączony sędzia z `mine` klipami wśród uczestników (`values`), po zasadzie ex aequo:
+    1 + liczba uczestników z większą liczbą klipów (zaproszenie „Byłbyś na N. miejscu”, 14.12.2026)."""
+    return 1 + sum(1 for v in values if int(v or 0) > int(mine or 0))
+
+
 def neighbors(rows: Sequence[Mapping[str, Any]], judge_id: str) -> Dict[str, Optional[Dict[str, Any]]]:
     for i, r in enumerate(rows):
         if r.get("judge_id") == judge_id:

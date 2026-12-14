@@ -506,3 +506,37 @@ def test_nazwisko_spoza_rejestru_okregu_z_logowania_albo_obsady(env):
     assert out["1558"]["name"] == "Jan Kowal" and out["1558"]["province"] == "MAZOWIECKIE" and out["1558"]["photo_url"] is None
     assert out["1559"]["name"] == "Adam NOWAK"
     assert out["1560"]["name"] == "Sędzia 1560"
+
+
+async def connected(env, who):
+    now = dt.datetime.now(dt.timezone.utc)
+    await env.ins("mentor_bastion_connections", id=f"c-{who}", connection_key=f"personal-{who}", scope="personal", owner_judge_id=who,
+                  status="ready", session_generation=0, created_at=now, updated_at=now)
+
+
+def test_ekran_glowny_miejsce_sasiedzi_seria_i_bylbys_na_miejscu(env):
+    async def go():
+        for who, solved in ((B, 40), (MENTOR, 10)):
+            await join(env, who)
+            await stats(env, who, solved, 80)
+        await connected(env, A)
+        await stats(env, A, 20, 100)
+        real = await actor(env, A)
+        before = await env.race.race_home(Response(), real=real)
+        await join(env, A)
+        await answer(env, A, FULL)
+        after = await env.race.race_home(Response(), real=real)
+        kinds = [r["kind"] for r in await env.db.fetch_all(select(env.T["mentor_race_events"]))]
+        lonely = await env.race.race_home(Response(), real=await actor(env, ADMIN))
+        return before, after, kinds, lonely
+
+    before, after, kinds, lonely = env.run(go)
+    assert before["connected"] and not before["opted_in"] and before["would_place"] == 2 and before["participants"] == 2
+    assert before["place"] is None and before["above"] is None and before["today_solved"] == 0
+    assert after["opted_in"] and after["place"] == 2 and after["participants"] == 3 and after["would_place"] is None
+    assert after["today_solved"] == 1 and after["streak"] == 1 and after["me"]["solved"] == 21
+    assert after["above"]["solved"] == 40 and after["above"]["diff"] == 19 and after["above"]["place"] == 1
+    assert after["below"]["solved"] == 10 and after["below"]["diff"] == -11
+    assert kinds.count("race_open") == 0  # ekran główny nie liczy się jako wejście do wyścigu
+    # konto bez połączenia: brak „byłbyś”, nic nie pada
+    assert lonely["connected"] is False and lonely["would_place"] is None

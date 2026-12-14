@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 
 from app import mentor_bastion as MB
+from app import mentor_bastion_rules as BR
 from app import mentor_panel_core as C
 from app import mentor_race_nudge_rules as NR
 from app import mentor_race_rules as RR
@@ -369,6 +370,74 @@ async def race_consent(body: ConsentBody, response: Response, real: Actor = Depe
         await C.database.execute(M.insert().values(judge_id=real.judge_id, **values))
     await record_event(real.judge_id, "race_consent", None, {"opted_in": body.opted_in, "reminders": reminders})
     return await _me(real)
+
+
+# ─── Ekran główny BAZY (14.12.2026) ─────────────────────────────────────────
+
+
+async def _light_field() -> List[Dict[str, Any]]:
+    """Uczestnicy do miejsca na ekranie głównym: tylko klipy i trafność z migawki oraz nazwisko do kolejności remisów
+    (bez odpowiedzi i rekordów - `_field` czyta wszystkie odpowiedzi wszystkich, za drogo na start aplikacji)."""
+    ids = [str(r["judge_id"]) for r in await C.rows(select(M.c.judge_id).where(M.c.opted_in.is_(True)))]
+    stats: Dict[str, Dict[str, Any]] = {}
+    names: Dict[str, str] = {}
+    for part in _chunks(ids):
+        for r in await C.rows(select(VS.c.judge_id, VS.c.solved, VS.c.accuracy).where(VS.c.judge_id.in_(part))):
+            stats[str(r["judge_id"])] = r
+        for r in await C.rows(select(LR.c.judge_id, LR.c.full_name).where(LR.c.judge_id.in_(part))):
+            names.setdefault(str(r["judge_id"]), _txt(r["full_name"]))
+        for r in await C.rows(select(PJ.c.judge_id, PJ.c.full_name).where(PJ.c.judge_id.in_(part))):
+            if _txt(r["full_name"]):
+                names[str(r["judge_id"])] = _txt(r["full_name"])
+    return [{"judge_id": j, "value": int((stats.get(j) or {}).get("solved") or 0), "accuracy": (stats.get(j) or {}).get("accuracy"),
+             "name": names.get(j) or ""} for j in ids]
+
+
+def _home_face(st: Dict[str, Any], place: Optional[int], mine: int) -> Dict[str, Any]:
+    return {"name": st["name"], "photo_url": st["photo_url"], "solved": st["solved"], "place": place, "diff": st["solved"] - mine}
+
+
+@router.get("/bastion/race/home")
+async def race_home(response: Response, real: Actor = Depends(base_actor)):
+    """Lekkie podsumowanie na ekran główny BAZY (mały kafelek przy plusie, kapsuła-zaproszenie): `{enabled, connected,
+    asked, opted_in, day, me:{name,photo_url,solved,accuracy}, today_solved, streak, best_streak, place, participants,
+    above, below, would_place}`. `above`/`below` (sąsiedzi na trasie, `diff` = ich klipy minus moje) tylko dla
+    uczestnika; `would_place` („Byłbyś na N. miejscu”) tylko dla połączonego konta bez udziału. Nie zapisuje zdarzeń."""
+    response.headers["Cache-Control"] = "no-store"
+    if not MB._flags().enabled:
+        return {"enabled": False}
+    today = _today()
+    conn = await MB.get_connection(BR.connection_key("personal", real.judge_id))
+    member = await _member(real.judge_id)
+    mine = (await _states([real.judge_id], today))[real.judge_id]
+    opted = bool(member and member.get("opted_in"))
+    rec = mine["rec"]
+    out: Dict[str, Any] = {
+        "enabled": True, "connected": bool(conn and conn.get("status") == "ready"),
+        "asked": bool(member and member.get("asked_at")), "opted_in": opted, "day": today.isoformat(),
+        "me": {"name": mine["name"], "photo_url": mine["photo_url"], "solved": mine["solved"], "accuracy": mine["accuracy"]},
+        "today_solved": rec["today"], "streak": rec["day_streak"]["current"], "best_streak": rec["day_streak"]["best"],
+        "place": None, "participants": 0, "above": None, "below": None, "would_place": None,
+    }
+    field = await _light_field()
+    if opted:
+        if not any(r["judge_id"] == real.judge_id for r in field):
+            field.append({"judge_id": real.judge_id, "value": mine["solved"], "accuracy": mine["accuracy"], "name": mine["name"]})
+        rows = RR.order_rows(field)
+        row = RR.place_of(rows, real.judge_id)
+        near = RR.neighbors(rows, real.judge_id)
+        out["participants"], out["place"] = len(rows), (row or {}).get("place")
+        ids = [n["judge_id"] for n in near.values() if n]
+        faces = await _states(ids, today) if ids else {}
+        for key, n in near.items():
+            if n and n["judge_id"] in faces:
+                out[key] = _home_face(faces[n["judge_id"]], n.get("place"), mine["solved"])
+    else:
+        others = [r for r in field if r["judge_id"] != real.judge_id]
+        out["participants"] = len(others)
+        if out["connected"] and mine["known"]:
+            out["would_place"] = RR.would_place((r["value"] for r in others), mine["solved"])
+    return out
 
 
 # ─── Trasa, etap, rankingi ──────────────────────────────────────────────────
