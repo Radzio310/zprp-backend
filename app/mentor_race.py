@@ -401,7 +401,7 @@ def _home_face(st: Dict[str, Any], place: Optional[int], mine: int) -> Dict[str,
 async def race_home(response: Response, real: Actor = Depends(base_actor)):
     """Lekkie podsumowanie na ekran główny BAZY (mały kafelek przy plusie, kapsuła-zaproszenie): `{enabled, connected,
     asked, opted_in, day, me:{name,photo_url,solved,accuracy}, today_solved, streak, best_streak, place, participants,
-    above, below, would_place}`. `above`/`below` (sąsiedzi na trasie, `diff` = ich klipy minus moje) tylko dla
+    above, below, would_place, grid}`. `grid` = kratki aktywności 4 tygodni (`RR.day_grid`). `above`/`below` (sąsiedzi na trasie, `diff` = ich klipy minus moje) tylko dla
     uczestnika; `would_place` („Byłbyś na N. miejscu”) tylko dla połączonego konta bez udziału. Nie zapisuje zdarzeń."""
     response.headers["Cache-Control"] = "no-store"
     if not MB._flags().enabled:
@@ -418,6 +418,7 @@ async def race_home(response: Response, real: Actor = Depends(base_actor)):
         "me": {"name": mine["name"], "photo_url": mine["photo_url"], "solved": mine["solved"], "accuracy": mine["accuracy"]},
         "today_solved": rec["today"], "streak": rec["day_streak"]["current"], "best_streak": rec["day_streak"]["best"],
         "place": None, "participants": 0, "above": None, "below": None, "would_place": None,
+        "grid": RR.day_grid(mine["rows"], today, rec["day_streak"]["history"]),
     }
     field = await _light_field()
     if opted:

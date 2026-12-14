@@ -284,3 +284,15 @@ def test_bylbys_na_miejscu_ex_aequo():
     assert RR.would_place([30, 20, 20, 5], 20) == 2
     assert RR.would_place([30, 20, 20, 5], 21) == 2
     assert RR.would_place([30, 20, 20, 5], 4) == 5
+
+
+def test_kratki_aktywnosci_czterech_tygodni():
+    today = dt.date(2026, 12, 16)  # środa
+    rows = [{"day": today}, {"day": today}, {"day": dt.date(2026, 12, 14)}, {"day": dt.date(2026, 11, 30)}, {"day": dt.date(2026, 11, 1)}]
+    hist = [{"d": "2026-12-15", "state": "frozen"}]
+    grid = RR.day_grid(rows, today, hist)
+    assert len(grid) == 28 and grid[0]["d"] == "2026-11-23" and grid[-1]["d"] == "2026-12-20"
+    by = {g["d"]: g for g in grid}
+    assert by["2026-12-16"] == {"d": "2026-12-16", "n": 2, "state": "active"}
+    assert by["2026-12-15"]["state"] == "frozen" and by["2026-12-14"]["n"] == 1 and by["2026-11-30"]["n"] == 1
+    assert by["2026-12-17"]["state"] == "future" and by["2026-11-24"]["state"] == "empty"

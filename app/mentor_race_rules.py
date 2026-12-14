@@ -210,6 +210,26 @@ def streak_calendar(days: Iterable[dt.date], today: dt.date) -> Dict[str, Any]:
             "freeze_used_on": used_on.isoformat() if used_on else None, "history": history}
 
 
+GRID_WEEKS = 4
+
+
+def day_grid(rows: Sequence[Mapping[str, Any]], today: dt.date, history: Sequence[Mapping[str, Any]],
+             weeks: int = GRID_WEEKS) -> List[Dict[str, Any]]:
+    """Kratki aktywności (ekran główny BAZY, 14.12.2026): `weeks` pełnych tygodni ISO do niedzieli bieżącego tygodnia,
+    od najstarszego poniedziałku. Kratka `{d, n, state}`: `n` = klipy rozwiązane w BAZIE tego dnia, `state` = active /
+    frozen (wolny dzień serii, z `history`) / empty / future (po dziś)."""
+    per_day = Counter(to_day(r.get("day")) for r in rows if to_day(r.get("day")))
+    hist = {str(h.get("d")): str(h.get("state")) for h in history}
+    start = week_bounds(today)[0] - dt.timedelta(weeks=weeks - 1)
+    out = []
+    for i in range(weeks * 7):
+        d = start + dt.timedelta(days=i)
+        n = per_day.get(d, 0) if d <= today else 0
+        state = "future" if d > today else "active" if n else ("frozen" if hist.get(d.isoformat()) == "frozen" else "empty")
+        out.append({"d": d.isoformat(), "n": n, "state": state})
+    return out
+
+
 def day_streaks(days: Iterable[dt.date], today: dt.date) -> Dict[str, int]:
     """Najdłuższa i bieżąca seria dni (z zamrożeniem, patrz `streak_calendar`)."""
     cal = streak_calendar(days, today)

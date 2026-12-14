@@ -535,6 +535,8 @@ def test_ekran_glowny_miejsce_sasiedzi_seria_i_bylbys_na_miejscu(env):
     assert before["place"] is None and before["above"] is None and before["today_solved"] == 0
     assert after["opted_in"] and after["place"] == 2 and after["participants"] == 3 and after["would_place"] is None
     assert after["today_solved"] == 1 and after["streak"] == 1 and after["me"]["solved"] == 21
+    today = [g for g in after["grid"] if g["state"] != "future"][-1]
+    assert len(after["grid"]) == 28 and today["n"] == 1 and today["state"] == "active"
     assert after["above"]["solved"] == 40 and after["above"]["diff"] == 19 and after["above"]["place"] == 1
     assert after["below"]["solved"] == 10 and after["below"]["diff"] == -11
     assert kinds.count("race_open") == 0  # ekran główny nie liczy się jako wejście do wyścigu
