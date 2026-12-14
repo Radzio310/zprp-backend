@@ -608,7 +608,199 @@ def diff_report(current: Optional[Mapping[str, Any]], new: Mapping[str, Any], re
         "answers_changed": _cap(ans_ch),
         "key_changed": _cap(key_ch),
         "refs_changed": _cap(refs_ch),
-        "review": _cap(sorted(review, key=_num_key)),
+        "review": {**_cap(sorted(review, key=_num_key)), "all": sorted(review, key=_num_key)},
         "warnings": {"count": len(warnings), "items": warnings[:LIST_CAP], "truncated": len(warnings) > LIST_CAP},
         "samples": samples,
     }
+
+
+# ---------------------------------------------------------------------------
+# Różnice pytanie po pytaniu, poprawki bez pliku, ostrzeżenia (14.12.2026)
+# ---------------------------------------------------------------------------
+
+import hashlib
+import json
+
+KINDS = ("wiedza", "scenariusz")
+PATCH_KEYS = {"number", "text", "answers", "rules_text", "topics", "kind", "remove"}
+DIFF_FIELDS = ("text", "answers", "key", "refs", "topics", "kind")
+
+
+def rules_text_of(refs: Any) -> str:
+    return "; ".join(str(r.get("raw")) for r in refs or [] if r.get("raw"))
+
+
+def question_view(q: Mapping[str, Any]) -> Dict[str, Any]:
+    """Pełne pytanie dla aplikacji (jak w katalogu + rules_text do edycji odsyłaczy)."""
+    return {"id": q.get("id"), "number": q["number"], "rule": q.get("rule"), "text": q.get("text"),
+            "answers": [{"key": a.get("key"), "text": a.get("text"), "correct": bool(a.get("correct"))} for a in q.get("answers") or []],
+            "refs": list(q.get("refs") or []), "topics": list(q.get("topics") or []), "kind": q.get("kind"),
+            "multi": bool(q.get("multi")), "rules_text": rules_text_of(q.get("refs"))}
+
+
+def changed_fields(a: Mapping[str, Any], b: Mapping[str, Any]) -> List[str]:
+    out: List[str] = []
+    if a.get("text") != b.get("text"):
+        out.append("text")
+    if [(x.get("key"), x.get("text")) for x in a.get("answers") or []] != [(x.get("key"), x.get("text")) for x in b.get("answers") or []]:
+        out.append("answers")
+    if _correct(a) != _correct(b):
+        out.append("key")
+    if _refs_raw(a) != _refs_raw(b):
+        out.append("refs")
+    if list(a.get("topics") or []) != list(b.get("topics") or []):
+        out.append("topics")
+    if (a.get("kind") or None) != (b.get("kind") or None):
+        out.append("kind")
+    return out
+
+
+def diff_items(old: List[Mapping[str, Any]], new: List[Mapping[str, Any]]) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
+    """Różnice dwóch list pytań (format pełny) posortowane po numerze. changed liczy też key_changed."""
+    o = {str(q["number"]): q for q in old}
+    n = {str(q["number"]): q for q in new}
+    items: List[Dict[str, Any]] = []
+    counts = {"new": 0, "removed": 0, "changed": 0, "key_changed": 0}
+    for number in sorted(set(o) | set(n), key=lambda x: (_num_key(x), x)):
+        a, b = o.get(number), n.get(number)
+        if a is None:
+            items.append({"number": number, "kind": "new", "fields": [], "before": None, "after": question_view(b)})
+            counts["new"] += 1
+        elif b is None:
+            items.append({"number": number, "kind": "removed", "fields": [], "before": question_view(a), "after": None})
+            counts["removed"] += 1
+        else:
+            fields = changed_fields(a, b)
+            if fields:
+                items.append({"number": number, "kind": "changed", "fields": fields, "before": question_view(a), "after": question_view(b)})
+                counts["changed"] += 1
+                if "key" in fields:
+                    counts["key_changed"] += 1
+    return items, counts
+
+
+def apply_patches(questions: List[Dict[str, Any]], patches: Any, topic_ids: List[str]) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Nakłada poprawki (kolejno) na listę pytań w formacie pełnym. Zwraca (pytania, numery nowych pytań z tematami
+    wyliczonymi automatycznie)."""
+    if not isinstance(patches, list):
+        raise _bad("Poprawki muszą być listą.")
+    by: Dict[str, Dict[str, Any]] = {str(q["number"]): copy.deepcopy(q) for q in questions}
+    review: List[str] = []
+    known = set(topic_ids)
+    for i, p in enumerate(patches):
+        if not isinstance(p, Mapping):
+            raise _bad(f"Poprawka {i + 1}: to nie jest obiekt.")
+        number = number_of(p.get("number"))
+        if not number or rule_of(number) is None:
+            raise _bad(f"Poprawka {i + 1}: niepoprawny numer {p.get('number')!r} (oczekiwane „1.1” albo „RSZ.1”).")
+        unknown = sorted(set(p) - PATCH_KEYS)
+        if unknown:
+            raise _bad(f"Poprawka {number}: nieznane pola: {', '.join(unknown)}.")
+        if p.get("remove"):
+            if number not in by:
+                raise _bad(f"Poprawka {number}: nie ma takiego pytania do usunięcia.")
+            del by[number]
+            if number in review:
+                review.remove(number)
+            continue
+        if p.get("topics") is not None:
+            if not isinstance(p["topics"], list) or any(not isinstance(t, str) for t in p["topics"]):
+                raise _bad(f"Poprawka {number}: tematy muszą być listą identyfikatorów.")
+            bad = [t for t in p["topics"] if t not in known]
+            if bad:
+                raise _bad(f"Poprawka {number}: nieznany temat: {', '.join(bad)}. Wybierz z listy tematów katalogu.")
+        if p.get("kind") is not None and p["kind"] not in KINDS:
+            raise _bad(f"Poprawka {number}: rodzaj pytania „{p['kind']}” jest nieznany (dozwolone: {', '.join(KINDS)}).")
+        answers = None
+        if p.get("answers") is not None:
+            if not isinstance(p["answers"], list) or any(not isinstance(a, Mapping) for a in p["answers"]):
+                raise _bad(f"Poprawka {number}: odpowiedzi muszą być listą obiektów {{text, correct}}.")
+            answers = [{"key": chr(ord("a") + k), "text": normalize_text(a.get("text")), "correct": bool(a.get("correct"))}
+                       for k, a in enumerate(p["answers"])]
+        q = by.get(number)
+        if q is None:
+            if not normalize_text(p.get("text")) or answers is None:
+                raise _bad(f"Poprawka {number}: nowe pytanie wymaga pól „text” i „answers”.")
+            q = {"id": id_of(number), "number": number, "rule": rule_of(number), "text": "", "answers": [], "refs": [],
+                 "topics": [], "kind": None, "multi": False}
+            by[number] = q
+            q["_new"] = True
+        if p.get("text") is not None:
+            q["text"] = normalize_text(p["text"])
+        if answers is not None:
+            q["answers"] = answers
+        if p.get("rules_text") is not None:
+            q["refs"] = parse_basis(str(p["rules_text"]).strip())
+        if p.get("topics") is not None:
+            q["topics"] = list(p["topics"])
+            q["_topics_given"] = True
+        if p.get("kind") is not None:
+            q["kind"] = p["kind"]
+            q["_kind_given"] = True
+        q["multi"] = sum(1 for a in q["answers"] if a.get("correct")) > 1
+    out = []
+    for q in by.values():
+        if q.pop("_new", False):
+            probe = {"refs": q["refs"], "text": q["text"], "rule": q["rule"]}
+            if not q.pop("_topics_given", False):
+                q["topics"] = topics_for(probe)
+                review.append(q["number"])
+            if not q.pop("_kind_given", False):
+                q["kind"] = kind_for(probe)
+        q.pop("_topics_given", None)
+        q.pop("_kind_given", None)
+        out.append(q)
+    out.sort(key=lambda q: _num_key(q["number"]))
+    return out, [n for n in review if n in by]
+
+
+WARNING_FIXABLE = {"REF_UNKNOWN": "rules_text", "ALL_CORRECT": "answers", "DUP_ANSWERS": "answers",
+                   "REVIEW_TOPICS": "topics", "NO_TOPICS": "topics"}
+
+
+def _fp(value: Any) -> str:
+    return hashlib.sha1(json.dumps(value, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:12]
+
+
+def compute_warnings(questions: List[Mapping[str, Any]], review: Optional[List[str]] = None,
+                     topic_labels: Optional[Mapping[str, str]] = None) -> List[Dict[str, Any]]:
+    """Ostrzeżenia ze stabilnym id `numer:KOD` i odciskiem treści (`fp`), której dotyczą."""
+    out: List[Dict[str, Any]] = []
+    rv = set(review or [])
+    labels = topic_labels or {}
+    for q in sorted(questions, key=lambda x: _num_key(str(x["number"]))):
+        n = str(q["number"])
+        answers = q.get("answers") or []
+
+        def add(code: str, message: str, fp: Any) -> None:
+            out.append({"id": f"{n}:{code}", "code": code, "number": n, "message": message,
+                        "fixable": WARNING_FIXABLE[code], "fp": _fp(fp)})
+
+        unknown = [str(r.get("raw")) for r in q.get("refs") or [] if r.get("kind") == "text"]
+        if unknown:
+            add("REF_UNKNOWN", f"Pytanie {n}: w polu „Na podstawie” nie rozpoznano odsyłacza: "
+                + ", ".join(f"„{u}”" for u in unknown) + ". Zapisz go np. jako „2:7” albo „Objaśnienie 3”.", unknown)
+        if answers and all(a.get("correct") for a in answers):
+            add("ALL_CORRECT", f"Pytanie {n}: wszystkie odpowiedzi są oznaczone jako poprawne.",
+                [(a.get("text"), True) for a in answers])
+        texts: Dict[str, List[str]] = {}
+        for a in answers:
+            texts.setdefault(str(a.get("text")), []).append(str(a.get("key")))
+        dups = [keys for keys in texts.values() if len(keys) > 1]
+        if dups:
+            add("DUP_ANSWERS", f"Pytanie {n}: odpowiedzi o identycznej treści: "
+                + "; ".join(" i ".join(f"{k})" for k in keys) for keys in dups) + ".", sorted(texts))
+        topics = list(q.get("topics") or [])
+        if not topics:
+            add("NO_TOPICS", f"Pytanie {n} nie ma przypisanego żadnego tematu.", "")
+        elif n in rv:
+            names = ", ".join(labels.get(t, t) for t in topics)
+            add("REVIEW_TOPICS", f"Nowe pytanie {n} ma tematy wyliczone automatycznie ({names}). Sprawdź, czy pasują.", topics)
+    return out
+
+
+def mark_acks(warnings: List[Dict[str, Any]], acks: Mapping[str, str], extra: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    """Dopisuje `acknowledged`: potwierdzenie liczy się, gdy odcisk treści jest ten sam; `extra` = świeże potwierdzenia."""
+    fresh = set(extra or [])
+    return [{**{k: v for k, v in w.items() if k != "fp"}, "acknowledged": w["id"] in fresh or acks.get(w["id"]) == w["fp"]}
+            for w in warnings]

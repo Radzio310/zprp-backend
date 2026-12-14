@@ -204,3 +204,144 @@ def test_trasy_bank_tylko_admin_i_ksztalty(client, st):
                  lambda: client.post("/exams/bank/import", json=payload)):
         assert call().status_code == 403
     assert client.get("/exams/catalog").status_code == 200
+
+
+# --- wersje, różnice, poprawki bez pliku, ostrzeżenia (14.12) ---------------------------------------
+
+
+def _q0():
+    return SEED["questions"][0]["number"]
+
+
+@pytest.mark.asyncio
+async def test_poprawki_zmiana_nowe_usuniecie_wersje_seq_nazwa_diff(st):
+    v0 = await S.ensure_bank(st)
+    n0 = _q0()
+    topic = SEED["topics"][0]["id"]
+    patches = [
+        {"number": n0, "text": "Nowa treść pytania?", "answers": [{"text": "tak", "correct": False}, {"text": "nie", "correct": True}]},
+        {"number": "RSZ.99", "text": "BIALI 5 dostał upomnienie. Prawidłowa decyzja?", "rules_text": "16:3e; Objaśnienie 3; NOTE",
+         "answers": [{"text": "a", "correct": True}, {"text": "b", "correct": False}]},
+        {"number": SEED["questions"][1]["number"], "remove": True},
+    ]
+    prev = await S.bank_preview(st, patches=patches)
+    assert prev["ok"] and prev["current_version"] == v0 and not prev["unchanged"]
+    assert prev["counts"] == {"new": 1, "removed": 1, "changed": 1, "key_changed": 1} or prev["counts"]["new"] == 1
+    kinds = {i["number"]: i for i in prev["items"]}
+    assert kinds[n0]["kind"] == "changed" and {"text", "answers"} <= set(kinds[n0]["fields"])
+    assert kinds["RSZ.99"]["kind"] == "new" and kinds["RSZ.99"]["before"] is None and kinds["RSZ.99"]["after"]["rules_text"]
+    assert prev["items"][-1]["number"] == "RSZ.99"  # RSZ na końcu
+    codes = {w["id"]: w for w in prev["warnings"]}
+    assert "RSZ.99:REF_UNKNOWN" in codes and "NOTE" in codes["RSZ.99:REF_UNKNOWN"]["message"]
+    assert codes["RSZ.99:REF_UNKNOWN"]["fixable"] == "rules_text" and "RSZ.99:REVIEW_TOPICS" in codes
+    assert len((await S.bank_versions(st))["versions"]) == 1  # podgląd nic nie zapisał
+
+    res = await S.bank_import_converted(st, patches=patches, name="Moja poprawka", ack=["RSZ.99:REF_UNKNOWN"])
+    assert res["created"] is True and res["unchanged"] is False and res["seq"] == 2 and res["name"] == "Moja poprawka"
+    assert res["previous_version"] == v0
+    vs = (await S.bank_versions(st))["versions"]
+    assert [v["seq"] for v in vs] == [2, 1] and vs[0]["is_current"] and vs[0]["name"] == "Moja poprawka"
+    assert vs[0]["summary"]["new"] == 1 and vs[0]["summary"]["removed"] == 1 and vs[0]["summary"]["changed"] == 1
+    assert vs[0]["warnings_open"] == 4 and vs[1]["warnings_open"] == 3  # 3 stare REF_UNKNOWN z katalogu + REVIEW_TOPICS
+
+    # rename nie zmienia wersji (hasha)
+    r = await S.bank_rename(st, res["version"], "Inna nazwa")
+    assert r["name"] == "Inna nazwa"
+    assert (await S.bank_versions(st))["versions"][0]["version"] == res["version"]
+    assert (await S.bank_versions(st))["versions"][0]["name"] == "Inna nazwa"
+
+    d = await S.bank_diff(st, v0, res["version"])
+    assert d["from"] == v0 and d["counts"]["new"] == 1 and len(d["items"]) == 3
+    assert [i["number"] for i in d["items"]][-1] == "RSZ.99"
+    with pytest.raises(ExamError) as e:
+        await S.bank_diff(st, v0, "nie-ma")
+    assert e.value.status == 404
+    assert topic  # lista tematów jest w katalogu
+
+
+@pytest.mark.asyncio
+async def test_bez_zmian_nie_tworzy_wersji_i_bledne_poprawki(st):
+    await S.ensure_bank(st)
+    n0 = SEED["questions"][0]
+    same = {"number": n0["number"], "text": n0["text"]}
+    res = await S.bank_import_converted(st, patches=[same])
+    assert res["created"] is False and res["unchanged"] is True and res["items"] == []
+    assert len((await S.bank_versions(st))["versions"]) == 1
+    for bad in ([{"number": n0["number"], "topics": ["nie_ma_takiego"]}], [{"number": "9.999"}], [{"number": "zle"}],
+                [{"number": n0["number"], "kind": "x"}], [{"number": n0["number"], "foo": 1}], [{"number": "9.998", "remove": True}]):
+        with pytest.raises(ExamError) as e:
+            await S.bank_preview(st, patches=bad)
+        assert e.value.code == "BAD_BANK"
+    with pytest.raises(ExamError):
+        await S.bank_preview(st)
+
+
+@pytest.mark.asyncio
+async def test_ostrzezenia_ack_dziedziczenie_i_zmiana_tresci(st):
+    await S.ensure_bank(st)
+    p1 = {"number": "RSZ.98", "text": "Pytanie?", "rules_text": "1:1; NOTE",
+          "answers": [{"text": "x", "correct": True}, {"text": "x", "correct": True}]}
+    res = await S.bank_import_converted(st, patches=[p1])
+    ids = {w["id"] for w in res["warnings"]}
+    assert {"RSZ.98:REF_UNKNOWN", "RSZ.98:ALL_CORRECT", "RSZ.98:DUP_ANSWERS", "RSZ.98:REVIEW_TOPICS"} <= ids
+    w = await S.bank_warnings(st)
+    assert w["open"] == len(w["warnings"]) and w["open"] >= 4
+    after = await S.bank_ack(st, ["RSZ.98:ALL_CORRECT", "RSZ.98:DUP_ANSWERS"])
+    assert after["open"] == w["open"] - 2
+    with pytest.raises(ExamError) as e:
+        await S.bank_ack(st, ["1.1:NIE_MA"])
+    assert e.value.code == "WARNING_UNKNOWN"
+    # nowa wersja (zmiana innego pytania): potwierdzenia dziedziczą
+    n0 = SEED["questions"][0]["number"]
+    res2 = await S.bank_import_converted(st, patches=[{"number": n0, "text": "Zmieniona treść?"}])
+    acked = {w["id"] for w in res2["warnings"] if w["acknowledged"]}
+    assert acked == {"RSZ.98:ALL_CORRECT", "RSZ.98:DUP_ANSWERS"}
+    assert (await S.bank_versions(st))["versions"][0]["warnings_open"] == w["open"] - 2
+    # zmiana treści, której dotyczy ostrzeżenie, unieważnia potwierdzenie
+    res3 = await S.bank_import_converted(st, patches=[{"number": "RSZ.98", "answers": [
+        {"text": "x", "correct": True}, {"text": "y", "correct": True}, {"text": "x", "correct": False}]}])
+    st3 = {w["id"]: w["acknowledged"] for w in res3["warnings"]}
+    assert "RSZ.98:ALL_CORRECT" not in st3 and st3["RSZ.98:DUP_ANSWERS"] is False
+    # cofnięcie
+    await S.bank_ack(st, ["RSZ.98:REF_UNKNOWN"])
+    assert {x["id"]: x["acknowledged"] for x in (await S.bank_warnings(st))["warnings"]}["RSZ.98:REF_UNKNOWN"] is True
+    undone = await S.bank_ack(st, ["RSZ.98:REF_UNKNOWN"], undo=True)
+    assert {x["id"]: x["acknowledged"] for x in undone["warnings"]}["RSZ.98:REF_UNKNOWN"] is False
+
+
+@pytest.mark.asyncio
+async def test_baza_wersja_bazowa_bez_pliku(st):
+    v0 = await S.ensure_bank(st)
+    n0 = SEED["questions"][0]["number"]
+    r1 = await S.bank_import_converted(st, patches=[{"number": n0, "text": "Wersja druga?"}])
+    r2 = await S.bank_import_converted(st, patches=[{"number": SEED["questions"][2]["number"], "remove": True}], base_version=v0)
+    assert r2["created"] and r2["previous_version"] == r1["version"]
+    full = await S.bank_full(st)
+    texts = {q["number"]: q["text"] for q in full["questions"]}
+    assert texts[n0] == SEED["questions"][0]["text"]  # baza = v0, nie wersja druga
+    assert SEED["questions"][2]["number"] not in texts
+
+
+def test_trasy_wersje_diff_patch_i_ack(client, st):
+    n0 = SEED["questions"][0]["number"]
+    r = client.post("/exams/bank/import", json={"patches": [{"number": n0, "text": "Z trasy?"}], "name": "Trasa"})
+    assert r.status_code == 200 and r.json()["seq"] == 2 and r.json()["name"] == "Trasa"
+    v1 = r.json()["version"]
+    assert client.post("/exams/bank/import", json={"patches": [{"number": n0, "text": "Z trasy?"}]}).json()["unchanged"] is True
+    bad = client.post("/exams/bank/preview", json={"patches": [{"number": n0, "topics": ["zly"]}]})
+    assert bad.status_code == 400 and bad.json()["detail"]["code"] == "BAD_BANK"
+    v = client.get("/exams/bank/versions").json()["versions"][0]
+    assert v.keys() >= {"version", "seq", "name", "created_at", "question_count", "is_current", "summary", "warnings_open"}
+    assert client.patch(f"/exams/bank/versions/{v1}", json={"name": "Nowa"}).json()["name"] == "Nowa"
+    prev = client.get("/exams/bank/versions").json()["versions"][1]["version"]
+    d = client.get("/exams/bank/diff", params={"from": prev, "to": v1}).json()
+    assert d["counts"]["changed"] == 1 and d["items"][0]["fields"] == ["text"]
+    w = client.get("/exams/bank/warnings").json()
+    assert w["version"] == v1 and "warnings" in w
+    assert client.post("/exams/bank/warnings/ack", json={"ids": ["x:Y"]}).status_code == 400
+    client.state["who"] = PLAIN
+    for call in (lambda: client.get("/exams/bank/diff", params={"from": prev, "to": v1}),
+                 lambda: client.patch(f"/exams/bank/versions/{v1}", json={"name": "z"}),
+                 lambda: client.get("/exams/bank/warnings"),
+                 lambda: client.post("/exams/bank/warnings/ack", json={"ids": []})):
+        assert call().status_code == 403

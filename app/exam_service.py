@@ -131,6 +131,7 @@ def _dumps(value: Any) -> str:
 # ---------------------------------------------------------------------------
 
 _BANK_CACHE: Dict[str, Dict[str, Dict[str, Any]]] = {}
+BANK_NAME_MAX = 120
 
 
 def _bank_hash(data: Mapping[str, Any]) -> str:
@@ -153,7 +154,8 @@ def _clean_bank_question(raw: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 async def import_bank(st: Store, data: Mapping[str, Any], now: Optional[datetime] = None, note: Optional[str] = None,
-                      review: Optional[List[str]] = None) -> Dict[str, Any]:
+                      review: Optional[List[str]] = None, name: Optional[str] = None,
+                      acks: Optional[Mapping[str, str]] = None, summary: Optional[Mapping[str, int]] = None) -> Dict[str, Any]:
     """Wgrywa katalog pytań jako nową wersję (po hashu zawartości). Ten sam katalog
     drugi raz nic nie dubluje - tylko ustawia go jako bieżący i odświeża ciekawostki."""
     if not isinstance(data.get("questions"), list) or not data["questions"]:
@@ -166,7 +168,11 @@ async def import_bank(st: Store, data: Mapping[str, Any], now: Optional[datetime
     existing = await db.fetch_one(select(t.banks).where(t.banks.c.content_hash == digest))
     meta = data.get("meta") or {}
     stored_meta = {**meta, "_catalog": {k: data.get(k) for k in ("rules", "topics", "objasnienia") if data.get(k)},
-                   "_import": {"note": _s(note)[:500] or None, "review": list(review or [])}}
+                   "_import": {"note": _s(note)[:500] or None, "name": _s(name)[:BANK_NAME_MAX] or None, "review": list(review or [])}}
+    if acks:
+        stored_meta["_acks"] = dict(acks)
+    if summary is not None:
+        stored_meta["_summary"] = dict(summary)
     if existing:
         version, created = existing["version"], False
     else:
@@ -262,7 +268,8 @@ async def bank_full(st: Store, version: Optional[str] = None) -> Dict[str, Any]:
     bank = await load_bank(st, version)
     meta = _loads(row["meta_json"], {})
     extra = meta.pop("_catalog", None) or {}
-    meta.pop("_import", None)
+    for key in ("_import", "_acks", "_summary"):
+        meta.pop(key, None)
     seed: Dict[str, Any] = {}
     if not all(extra.get(k) for k in ("rules", "topics", "objasnienia")) and SEED_PATH.exists():
         seed = json.loads(SEED_PATH.read_text(encoding="utf-8"))
@@ -276,32 +283,186 @@ async def bank_full(st: Store, version: Optional[str] = None) -> Dict[str, Any]:
             "questions": questions}
 
 
-async def bank_preview(st: Store, data: Mapping[str, Any]) -> Dict[str, Any]:
+def _fq_list(bank: Mapping[str, Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    return [_full_question(q) for q in sorted(bank.values(), key=lambda q: BC._num_key(q["number"]))]
+
+
+async def _rows_asc(st: Store) -> List[Dict[str, Any]]:
+    rows = await st.database.fetch_all(select(st.t.banks).order_by(st.t.banks.c.created_at.asc(), st.t.banks.c.version.asc()))
+    return [_row(r) for r in rows]
+
+
+async def _save_meta(st: Store, version: str, meta: Mapping[str, Any]) -> None:
+    await st.database.execute(update(st.t.banks).where(st.t.banks.c.version == version).values(meta_json=_dumps(meta)))
+
+
+def _labels(meta: Mapping[str, Any]) -> Dict[str, str]:
+    topics = (meta.get("_catalog") or {}).get("topics") or BC.default_topics()
+    return {t["id"]: t.get("label") or t["id"] for t in topics if isinstance(t, Mapping) and t.get("id")}
+
+
+def _inherit_review(prev_meta: Mapping[str, Any], prev_q: List[Mapping[str, Any]], new_q: List[Mapping[str, Any]]) -> List[str]:
+    """Pytania „do przeglądu” z poprzedniej wersji zostają nimi, dopóki ich tematy się nie zmienią."""
+    before = {str(q["number"]): list(q.get("topics") or []) for q in prev_q}
+    after = {str(q["number"]): list(q.get("topics") or []) for q in new_q}
+    return [n for n in (prev_meta.get("_import") or {}).get("review") or [] if n in after and before.get(n) == after[n]]
+
+
+def _version_warnings(meta: Mapping[str, Any], questions: List[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    raw = BC.compute_warnings(questions, (meta.get("_import") or {}).get("review") or [], _labels(meta))
+    return BC.mark_acks(raw, meta.get("_acks") or {})
+
+
+async def _summary_for(st: Store, rows: List[Dict[str, Any]], i: int, save: bool = True) -> Dict[str, int]:
+    row = rows[i]
+    meta = _loads(row["meta_json"], {})
+    if isinstance(meta.get("_summary"), dict):
+        return meta["_summary"]
+    cur = _fq_list(await load_bank(st, row["version"]))
+    prev = _fq_list(await load_bank(st, rows[i - 1]["version"])) if i > 0 else []
+    _, counts = BC.diff_items(prev, cur)
+    if save:
+        meta["_summary"] = counts
+        await _save_meta(st, row["version"], meta)
+    return counts
+
+
+def _topic_ids(full: Mapping[str, Any]) -> List[str]:
+    return [t["id"] for t in full.get("topics") or [] if isinstance(t, Mapping) and t.get("id")]
+
+
+async def _prepare(st: Store, data: Optional[Mapping[str, Any]], patches: Optional[List[Any]], base_version: Optional[str],
+                   ack: Optional[List[str]]) -> Dict[str, Any]:
+    """Wspólna część podglądu i importu: konwersja pliku (albo wersji bazowej), poprawki, różnice, ostrzeżenia."""
+    current = await bank_full(st)
+    cur_version = current["meta"]["version"]
+    if data is None and not patches:
+        raise ExamError("BAD_BANK", "Podaj plik katalogu („data”) albo listę poprawek („patches”).")
+    source: Mapping[str, Any] = data if data is not None else await bank_full(st, base_version or cur_version)
+    full, report = BC.convert(source, current)
+    review = list(report["review"]["all"]) if data is not None else []
+    if patches:
+        questions, new_review = BC.apply_patches(full["questions"], patches, _topic_ids(full))
+        full = {**full, "questions": questions}
+        full, report2 = BC.convert(full, current)
+        review = [n for n in dict.fromkeys(review + new_review) if n in {q["number"] for q in full["questions"]}]
+        report = {**report2, "format": report["format"],
+                  "review": {**BC._cap(sorted(review, key=BC._num_key)), "all": sorted(review, key=BC._num_key)}}
+    cur_row = await _bank_row(st, cur_version)
+    cur_meta = _loads(cur_row["meta_json"], {})
+    review = list(dict.fromkeys(review + _inherit_review(cur_meta, current["questions"], full["questions"])))
+    items, counts = BC.diff_items(current["questions"], full["questions"])
+    raw = BC.compute_warnings(full["questions"], review, {t["id"]: t.get("label") or t["id"] for t in full["topics"] if t.get("id")})
+    inherited = {w["id"]: w["fp"] for w in raw if (cur_meta.get("_acks") or {}).get(w["id"]) == w["fp"]}
+    fresh = {w["id"]: w["fp"] for w in raw if w["id"] in set(ack or [])}
+    unknown = sorted(set(ack or []) - {w["id"] for w in raw})
+    if unknown:
+        raise ExamError("WARNING_UNKNOWN", f"Nie ma ostrzeżeń o id: {', '.join(unknown[:10])}.", 400)
+    warnings = BC.mark_acks(raw, inherited, list(fresh))
+    report = {**report, "review": {k: v for k, v in report["review"].items() if k != "all"}}
+    return {"current": current, "cur_version": cur_version, "full": full, "report": report, "review": review, "items": items,
+            "counts": counts, "warnings": warnings, "acks": {**inherited, **fresh}}
+
+
+async def bank_preview(st: Store, data: Optional[Mapping[str, Any]] = None, patches: Optional[List[Any]] = None,
+                       base_version: Optional[str] = None, ack: Optional[List[str]] = None) -> Dict[str, Any]:
     """Raport różnic względem bieżącej wersji, bez zapisu."""
-    current = await bank_full(st)
-    _, report = BC.convert(data, current)
-    return {"ok": True, "current_version": current["meta"]["version"], "report": report}
+    p = await _prepare(st, data, patches, base_version, ack)
+    return {"ok": True, "current_version": p["cur_version"], "report": p["report"], "items": p["items"], "counts": p["counts"],
+            "unchanged": not p["items"], "warnings": p["warnings"]}
 
 
-async def bank_import_converted(st: Store, data: Mapping[str, Any], note: Optional[str] = None,
-                                now: Optional[datetime] = None) -> Dict[str, Any]:
-    """Konwertuje (oba formaty), zapisuje jako bieżącą wersję i oddaje raport."""
-    current = await bank_full(st)
-    full, report = BC.convert(data, current)
-    result = await import_bank(st, full, now, note=note, review=report["review"]["numbers"])
-    return {**result, "previous_version": current["meta"]["version"], "report": report}
+async def bank_import_converted(st: Store, data: Optional[Mapping[str, Any]] = None, note: Optional[str] = None,
+                                now: Optional[datetime] = None, patches: Optional[List[Any]] = None,
+                                base_version: Optional[str] = None, name: Optional[str] = None,
+                                ack: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Konwertuje (oba formaty) i/lub nakłada poprawki, zapisuje jako bieżącą wersję i oddaje raport.
+    Wynik bez zmian względem bieżącej wersji nie tworzy nowej wersji (unchanged)."""
+    p = await _prepare(st, data, patches, base_version, ack)
+    cur = p["cur_version"]
+    head = {"ok": True, "current_version": cur, "report": p["report"], "items": p["items"], "counts": p["counts"],
+            "warnings": p["warnings"], "previous_version": cur}
+    if not p["items"]:
+        row = await _bank_row(st, cur)
+        meta = _loads(row["meta_json"], {})
+        if p["acks"] != (meta.get("_acks") or {}):
+            meta["_acks"] = {**(meta.get("_acks") or {}), **p["acks"]}
+            await _save_meta(st, cur, meta)
+        rows = await _rows_asc(st)
+        seq = next(i for i, r in enumerate(rows, 1) if r["version"] == cur)
+        return {**head, "version": cur, "seq": seq, "name": (_loads(row["meta_json"], {}).get("_import") or {}).get("name") or
+                (_loads(row["meta_json"], {}).get("_import") or {}).get("note"), "created": False, "unchanged": True,
+                "count": row["question_count"]}
+    rows = await _rows_asc(st)
+    summary = p["counts"]
+    if rows and rows[-1]["version"] != cur:
+        summary = BC.diff_items(_fq_list(await load_bank(st, rows[-1]["version"])), p["full"]["questions"])[1]
+    result = await import_bank(st, p["full"], now, note=note, review=p["review"], name=name, acks=p["acks"], summary=summary)
+    rows = await _rows_asc(st)
+    idx = next(i for i, r in enumerate(rows, 1) if r["version"] == result["version"])
+    imp = _loads(rows[idx - 1]["meta_json"], {}).get("_import") or {}
+    return {**head, **result, "seq": idx, "name": imp.get("name") or imp.get("note"), "unchanged": False}
 
 
 async def bank_versions(st: Store) -> Dict[str, Any]:
     await ensure_bank(st)
-    rows = await st.database.fetch_all(select(st.t.banks).order_by(st.t.banks.c.created_at.desc(), st.t.banks.c.version))
+    rows = await _rows_asc(st)
     out = []
-    for raw in rows:
-        r = _row(raw)
+    for i, r in enumerate(rows):
         meta = _loads(r["meta_json"], {})
-        out.append({"version": r["version"], "created_at": _iso(r["created_at"]), "note": (meta.get("_import") or {}).get("note"),
-                    "question_count": r["question_count"], "is_current": bool(r["is_current"])})
+        imp = meta.get("_import") or {}
+        summary = await _summary_for(st, rows, i)
+        warnings = _version_warnings(meta, _fq_list(await load_bank(st, r["version"])))
+        out.append({"version": r["version"], "seq": i + 1, "name": imp.get("name") or imp.get("note"), "note": imp.get("note"),
+                    "created_at": _iso(r["created_at"]), "question_count": r["question_count"], "is_current": bool(r["is_current"]),
+                    "summary": {k: int(summary.get(k, 0)) for k in ("new", "removed", "changed", "key_changed")},
+                    "warnings_open": sum(1 for w in warnings if not w["acknowledged"])})
+    out.reverse()
     return {"versions": out}
+
+
+async def bank_rename(st: Store, version: str, name: Optional[str]) -> Dict[str, Any]:
+    row = await _bank_row(st, version)
+    meta = _loads(row["meta_json"], {})
+    clean = _s(name).strip()[:BANK_NAME_MAX] or None
+    meta["_import"] = {**(meta.get("_import") or {}), "name": clean}
+    await _save_meta(st, version, meta)
+    return {"version": version, "name": clean or (meta["_import"].get("note"))}
+
+
+async def bank_diff(st: Store, version_from: str, version_to: str) -> Dict[str, Any]:
+    await _bank_row(st, version_from)
+    await _bank_row(st, version_to)
+    items, counts = BC.diff_items(_fq_list(await load_bank(st, version_from)), _fq_list(await load_bank(st, version_to)))
+    return {"from": version_from, "to": version_to, "counts": counts, "items": items}
+
+
+async def bank_warnings(st: Store, version: Optional[str] = None) -> Dict[str, Any]:
+    version = version or await ensure_bank(st)
+    row = await _bank_row(st, version)
+    warnings = _version_warnings(_loads(row["meta_json"], {}), _fq_list(await load_bank(st, version)))
+    return {"version": version, "warnings": warnings, "open": sum(1 for w in warnings if not w["acknowledged"])}
+
+
+async def bank_ack(st: Store, ids: List[str], undo: bool = False) -> Dict[str, Any]:
+    """Potwierdza (albo cofa potwierdzenie) ostrzeżeń bieżącej wersji. Dziedziczy na kolejne wersje przy imporcie."""
+    version = await ensure_bank(st)
+    row = await _bank_row(st, version)
+    meta = _loads(row["meta_json"], {})
+    raw = BC.compute_warnings(_fq_list(await load_bank(st, version)), (meta.get("_import") or {}).get("review") or [], _labels(meta))
+    by_id = {w["id"]: w for w in raw}
+    unknown = sorted(set(ids) - set(by_id))
+    if unknown:
+        raise ExamError("WARNING_UNKNOWN", f"Nie ma ostrzeżeń o id: {', '.join(unknown[:10])}.", 400)
+    acks = dict(meta.get("_acks") or {})
+    for i in ids:
+        if undo:
+            acks.pop(i, None)
+        else:
+            acks[i] = by_id[i]["fp"]
+    meta["_acks"] = acks
+    await _save_meta(st, version, meta)
+    return await bank_warnings(st, version)
 
 
 async def bank_restore(st: Store, version: str) -> Dict[str, Any]:

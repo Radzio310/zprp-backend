@@ -157,10 +157,27 @@ class DeviceBody(BaseModel):
 class BankImportBody(BaseModel):
     data: Optional[Dict[str, Any]] = None
     note: Optional[str] = Field(None, max_length=500)
+    patches: Optional[List[Dict[str, Any]]] = None
+    base_version: Optional[str] = None
+    name: Optional[str] = Field(None, max_length=120)
+    ack: Optional[List[str]] = None
 
 
 class BankPreviewBody(BaseModel):
-    data: Dict[str, Any]
+    data: Optional[Dict[str, Any]] = None
+    patches: Optional[List[Dict[str, Any]]] = None
+    base_version: Optional[str] = None
+    name: Optional[str] = Field(None, max_length=120)
+    ack: Optional[List[str]] = None
+
+
+class BankRenameBody(BaseModel):
+    name: Optional[str] = Field(None, max_length=120)
+
+
+class BankAckBody(BaseModel):
+    ids: List[str]
+    undo: bool = False
 
 
 class BankRestoreBody(BaseModel):
@@ -189,10 +206,11 @@ async def bank_import(body: BankImportBody, who: S.Who = Depends(_who)) -> Dict[
     import json
 
     data = body.data
-    if data is None:
+    if data is None and not body.patches and not body.base_version:
         data = json.loads(S.SEED_PATH.read_text(encoding="utf-8"))
-        return await _run(S.import_bank(_store(), data, note=body.note))
-    return await _run(S.bank_import_converted(_store(), data, note=body.note))
+        return await _run(S.import_bank(_store(), data, note=body.note, name=body.name))
+    return await _run(S.bank_import_converted(_store(), data, note=body.note, patches=body.patches,
+                                              base_version=body.base_version, name=body.name, ack=body.ack))
 
 
 def _admin_only(who: S.Who) -> None:
@@ -203,13 +221,37 @@ def _admin_only(who: S.Who) -> None:
 @router.post("/bank/preview", summary="Raport różnic katalogu względem bieżącej wersji, bez zapisu (admin)")
 async def bank_preview(body: BankPreviewBody, who: S.Who = Depends(_who)) -> Dict[str, Any]:
     _admin_only(who)
-    return await _run(S.bank_preview(_store(), body.data))
+    return await _run(S.bank_preview(_store(), body.data, body.patches, body.base_version, body.ack))
 
 
 @router.get("/bank/versions", summary="Wersje banku pytań (admin)")
 async def bank_versions(who: S.Who = Depends(_who)) -> Dict[str, Any]:
     _admin_only(who)
     return await _run(S.bank_versions(_store()))
+
+
+@router.patch("/bank/versions/{version}", summary="Zmień nazwę wersji banku (admin)")
+async def bank_rename(version: str, body: BankRenameBody, who: S.Who = Depends(_who)) -> Dict[str, Any]:
+    _admin_only(who)
+    return await _run(S.bank_rename(_store(), version, body.name))
+
+
+@router.get("/bank/diff", summary="Różnice pytań między dwiema wersjami banku (admin)")
+async def bank_diff(from_: str = Query(..., alias="from"), to: str = Query(...), who: S.Who = Depends(_who)) -> Dict[str, Any]:
+    _admin_only(who)
+    return await _run(S.bank_diff(_store(), from_, to))
+
+
+@router.get("/bank/warnings", summary="Ostrzeżenia wersji banku (admin)")
+async def bank_warnings(version: Optional[str] = Query(None), who: S.Who = Depends(_who)) -> Dict[str, Any]:
+    _admin_only(who)
+    return await _run(S.bank_warnings(_store(), version))
+
+
+@router.post("/bank/warnings/ack", summary="Potwierdź albo cofnij potwierdzenie ostrzeżeń bieżącej wersji (admin)")
+async def bank_ack(body: BankAckBody, who: S.Who = Depends(_who)) -> Dict[str, Any]:
+    _admin_only(who)
+    return await _run(S.bank_ack(_store(), body.ids, body.undo))
 
 
 @router.post("/bank/restore", summary="Ustaw starą wersję banku jako bieżącą (admin)")
