@@ -9,7 +9,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
@@ -103,12 +103,26 @@ async def store_entity(
     """Upsert encji. Zwraca ``True`` tylko przy rzeczywistej zmianie źródła."""
     keys = list(key_columns)
     where = and_(*(table.c[key] == values[key] for key in keys))
-    previous = await database.fetch_one(
-        select(table.c.source_hash, table.c.source_json).where(where).limit(1)
-    )
-    clean, digest, packed = await asyncio.to_thread(_prepare, source, compress=keep_snapshot)
+    previous = await database.fetch_one(select(table).where(where).limit(1))
+    clean, digest, _ = await asyncio.to_thread(_prepare, source, compress=False)
     now = now_utc()
     old_hash = str(previous["source_hash"]) if previous else None
+
+    if previous is not None and old_hash == digest:
+        # Źródło bez zmian (15.12.2026): nie przepisujemy JSON-a ani migawki (ta sama
+        # suma już jest). Pełny UPSERT przepisywał co cykl cały `source_json` - martwe
+        # wersje wierszy puchły bazę i pamięć Postgresa. Wynik w tabeli ten sam:
+        # dopisujemy tylko kolumny, które faktycznie się różnią, i znaczniki czasu.
+        updates = {key: value for key, value in values.items() if key not in keys and previous[key] != value}
+        updates["fetched_at"] = now
+        if "updated_at" in table.c:
+            updates["updated_at"] = now
+        await database.execute(update(table).where(where).values(**updates))
+        return False
+
+    packed = (
+        await asyncio.to_thread(gzip.compress, canonical_json(clean), 6) if keep_snapshot else None
+    )
     old_json = previous["source_json"] if previous else None
     if isinstance(old_json, str):
         try:

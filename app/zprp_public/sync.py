@@ -26,6 +26,7 @@ from app.db import (
     DATABASE_URL,
     database,
     zprp_public_associations,
+    zprp_public_changes,
     zprp_public_club_licenses,
     zprp_public_clubs,
     zprp_public_competitions,
@@ -367,11 +368,87 @@ def _match_values(item: dict[str, Any], **context: Any) -> dict[str, Any]:
     })
 
 
+async def _delete_in_batches(table, condition, *, batch: int = 5000, budget_seconds: float = 40.0) -> int:
+    """Kasuje porcjami po ``batch`` wierszy, najwyżej ``budget_seconds`` na przebieg.
+
+    Sprzątanie trzyma blokadę harmonogramu (live czeka), więc zaległość schodzi
+    przez kilka dni po trochu zamiast jednym długim DELETE.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + budget_seconds
+    total = 0
+    while loop.time() < deadline:
+        ids = [row[0] for row in await database.fetch_all(select(table.c.id).where(condition).limit(batch))]
+        if not ids:
+            break
+        await database.execute(delete(table).where(table.c.id.in_(ids)))
+        total += len(ids)
+        if len(ids) < batch:
+            break
+        await asyncio.sleep(0.2)
+    return total
+
+
+# Obsada sędziów i delegatów jest w terminarzu - jej wyczyszczenie przenosimy wprost.
+_LIST_CLEARS_PREFIXES = ("referee_", "delegate_")
+
+
+async def _store_match_over_details(values: dict[str, Any], existing: Any) -> bool:
+    """Wiersz z terminarza nałożony na mecz, który ma już pobrane szczegóły.
+
+    Terminarz i szczegóły to różne źródła tego samego meczu (inna suma), więc
+    dotąd każdy cykl nadpisywał ``source_json`` na zmianę jednym i drugim
+    („ping-pong”): pełny zapis JSON-a co 2 min, wpis w zmianach i migawka, a
+    terminarz bez hali, rundy i sekretarza czyścił te kolumny do kolejnego
+    pobrania szczegółów. Teraz terminarz poprawia tylko kolumny, które naprawdę
+    niesie (puste pola nie kasują danych ze szczegółów; obsada sędziowska tak),
+    a ``source_json``/``source_hash`` zostają ze szczegółów.
+    """
+    match_id = values["match_id"]
+    updates = {
+        key: value
+        for key, value in values.items()
+        if key != "match_id"
+        and not (value in (None, "") and not key.startswith(_LIST_CLEARS_PREFIXES))
+        and existing[key] != value
+    }
+    now = now_utc()
+    real = sorted(key for key in updates if key != "upstream_changed_at")
+    await database.execute(
+        update(zprp_public_matches)
+        .where(zprp_public_matches.c.match_id == match_id)
+        .values(**updates, fetched_at=now, updated_at=now)
+    )
+    if real:
+        await database.execute(
+            zprp_public_changes.insert().values(
+                resource_type="match",
+                resource_key=match_id,
+                old_hash=existing["source_hash"],
+                new_hash=existing["source_hash"] or "",
+                changed_fields=real,
+                changed_at=now,
+            )
+        )
+    return bool(real)
+
+
 async def _store_match(item: dict[str, Any], counters: Counters, **context: Any) -> tuple[str, bool]:
     values = _match_values(item, **context)
     match_id = values["match_id"]
     if not match_id:
         return "", False
+    existing = await database.fetch_one(
+        select(*(column for column in zprp_public_matches.c if column.name != "source_json")).where(
+            zprp_public_matches.c.match_id == match_id
+        )
+    )
+    if existing is not None and existing["details_fetched_at"] is not None:
+        changed = await _store_match_over_details(values, existing)
+        counters.add("matches")
+        if changed:
+            counters.add("matches_changed")
+        return match_id, changed
     changed = await store_entity(
         zprp_public_matches,
         values,
@@ -1225,12 +1302,27 @@ async def run_sync_job(kind: str, *, season_id: str | None = None, cycle_key: st
         elif kind == "details":
             await _sync_detail_backfill(client, seasons_for_run, counters)
         elif kind == "cleanup":
-            cutoff = now_utc() - timedelta(days=max(30, int(os.getenv("ZPRP_PUBLIC_RAW_RETENTION_DAYS", "90"))))
-            counters["snapshots_deleted"] = int(
-                await database.execute(
-                    delete(zprp_public_raw_snapshots).where(zprp_public_raw_snapshots.c.fetched_at < cutoff)
-                )
-                or 0
+            # Retencja (15.12.2026, audyt kosztów): migawki 30 dni (było 90; nikt ich nie
+            # czyta), dziennik zmian 30 dni (/changes pokazuje najnowsze), przebiegi
+            # live/details/clubs 14 dni (~1000 dziennie; katalogu i historii nie ruszamy,
+            # bo liczba udanych katalogów steruje importem poprzedniego sezonu).
+            now = now_utc()
+            cutoff = now - timedelta(days=max(30, int(os.getenv("ZPRP_PUBLIC_RAW_RETENTION_DAYS", "30"))))
+            counters["snapshots_deleted"] = await _delete_in_batches(
+                zprp_public_raw_snapshots, zprp_public_raw_snapshots.c.fetched_at < cutoff
+            )
+            changes_cutoff = now - timedelta(days=max(14, int(os.getenv("ZPRP_PUBLIC_CHANGES_RETENTION_DAYS", "30"))))
+            counters["changes_deleted"] = await _delete_in_batches(
+                zprp_public_changes, zprp_public_changes.c.changed_at < changes_cutoff
+            )
+            runs_cutoff = now - timedelta(days=14)
+            counters["runs_deleted"] = await _delete_in_batches(
+                zprp_public_sync_runs,
+                and_(
+                    zprp_public_sync_runs.c.kind.in_(("live", "details", "clubs")),
+                    zprp_public_sync_runs.c.started_at < runs_cutoff,
+                    zprp_public_sync_runs.c.status != "running",
+                ),
             )
         counters["requests"] = client.requests
         counters["request_errors"] = client.errors

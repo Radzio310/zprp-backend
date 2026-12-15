@@ -164,10 +164,30 @@ def _apply_retention(
 
 # ─── main entry point ────────────────────────────────────────────────────────
 
-def run_backup() -> None:
+def _todays_backup_exists(s3_client: object, bucket: str, prefix: str) -> bool:
+    """Czy w R2 jest już dzisiejsza (UTC) kopia bazy.
+
+    Znacznik „raz na dobę” w main.py żyje w pamięci procesu, więc przed tą zmianą kopia
+    szła przy każdym starcie, czyli przy każdym wdrożeniu (86 w listopadzie 2026, zamiast 30).
+    Każda to pg_dump całej bazy i skoki pamięci. Gdy listowanie się nie uda, robimy kopię
+    jak dawniej: lepiej mieć dwie kopie niż żadnej.
+    """
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    try:
+        resp = s3_client.list_objects_v2(  # type: ignore[attr-defined]
+            Bucket=bucket, Prefix=f"{prefix}/postgres/daily/postgres_{today}", MaxKeys=1
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Nie udało się sprawdzić dzisiejszej kopii (%s) — robię kopię.", exc)
+        return False
+    return int(resp.get("KeyCount") or 0) > 0
+
+
+def run_backup(force: bool = False) -> None:
     """
     Main entry point — called from main.py scheduler or directly as a script.
     Raises on failure (caller should handle and alert).
+    Bez `force` pomija pracę, gdy dzisiejsza kopia bazy już jest w R2 (restart, wdrożenie).
     """
     t_start = time.monotonic()
     logger.info("=" * 60)
@@ -200,6 +220,10 @@ def run_backup() -> None:
         aws_access_key_id=access_key,
         aws_secret_access_key=secret_key,
     )
+
+    if not force and _todays_backup_exists(s3, bucket, prefix):
+        logger.info("External backup: dzisiejsza kopia już jest w R2 — pomijam.")
+        return
 
     uploaded: list[str] = []
 
@@ -258,6 +282,6 @@ if __name__ == "__main__":
         datefmt="%Y-%m-%d %H:%M:%S",
     )
     try:
-        run_backup()
+        run_backup(force=True)  # ręczne uruchomienie zawsze robi kopię
     except Exception:
         sys.exit(1)
