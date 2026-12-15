@@ -35,6 +35,7 @@ from app.scorekeeper_protocol import protocol_blob
 from app.db import database, scorekeeper_run as SK
 from app.release_stories import require_release_admin
 from app.training_text import actor_text
+from app.scorekeeper_table import table_from
 from app.zprp_public import event_rules as R, events as EV, proel_live_rules as L
 
 log = logging.getLogger(__name__)
@@ -315,7 +316,22 @@ async def get_setup(match_id: str, x_judge_id: str = Header(default=""), x_insta
     # Mecz zakończony: nowe prowadzenie będzie treningiem.
     out["practice"] = (out.get("match") or {}).get("status") == "finished"
     out["rules"]["entries"] = await _track_entries(match_id)
+    out["table"] = await _table_officials(match_id, detail)
     return out
+
+
+async def _table_officials(match_id: str, detail: Dict[str, Any]) -> List[Dict[str, Any]]:
+    report_table = (detail.get("report") or {}).get("table")
+    people: Optional[List[Dict[str, Any]]] = None
+    try:
+        parsed = R.parse_match_id(match_id)
+        if parsed:
+            board = await EV._duty_board(parsed[0])
+            item = next((it for it in board.get("items") or [] if it.get("match_id") == match_id), None)
+            people = (item or {}).get("people")
+    except Exception as exc:  # noqa: BLE001 - obsada to dodatek, nie blokuje wejścia
+        log.warning("[scorekeeper] obsada stolikowa: %s", exc)
+    return table_from(report_table, people)
 
 
 async def _track_entries(match_id: str) -> bool:
