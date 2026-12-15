@@ -228,7 +228,8 @@ def _compare(d: Dict[str, Any], ticker: Dict[str, Any]) -> Dict[str, Any]:
     state = d.get("data_json") or {}
     res = C.compare(state.get("protocol") or [], ticker, now_ts=time.time(), ehf_updated_ts=_ts(ticker.get("updated_at")),
                     our_clock_ms=d.get("match_ms"), finished=d.get("status") == "finished",
-                    clock_log=state.get("clockLog"), saved_at=_saved_at(state))
+                    clock_log=state.get("clockLog"), saved_at=_saved_at(state),
+                    accepted=((state.get("matchConfig") or {}).get("scorekeeper") or {}).get("accepted") or [])
     res["ehf_updated_at"] = ticker.get("updated_at")
     res["ehf_fetched_at"] = ticker.get("fetched_at")
     res["badge"] = C.badge(res)
@@ -313,7 +314,22 @@ async def get_setup(match_id: str, x_judge_id: str = Header(default=""), x_insta
                        "away": main["score_away"]}} if main else None
     # Mecz zakończony: nowe prowadzenie będzie treningiem.
     out["practice"] = (out.get("match") or {}).get("status") == "finished"
+    out["rules"]["entries"] = await _track_entries(match_id)
     return out
+
+
+async def _track_entries(match_id: str) -> bool:
+    """Domyślne oznaczanie wejść z ustawień wydarzenia (brak ustawienia = bez wejść)."""
+    try:
+        from app.zprp_public import event_store as ES
+
+        parsed = R.parse_match_id(match_id)
+        if not parsed:
+            return False
+        return bool(((await ES.proel_settings()).get(parsed[0]) or {}).get("track_entries", False))
+    except Exception as exc:  # noqa: BLE001 - ustawienie to dodatek, nie blokuje wejścia
+        log.warning("[scorekeeper] ustawienie wejść: %s", exc)
+        return False
 
 
 class RunIn(BaseModel):
@@ -328,7 +344,8 @@ async def post_run(body: RunIn, x_judge_id: str = Header(default=""), x_installa
     judge, install, name = actor_text(x_judge_id, 80), actor_text(x_installation_id, 120), actor_text(x_actor_name, 120)
     owner = _owner(judge, install)
     detail = await _detail(body.match_id)
-    r = await database.fetch_one(select(SK).where(SK.c.match_id == body.match_id, SK.c.owner_key == owner))
+    mine = select(SK).where(SK.c.match_id == body.match_id, SK.c.owner_key == owner).order_by(SK.c.id)
+    r = await database.fetch_one(mine)
     if r:
         d = _row(r)
         return {**_summary(d), "data": d.get("data_json"), "resumed": True}
@@ -339,6 +356,12 @@ async def post_run(body: RunIn, x_judge_id: str = Header(default=""), x_installa
         judge_id=judge or None, judge_name=name or None, install_id=install or None,
         device=(body.device or "")[:80] or None, app_version=(body.appVersion or "")[:40] or None,
     ))
+    # Dwa równoczesne starty tej samej osoby (podwójne dotknięcie, dwa żądania z kolejki):
+    # zostaje najstarszy przebieg, żeby autozapis nie rozjechał się na dwa wiersze.
+    first = _row(await database.fetch_one(mine))
+    if first["run_id"] != run_id:
+        await database.execute(SK.delete().where(SK.c.run_id == run_id))
+        return {**_summary(first), "data": first.get("data_json"), "resumed": True}
     return {**_summary(await _run(run_id)), "data": None, "resumed": False}
 
 

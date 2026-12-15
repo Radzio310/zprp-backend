@@ -23,6 +23,9 @@ from app.zprp_public.proel_live_rules import _drop_removed
 GRACE_SEC = 120          # brak/nadmiar zdarzenia sygnalizujemy dopiero po tylu sekundach
 EHF_LAG_SEC = 45         # tyle EHF zwykle jest za zegarem meczu
 STALE_SEC = 180          # relacja EHF bez nowych danych dłużej = „brak danych EHF"
+BREAK_STALE_SEC = 22 * 60  # w przerwie (relacja stoi na końcu okresu) EHF milczy z natury
+PERIOD_ENDS = (1800.0, 3600.0, 3900.0, 4200.0)  # koniec połów i dogrywek (s czasu meczu)
+AT_END_SEC = 2           # tolerancja „stoi na końcu okresu"
 PAIR_WINDOW = 75         # okno parowania zdarzeń o tym samym numerze
 WRONG_WINDOW = 40        # okno, w którym inna liczba / inna drużyna to błąd, a nie dwa różne zdarzenia
 OFFSET_WINDOW = 240      # okno do szacowania przesunięcia zegara
@@ -143,6 +146,11 @@ def estimate_offset(ours: List[Dict[str, Any]], ehf: List[Dict[str, Any]]) -> fl
         return 0.0
     off = median(diffs)
     return float(round(off)) if abs(off) >= 3 else 0.0
+
+
+def period_closed(horizon: float) -> float:
+    """Koniec ostatniego okresu, do którego doszła relacja (0, gdy żaden się nie skończył)."""
+    return max([end for end in PERIOD_ENDS if end <= horizon] or [0.0])
 
 
 def _pair(ours: List[Dict[str, Any]], ehf: List[Dict[str, Any]], rows: List[Dict[str, Any]], window: float,
@@ -267,8 +275,12 @@ def clock_history(prev: Dict[str, Any], clock: Optional[Dict[str, Any]]) -> List
 def compare(events: Iterable[Dict[str, Any]], ticker: Dict[str, Any], *, now_ts: Optional[float] = None,
             ehf_updated_ts: Optional[float] = None, our_clock_ms: Optional[float] = None,
             finished: bool = False, offset_sec: Optional[float] = None,
-            clock_log: Any = None, saved_at: Optional[float] = None) -> Dict[str, Any]:
-    """Pełne porównanie. `now_ts`/`ehf_updated_ts` to znaczniki czasu (s), potrzebne do „brak danych"."""
+            clock_log: Any = None, saved_at: Optional[float] = None,
+            accepted: Optional[Iterable[str]] = None) -> Dict[str, Any]:
+    """Pełne porównanie. `now_ts`/`ehf_updated_ts` to znaczniki czasu (s), potrzebne do „brak danych".
+
+    `accepted`: klucze wierszy (`row_key`), które prowadzący świadomie zostawił niezgodne z EHF.
+    Taki wiersz ma status „accepted": nie podnosi poziomu i nie liczy się do procentu."""
     ours = ours_items(events)
     ehf = ehf_items(ticker)
     ehf_state = (ticker or {}).get("state") or "scheduled"
@@ -285,27 +297,36 @@ def compare(events: Iterable[Dict[str, Any]], ticker: Dict[str, Any], *, now_ts:
     ehf_horizon = max([float(e.get("sec") or 0) for e in ehf_events] or [0.0])
     our_horizon = max([o["adj"] for o in ours] + [((our_clock_ms or 0) / 1000.0) - off, 0.0])
     settled_all = finished and ehf_state == "finished"
+    # Okres, który obie strony już zamknęły (np. przerwa po 30:00), jest rozstrzygnięty
+    # w całości - bez dwuminutowego marginesu na spóźnione wpisy.
+    closed = period_closed(min(ehf_horizon, our_horizon + AT_END_SEC))
 
     for o in ours:
         if not o.get("_m"):
-            pending = not settled_all and o["adj"] > ehf_horizon - GRACE_SEC + EHF_LAG_SEC
+            pending = (not settled_all and o["adj"] > ehf_horizon - GRACE_SEC + EHF_LAG_SEC
+                       and o["adj"] > closed)
             rows.append({"kind": o["kind"], "side": o["side"], "status": "pending" if pending else "extra",
                          "sec": o["adj"], "ours": o, "ehf": None})
     for x in ehf:
         if not x.get("_m"):
-            pending = not settled_all and x["sec"] > our_horizon - GRACE_SEC
+            pending = not settled_all and x["sec"] > our_horizon - GRACE_SEC and x["sec"] > closed
             rows.append({"kind": x["kind"], "side": x["side"], "status": "pending" if pending else "missing",
                          "sec": x["sec"], "ours": None, "ehf": x})
     rows.sort(key=lambda r: (r["sec"], 0 if r["ours"] else 1))
+    keep = {str(k) for k in (accepted or []) if k}
+    for r in rows:
+        r["key"] = row_key(r)
+        if r["status"] in ACCEPTABLE and r["key"] in keep:
+            r["status"] = "accepted"
 
-    counts = {k: 0 for k in ("ok", "wrong_number", "wrong_side", "extra", "missing", "pending")}
+    counts = {k: 0 for k in ("ok", "wrong_number", "wrong_side", "extra", "missing", "pending", "accepted")}
     for r in rows:
         counts[r["status"]] += 1
-    settled = sum(v for k, v in counts.items() if k != "pending")
+    settled = sum(v for k, v in counts.items() if k not in ("pending", "accepted"))
     pct = round(100 * counts["ok"] / settled) if settled else None
 
     # Wynik: porównujemy liczbę bramek do chwili, którą obie strony już na pewno opisały.
-    cut = None if settled_all else min(ehf_horizon, our_horizon) - GRACE_SEC
+    cut = None if settled_all else max(min(ehf_horizon, our_horizon) - GRACE_SEC, closed)
     def goals(items: List[Dict[str, Any]], key: str) -> Dict[str, int]:
         return {s: sum(1 for i in items if i["kind"] == "goal" and i["side"] == s and (cut is None or i[key] <= cut))
                 for s in ("home", "away")}
@@ -314,7 +335,9 @@ def compare(events: Iterable[Dict[str, Any]], ticker: Dict[str, Any], *, now_ts:
     score_checked = cut is None or cut > 0
 
     stale = None
-    if ehf_state == "live" and now_ts and ehf_updated_ts and now_ts - ehf_updated_ts > STALE_SEC:
+    in_break = any(abs(ehf_horizon - end) <= AT_END_SEC for end in PERIOD_ENDS)
+    if ehf_state == "live" and now_ts and ehf_updated_ts and \
+            now_ts - ehf_updated_ts > (BREAK_STALE_SEC if in_break else STALE_SEC):
         stale = int((now_ts - ehf_updated_ts) // 60)
     if not ehf_events:
         level = "nodata"
@@ -331,7 +354,7 @@ def compare(events: Iterable[Dict[str, Any]], ticker: Dict[str, Any], *, now_ts:
     if clock and clock["flag"] and level == "ok":
         level = "warn"
 
-    first = next((r for r in rows if r["status"] not in ("ok", "pending")), None)
+    first = next((r for r in rows if r["status"] not in ("ok", "pending", "accepted")), None)
     return {
         "level": level,
         "pct": pct,
@@ -350,12 +373,28 @@ def compare(events: Iterable[Dict[str, Any]], ticker: Dict[str, Any], *, now_ts:
     }
 
 
+ACCEPTABLE = ("wrong_number", "wrong_side", "missing", "extra")
+
+
+def row_key(r: Dict[str, Any]) -> str:
+    """Stały klucz rozbieżności: zdarzenie EHF po jego id, a bez EHF - zdarzenie ProEla
+    po rodzaju, stronie, numerze i sekundzie (indeks w protokole przesuwa się przy edycji)."""
+    o, x = r.get("ours"), r.get("ehf")
+    if x and x.get("ref") not in (None, ""):
+        return f"e:{x['ref']}"
+    if o:
+        return f"o:{o['kind']}:{o['side']}:{o.get('num') or ''}:{int(o['sec'])}"
+    return f"x:{r['kind']}:{r.get('side')}:{int(r.get('sec') or 0)}"
+
+
 def _row_out(r: Dict[str, Any]) -> Dict[str, Any]:
     o, x = r["ours"], r["ehf"]
     return {
         "kind": r["kind"], "side": r["side"], "status": r["status"], "t": mmss(r["sec"]),
+        "key": r.get("key") or row_key(r),
         "ours": {"num": o["num"], "t": mmss(o["sec"]), "side": o["side"], "ref": o["ref"]} if o else None,
-        "ehf": {"num": x["num"], "t": mmss(x["sec"]), "side": x["side"], "name": x.get("name")} if x else None,
+        "ehf": {"num": x["num"], "t": mmss(x["sec"]), "side": x["side"], "name": x.get("name"),
+                "sec": x["sec"]} if x else None,
     }
 
 

@@ -267,6 +267,7 @@ async def events_app_settings() -> Dict[str, Any]:
     """Wszystkie wydarzenia katalogu z włącznikiem i oknem (panel admina aplikacji)."""
     now = _now()
     settings = await S.app_settings()
+    proel = await S.proel_settings()
     items = []
     for slug, ev in CAT.EVENTS.items():
         s = settings.get(slug)
@@ -290,13 +291,16 @@ async def events_app_settings() -> Dict[str, Any]:
             "updated_by": (s or {}).get("updated_by"),
             "updated_at": (s or {}).get("updated_at").isoformat() if (s or {}).get("updated_at") else None,
             "url": AP.page_url(slug),
+            # ProEl: czy przy starcie meczu domyslnie oznaczac wejscia zawodniczek.
+            "track_entries": bool((proel.get(slug) or {}).get("track_entries", False)),
         })
     return {"items": items, "now": now.isoformat()}
 
 
 @router.put("/events/app/settings/{slug}")
 async def put_events_app_setting(slug: str, body: Dict[str, Any] = Body(...), who: Dict[str, Any] = Depends(_app_admin)) -> Dict[str, Any]:
-    """Włącznik i okno widoczności kafla. `show_from`/`show_until` = null wraca do okna domyślnego."""
+    """Włącznik i okno widoczności kafla. `show_from`/`show_until` = null wraca do okna domyślnego.
+    `track_entries` (opcjonalnie): czy ProEl domyślnie oznacza wejścia w meczach wydarzenia."""
     ev = CAT.get(slug)
     if not ev:
         raise HTTPException(404, "Nie znaleziono wydarzenia")
@@ -310,6 +314,11 @@ async def put_events_app_setting(slug: str, body: Dict[str, Any] = Body(...), wh
             raise HTTPException(400, "Niepoprawna data (oczekiwany format ISO)")
         return dt
 
+    if "track_entries" in body:
+        await S.put_proel_setting(slug, bool(body.get("track_entries")), _actor(who))
+    # Sam przelacznik wejsc nie rusza okna widocznosci kafla.
+    if not ({"enabled", "show_from", "show_until"} & set(body.keys())):
+        return await events_app_settings()
     show_from, show_until = when("show_from"), when("show_until")
     base = AP.default_window(ev)
     if (show_from or base["from"]) >= (show_until or base["until"]):

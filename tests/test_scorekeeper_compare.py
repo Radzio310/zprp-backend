@@ -76,7 +76,7 @@ def test_missing_event_waits_for_grace_while_live():
     ev = _mirror(tk)
     last_goal = max((e for e in ev if e["type"] == "goal"), key=lambda e: e["time"])
     ev.remove(last_goal)
-    live = C.compare(ev, tk, our_clock_ms=last_goal["time"] + 30_000, finished=False)
+    live = C.compare(ev, tk, our_clock_ms=last_goal["time"] + 20_000, finished=False)
     assert live["counts"]["missing"] == 0 and live["counts"]["pending"] >= 1
     later = C.compare(ev, tk, our_clock_ms=last_goal["time"] + 200_000, finished=False)
     assert later["counts"]["missing"] == 1
@@ -108,10 +108,27 @@ def test_no_ehf_data_is_never_ok():
     assert res["level"] == "nodata"
 
 
+def _live_until(sec):
+    tk = _ticker()
+    return {**tk, "state": "live", "events": [e for e in tk["events"] if e["sec"] <= sec]}
+
+
 def test_stale_ehf_reports_minutes():
-    tk = {**_ticker(), "state": "live"}
+    tk = _live_until(2500)
     res = C.compare(_mirror(tk), tk, now_ts=10_000.0, ehf_updated_ts=10_000.0 - 400)
     assert res["level"] == "nodata" and res["stale_min"] == 6
+
+
+def test_half_time_break_is_not_stale_and_scores_whole_half():
+    tk = _live_until(1800)
+    assert max(e["sec"] for e in tk["events"]) == 1800
+    ev = _mirror(tk)
+    res = C.compare(ev, tk, now_ts=10_000.0, ehf_updated_ts=10_000.0 - 600, our_clock_ms=1_800_000)
+    assert res["stale_min"] is None and res["level"] == "ok"
+    assert res["score"]["at"] == "30:00"
+    goals = sum(1 for e in ev if e["type"] == "goal")
+    assert res["score"]["ours"]["home"] + res["score"]["ours"]["away"] == goals
+    assert res["counts"]["pending"] == 0
 
 
 def test_pick_main_prefers_pinned_then_best_pct():
@@ -223,3 +240,27 @@ def test_protocol_link_signature_expires_and_binds_run(monkeypatch):
     past = int(_t.time()) - 1
     assert not S.link_ok("run-a", past, S.link_sig("run-a", past))
     assert S.link_query("run-a").startswith("t=")
+
+
+def test_accepted_divergence_is_neutral():
+    tk = _ticker()
+    ev = _mirror(tk)
+    goal = next(e for e in ev if e["type"] == "goal")
+    goal["player"] = 99
+    first = C.compare(ev, tk, finished=True)
+    row = next(r for r in first["rows"] if r["status"] == "wrong_number")
+    assert row["key"].startswith("e:")
+    res = C.compare(ev, tk, finished=True, accepted=[row["key"]])
+    assert res["counts"]["accepted"] == 1 and res["counts"]["wrong_number"] == 0
+    assert res["pct"] == 100 and res["level"] == "ok"
+    assert res["first_divergence"] is None
+
+
+def test_extra_row_key_is_stable_without_ehf():
+    tk = _ticker()
+    ev = _mirror(tk)
+    ev.append({"time": 600_000, "half": 1, "type": "warning", "team": "host", "player": 42})
+    res = C.compare(ev, tk, finished=True)
+    row = next(r for r in res["rows"] if r["status"] == "extra")
+    assert row["key"] == "o:yellow:home:42:600"
+    assert C.compare(ev, tk, finished=True, accepted=[row["key"]])["counts"]["extra"] == 0

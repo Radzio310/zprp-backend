@@ -87,8 +87,20 @@ portal_event_app = Table(
     Column("updated_at", DateTime(timezone=True), nullable=True),
 )
 
+# ProEl (Scorekeeper mode) w wydarzeniu: czy przy starcie meczu domyslnie oznaczac wejscia.
+# Osobna tabela, bo `create_all` nie dopisze kolumny do istniejacej (brak wiersza = nie oznaczamy).
+portal_event_proel = Table(
+    "portal_event_proel",
+    metadata,
+    Column("slug", String, primary_key=True),
+    Column("track_entries", Boolean, nullable=False, default=False),
+    Column("updated_by", String, nullable=True),
+    Column("updated_at", DateTime(timezone=True), nullable=True),
+)
+
 metadata.create_all(engine, tables=[portal_event_cache, portal_event_overrides, portal_event_ticker,
-                                    portal_event_duty_imports, portal_event_duty_decisions, portal_event_app])
+                                    portal_event_duty_imports, portal_event_duty_decisions, portal_event_app,
+                                    portal_event_proel])
 
 
 def _loads(raw: Any) -> Any:
@@ -264,4 +276,18 @@ async def put_app_setting(slug: str, enabled: bool, show_from: Optional[datetime
     T = portal_event_app
     await database.execute(delete(T).where(T.c.slug == slug))
     await database.execute(T.insert().values(slug=slug, enabled=bool(enabled), show_from=show_from, show_until=show_until,
+                                             updated_by=(actor or "")[:120] or None, updated_at=datetime.now(timezone.utc)))
+
+
+async def proel_settings() -> Dict[str, Dict[str, Any]]:
+    """Ustawienia ProEla w wydarzeniach: slug -> {track_entries}."""
+    T = portal_event_proel
+    rows = await database.fetch_all(select(T))
+    return {r["slug"]: {"track_entries": bool(r.get("track_entries"))} for r in (_row(x) for x in rows)}
+
+
+async def put_proel_setting(slug: str, track_entries: bool, actor: str) -> None:
+    T = portal_event_proel
+    await database.execute(delete(T).where(T.c.slug == slug))
+    await database.execute(T.insert().values(slug=slug, track_entries=bool(track_entries),
                                              updated_by=(actor or "")[:120] or None, updated_at=datetime.now(timezone.utc)))
