@@ -559,6 +559,16 @@ async def admin_run(run_id: str, _admin: str = Depends(require_release_admin)) -
     return {"run": _summary(d, admin=True), "compare": res, "timeline": timeline_view(d), "data": d.get("data_json")}
 
 
+@router.delete("/admin/runs/{run_id}", summary="Scorekeeper: usuń przebieg (admin)")
+async def admin_delete_run(run_id: str, _admin: str = Depends(require_release_admin)) -> Dict[str, Any]:
+    """Usuwa przebieg na stałe (np. próbny start). Telefon prowadzącego przy następnym
+    wejściu zakłada nowy przebieg i przenosi do niego swój lokalny zapis."""
+    d = await _run(run_id)
+    await database.execute(SK.delete().where(SK.c.run_id == run_id))
+    main = await _main_of(d["match_id"])
+    return {"deleted": run_id, "match_id": d["match_id"], "main_run_id": main["run_id"] if main else None}
+
+
 @router.put("/admin/match/{match_id}/main", summary="Scorekeeper: przypnij główny przebieg (admin)")
 async def admin_pin(match_id: str, body: Dict[str, Any] = Body(...), _admin: str = Depends(require_release_admin)) -> Dict[str, Any]:
     run_id = body.get("run_id")
