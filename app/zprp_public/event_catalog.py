@@ -62,6 +62,20 @@ EVENTS: Dict[str, Dict[str, Any]] = {
         },
         # Para wyróżniana w obsadach (polskie sędziny turnieju).
         "highlight_referees": [["Urszula Lesiak", "Małgorzata Lidacka"]],
+        # Piaskownica (szacunek szans na stronie): rozstawienie EHF z losowania (koszyki 1-4 w kolejności
+        # EHF: wyniki eliminacji i EURO 2024), gospodarz każdej hali i pary weekendu finałowego.
+        "sandbox": {
+            "seeding": ["NOR", "DEN", "HUN", "FRA", "SWE", "NED",
+                        "GER", "MNE", "POL", "ROU", "ESP", "CZE",
+                        "TUR", "SVK", "SLO", "SUI", "AUT", "FAR",
+                        "CRO", "SRB", "ISL", "MKD", "UKR", "GRE"],
+            "seeding_source": "https://ehfeuro.eurohandball.com/news/en/all-you-need-to-know-about-women-s-ehf-euro-2026-draw-on-16-april/",
+            "venue_host": {"katowice": "POL", "cluj": "ROU", "oradea": "ROU", "antalya": "TUR", "brno": "CZE", "bratislava": "SVK"},
+            # półfinał 1: 1. gr. I - 2. gr. II, półfinał 2: 1. gr. II - 2. gr. I; mecz o 5. miejsce: 3. gr. I - 3. gr. II
+            "semis": [[["I", 1], ["II", 2]], [["II", 1], ["I", 2]]],
+            "fifth": [["I", 3], ["II", 3]],
+            "final_venue": "katowice",
+        },
         "links": [
             {"key": "official", "label": "Oficjalna strona turnieju", "url": f"{EHF_EURO_W26}/", "kind": "official"},
             {"key": "matches", "label": "Terminarz i wyniki EHF", "url": f"{EHF_EURO_W26}/matches/", "kind": "official"},

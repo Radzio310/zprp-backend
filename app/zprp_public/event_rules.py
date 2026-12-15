@@ -935,6 +935,7 @@ def build_event(ev: Dict[str, Any], payload: Dict[str, Any], overrides: Dict[str
         "bracket": build_bracket(cards),
         "focus": focus_path(ev, cards, groups),
         "referees": build_referees(ev, cards, details, overrides),
+        "sandbox": ev.get("sandbox"),
         "updated_at": state.get("synced_at"),
     })
     return full
