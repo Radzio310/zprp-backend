@@ -56,6 +56,7 @@ from app.match_market_journal import (
     config_diff_message,
     kinds_in_group,
 )
+from app import match_market_timeline as TL
 from app.match_market_notify import (
     apply_failed as text_apply_failed,
     change_approved as text_change_approved,
@@ -2082,8 +2083,12 @@ async def my_matches(
 
 
 async def _expire_late_listing_requests(province: str) -> None:
-    """Domyka pilne prośby przy najbliższym odczycie po pierwszym gwizdku."""
-    await database.execute(
+    """Domyka pilne prośby przy najbliższym odczycie po pierwszym gwizdku.
+
+    Każde domknięcie ląduje w dzienniku jako `late_offer_expired` - wcześniej
+    prośba znikała bez śladu i historia urywała się na „Poprosił o pilne".
+    """
+    rows = await database.fetch_all(
         update(match_market_offers)
         .where(match_market_offers.c.province == province)
         .where(match_market_offers.c.status == "approval_pending")
@@ -2095,7 +2100,85 @@ async def _expire_late_listing_requests(province: str) -> None:
             decided_at=func.now(),
             updated_at=func.now(),
         )
+        .returning(
+            match_market_offers.c.id,
+            match_market_offers.c.match_id,
+            match_market_offers.c.match_code,
+            match_market_offers.c.slot,
+            match_market_offers.c.from_judge_id,
+        )
     )
+    for raw in rows:
+        offer = _row(raw)
+        await _log(
+            "late_offer_expired",
+            province=province,
+            offer=offer,
+            subject_id=_s(offer.get("from_judge_id")),
+            ok=False,
+            message="Nie podjęto decyzji przed rozpoczęciem meczu.",
+        )
+
+
+#: Jedno przejście naraz - dwa równoległe odczyty giełdy nie mogą dopisać
+#: tego samego „Minął termin" dwa razy (serwer to jeden proces).
+_OVERDUE_LOCK = asyncio.Lock()
+#: Jak daleko wstecz szukamy ofert, którym minął termin bez wpisu. Okno chroni
+#: dziennik przed zalewem: pierwsze uruchomienie nie dopisze całego sezonu.
+OVERDUE_LOOKBACK = timedelta(hours=72)
+
+
+async def _note_overdue_offers(province: str) -> None:
+    """Zapisuje w dzienniku, że ofercie minął termin zgłoszeń.
+
+    Oferta po `deadline_at` ZNIKA z giełdy, ale w bazie zostaje `open` - czeka
+    na decyzję obsadowego albo wycofanie. Bez tego wpisu sędziowie widzieli
+    trzy oferty, potem jedną, a dziennik milczał. Stan oferty się nie zmienia;
+    wpis jest tylko świadectwem chwili zniknięcia.
+    """
+    now = _now()
+    async with _OVERDUE_LOCK:
+        try:
+            noted = select(match_market_events.c.offer_id).where(
+                match_market_events.c.kind == "offer_expired"
+            ).where(match_market_events.c.offer_id.is_not(None))
+            rows = await database.fetch_all(
+                select(match_market_offers)
+                .where(match_market_offers.c.province == province)
+                .where(match_market_offers.c.status == "open")
+                .where(match_market_offers.c.deadline_at.is_not(None))
+                .where(match_market_offers.c.deadline_at <= now)
+                .where(match_market_offers.c.deadline_at > now - OVERDUE_LOOKBACK)
+                .where(match_market_offers.c.id.notin_(noted))
+                .limit(50)
+            )
+            offers = [_row(r) for r in rows]
+            if not offers:
+                return
+            claims = await _claims_for([int(o["id"]) for o in offers])
+            for offer in offers:
+                waiting = [
+                    c for c in claims.get(int(offer["id"]), [])
+                    if _s(c.get("status")) in ("pending", "chosen")
+                ]
+                await _log(
+                    "offer_expired",
+                    province=province,
+                    offer=offer,
+                    subject_id=_s(offer.get("from_judge_id")),
+                    message=(
+                        f"Zniknął z giełdy. Zgłoszenia: {len(waiting)} - czeka na decyzję obsadowego."
+                        if waiting
+                        else "Zniknął z giełdy bez zgłoszeń - czeka na wycofanie albo decyzję."
+                    ),
+                    payload={
+                        "deadlineAt": _iso(offer.get("deadline_at")),
+                        "pendingClaims": len(waiting),
+                    },
+                )
+        except Exception:  # noqa: BLE001
+            # Świadek, nie strona: odczyt giełdy nie może przez to paść.
+            logger.exception("giełda: nie udało się odnotować ofert po terminie (%s)", province)
 
 
 async def _offer_payload(
@@ -2243,6 +2326,7 @@ async def list_offers(
     province = _require_province(actor)
     cfg = await _require_enabled(province)
     await _expire_late_listing_requests(province)
+    await _note_overdue_offers(province)
     approver = may_approve(
         is_admin=actor.is_admin,
         province=province,
@@ -4249,6 +4333,7 @@ async def admin_province_offers(
     if not cfg["market_enabled"]:
         return {"province": key, "marketEnabled": False, "offers": []}
     await _expire_late_listing_requests(key)
+    await _note_overdue_offers(key)
 
     rows = [
         _row(row)
@@ -4664,6 +4749,10 @@ async def admin_journal(
     key = normalize_province(province)
     if not key:
         raise HTTPException(400, "Nie znam takiego województwa.")
+    # Domknięcia, których nikt nie klika (pilna prośba po gwizdku, upływ
+    # terminu zgłoszeń), mają być w dzienniku, zanim administrator go otworzy.
+    await _expire_late_listing_requests(key)
+    await _note_overdue_offers(key)
 
     query = select(match_market_events).where(match_market_events.c.province == key)
 
@@ -4781,34 +4870,21 @@ async def admin_journal(
         for r in await database.fetch_all(counts_query.group_by(match_market_events.c.kind))
     }
 
+    cards = await _judges_by_id(
+        [_s(e.get("actor_judge_id")) for e in events]
+        + [_s(e.get("subject_judge_id")) for e in events]
+    )
     return {
         "province": key,
         "events": [
-            {
-                "id": int(e["id"]),
-                "kind": _s(e["kind"]),
-                "offerId": int(e["offer_id"]) if e.get("offer_id") is not None else None,
-                "matchId": _s(e.get("match_id")) or None,
-                "matchCode": _s(e.get("match_code")) or None,
-                "match": (
+            _journal_event_view(
+                e,
+                (
                     offer_matches.get(int(e["offer_id"]))
                     if e.get("offer_id") is not None else None
                 ) or fallback_matches.get(_s(e.get("match_id"))),
-                "slot": _s(e.get("slot")) or None,
-                "slotLabel": slot_label(e.get("slot")) if e.get("slot") else None,
-                "actorId": _s(e.get("actor_judge_id")) or None,
-                "actorName": _s(e.get("actor_name")) or None,
-                "subjectId": _s(e.get("subject_judge_id")) or None,
-                "subjectName": _s(e.get("subject_name")) or None,
-                "ok": e.get("ok"),
-                "message": _s(e.get("message")) or None,
-                "payload": {
-                    **{k: v for k, v in state_dict(e.get("payload")).items()
-                       if k not in ("recipientAudit", "perJudge")},
-                    "hasRecipientAudit": bool(state_dict(e.get("payload")).get("recipientAudit")),
-                },
-                "at": _iso(e.get("created_at")),
-            }
+                cards,
+            )
             for e in events
         ],
         "byKind": by_kind,
@@ -4846,6 +4922,400 @@ async def admin_journal_recipients(
         "available": True,
         "people": audit.get("people") or [],
         "provinceCount": audit.get("provinceCount"),
+    }
+
+
+def _event_person(
+    judge_id: Any, name: Any, cards: Dict[str, Dict[str, Any]]
+) -> Optional[Dict[str, Any]]:
+    """Osoba z wpisu dziennika: wizytówka z listy okręgu, a gdy jej nie ma -
+    nazwisko zapisane we wpisie. Numer sędziego bez nazwiska to ostatnia deska."""
+    jid = _s(judge_id)
+    if not jid and not _s(name):
+        return None
+    person = _person(jid, cards.get(jid))
+    if not person["fullName"]:
+        person["fullName"] = _s(name)
+    return person
+
+
+def _journal_event_view(
+    e: Dict[str, Any],
+    match: Optional[Dict[str, Any]],
+    cards: Dict[str, Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Wpis dziennika tak, jak go czyta aplikacja - jeden kształt dla dziennika,
+    cyklu życia oferty i stanu giełdy na chwilę X."""
+    actor = _event_person(e.get("actor_judge_id"), e.get("actor_name"), cards)
+    subject = _event_person(e.get("subject_judge_id"), e.get("subject_name"), cards)
+    # Nazwisko dociągnięte z listy okręgu trafia też do zdania - wpis odtworzony
+    # wstecz ma tylko numer, a „5493 wystawił mecz" nic administratorowi nie mówi.
+    named = {
+        **e,
+        "actor_name": _s(e.get("actor_name")) or (actor or {}).get("fullName") or None,
+        "subject_name": _s(e.get("subject_name")) or (subject or {}).get("fullName") or None,
+    }
+    payload = state_dict(e.get("payload"))
+    return {
+        "id": int(e["id"]),
+        "kind": _s(e["kind"]),
+        "offerId": int(e["offer_id"]) if e.get("offer_id") is not None else None,
+        "matchId": _s(e.get("match_id")) or None,
+        "matchCode": _s(e.get("match_code")) or None,
+        "match": match,
+        "slot": _s(e.get("slot")) or None,
+        "slotLabel": slot_label(e.get("slot")) if e.get("slot") else None,
+        "actorId": _s(e.get("actor_judge_id")) or None,
+        "actorName": named["actor_name"],
+        "subjectId": _s(e.get("subject_judge_id")) or None,
+        "subjectName": named["subject_name"],
+        "actor": actor,
+        "subject": subject,
+        "ok": e.get("ok"),
+        "message": _s(e.get("message")) or None,
+        "payload": {
+            **{k: v for k, v in payload.items() if k not in ("recipientAudit", "perJudge")},
+            "hasRecipientAudit": bool(payload.get("recipientAudit")),
+        },
+        "at": _iso(e.get("created_at")),
+        **TL.describe_event({**named, "payload": payload}),
+    }
+
+
+def _admin_province_key(province: str, actor: Actor) -> str:
+    if not may_manage_config(is_admin=actor.is_admin):
+        raise HTTPException(403, "Historia giełdy należy do administratora aplikacji.")
+    key = normalize_province(province)
+    if not key:
+        raise HTTPException(400, "Nie znam takiego województwa.")
+    return key
+
+
+async def _offer_events(offer_ids: List[int], *, with_dispatch: bool) -> Dict[int, List[Dict[str, Any]]]:
+    if not offer_ids:
+        return {}
+    query = select(match_market_events).where(match_market_events.c.offer_id.in_(offer_ids))
+    if not with_dispatch:
+        query = query.where(match_market_events.c.kind != "notification_dispatch")
+    out: Dict[int, List[Dict[str, Any]]] = {}
+    for raw in await database.fetch_all(query.order_by(match_market_events.c.id.asc())):
+        data = _row(raw)
+        data["payload"] = state_dict(data.get("payload"))
+        out.setdefault(int(data["offer_id"]), []).append(data)
+    return out
+
+
+def _span(item: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "phase": item["phase"],
+        "label": TL.PHASE_LABELS.get(item["phase"], item["phase"]),
+        "from": _iso(item["from"]),
+        "to": _iso(item.get("to")),
+        "derived": bool(item.get("derived")),
+    }
+
+
+def _offer_head(offer: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "id": int(offer["id"]),
+        "matchId": _s(offer.get("match_id")),
+        "matchCode": _s(offer.get("match_code")),
+        "match": _match_view(state_dict(offer.get("match_snapshot")), offer.get("match_at")),
+        "slot": _s(offer.get("slot")),
+        "slotLabel": slot_label(offer.get("slot")),
+        "status": _s(offer.get("status")),
+        "reason": _s(offer.get("reason")) or None,
+        "error": _s(offer.get("error")) or None,
+        "createdAt": _iso(offer.get("created_at")),
+        "deadlineAt": _iso(offer.get("deadline_at")),
+        "matchAt": _iso(offer.get("match_at")),
+        "decidedAt": _iso(offer.get("decided_at")),
+        "appliedAt": _iso(offer.get("applied_at")),
+    }
+
+
+@router.get(
+    "/admin/provinces/{province}/offers/{offer_id}/lifecycle",
+    summary="Cykl życia oferty giełdy - od wystawienia po zamknięcie",
+)
+async def admin_offer_lifecycle(
+    province: str,
+    offer_id: int,
+    actor: Actor = Depends(market_actor),
+) -> Dict[str, Any]:
+    """Jedna oferta od początku do końca: fazy, zgłoszenia, decyzje, wysyłki.
+
+    Kroki z dziennika są zapisami z chwili zdarzenia. Kroki `derived` wynikają z
+    pól oferty (upływ terminu, stan sprzed dziennika) - aplikacja podpisuje je
+    inaczej, żeby wniosek nie udawał zapisu.
+    """
+    key = _admin_province_key(province, actor)
+    await _expire_late_listing_requests(key)
+    await _note_overdue_offers(key)
+    row = await database.fetch_one(
+        select(match_market_offers)
+        .where(match_market_offers.c.id == offer_id)
+        .where(match_market_offers.c.province == key)
+    )
+    if not row:
+        raise HTTPException(404, "Nie ma takiej oferty w tym okręgu.")
+    offer = _row(row)
+    now = _now()
+    events = (await _offer_events([offer_id], with_dispatch=True)).get(offer_id, [])
+    claim_rows = (await _claims_for([offer_id])).get(offer_id, [])
+    phases = TL.offer_phases(offer, events, now)
+    intervals = TL.claim_intervals(claim_rows, events, TL.closed_at(phases))
+    steps = TL.lifecycle_steps(offer, events, phases)
+
+    ids = [_s(offer.get("from_judge_id")), _s(offer.get("decided_by"))]
+    ids += [_s(c.get("judge_id")) for c in claim_rows] + list(intervals.keys())
+    ids += [_s(e.get("actor_judge_id")) for e in events]
+    ids += [_s(e.get("subject_judge_id")) for e in events]
+    cards = await _judges_by_id(ids)
+    names: Dict[str, str] = {}
+    for e in events:
+        for jid, name in ((e.get("actor_judge_id"), e.get("actor_name")),
+                          (e.get("subject_judge_id"), e.get("subject_name"))):
+            if _s(jid) and _s(name):
+                names.setdefault(_s(jid), _s(name))
+
+    def person(judge_id: Any) -> Optional[Dict[str, Any]]:
+        return _event_person(judge_id, names.get(_s(judge_id)), cards)
+
+    by_judge = {_s(c.get("judge_id")): c for c in claim_rows}
+    claimants = sorted(
+        set(by_judge) | set(intervals),
+        key=lambda j: (intervals.get(j) or [{"from": TL.as_utc(by_judge[j].get("created_at"))}])[0]["from"]
+        or now,
+    )
+    match = _match_view(state_dict(offer.get("match_snapshot")), offer.get("match_at"))
+    step_views = []
+    for step in steps:
+        named = {
+            **step,
+            "at": _iso(step["at"]),
+            "actor": person(step.get("actorId")),
+            "subject": person(step.get("subjectId")),
+        }
+        if named["actor"] and not named.get("actorName"):
+            named["actorName"] = named["actor"]["fullName"] or None
+            if not step.get("derived"):
+                named["sentence"] = TL.describe_event({
+                    "kind": step["kind"], "match_code": offer.get("match_code"),
+                    "actor_name": named["actorName"], "actor_judge_id": step.get("actorId"),
+                    "subject_name": step.get("subjectName")
+                    or (named["subject"] or {}).get("fullName"),
+                    "subject_judge_id": step.get("subjectId"),
+                    "message": step.get("message"), "payload": step.get("payload"),
+                })["sentence"]
+        payload = state_dict(named.get("payload"))
+        named["payload"] = {
+            **{k: v for k, v in payload.items() if k not in ("recipientAudit", "perJudge")},
+            "hasRecipientAudit": bool(payload.get("recipientAudit")),
+        }
+        step_views.append(named)
+
+    return {
+        "province": key,
+        "offer": {**_offer_head(offer), "match": match},
+        "giver": person(offer.get("from_judge_id")),
+        "decidedBy": person(offer.get("decided_by")) if _s(offer.get("decided_by")) else None,
+        "outcome": {
+            **TL.offer_outcome(phases),
+            "at": _iso(TL.offer_outcome(phases)["at"]),
+        },
+        "onMarketNow": TL.phase_at(phases, now) in TL.ON_MARKET,
+        "phases": [_span(p) for p in phases],
+        "steps": step_views,
+        "claims": [
+            {
+                "judge": person(judge),
+                "status": _s((by_judge.get(judge) or {}).get("status")) or None,
+                "note": _s((by_judge.get(judge) or {}).get("note")) or None,
+                "createdAt": _iso((by_judge.get(judge) or {}).get("created_at")),
+                "intervals": [
+                    {
+                        "state": item["state"],
+                        "from": _iso(item["from"]),
+                        "to": _iso(item.get("to")),
+                        "end": item.get("end"),
+                        "derived": bool(item.get("derived")),
+                    }
+                    for item in intervals.get(judge, [])
+                ],
+            }
+            for judge in claimants
+        ],
+    }
+
+
+@router.get(
+    "/admin/provinces/{province}/market-at",
+    summary="Stan giełdy w okręgu na wskazaną chwilę - z historią wokół niej",
+)
+async def admin_market_at(
+    province: str,
+    at: str = Query("", description="Chwila (ISO). Pusto = teraz."),
+    actor: Actor = Depends(market_actor),
+) -> Dict[str, Any]:
+    """Co wisiało na giełdzie w chwili X, kto był zgłoszony i co działo się obok.
+
+    Liczone z tej samej osi co cykl życia oferty: faza `open` przed terminem to
+    „na giełdzie", po terminie - „po terminie zgłoszeń" (oferta zniknęła z
+    listy, choć wciąż czeka na decyzję). `history` to ostatnie wpisy dziennika
+    przed X, `next` - pierwsze po X, żeby było widać, co stało się potem.
+    """
+    key = _admin_province_key(province, actor)
+    await _expire_late_listing_requests(key)
+    await _note_overdue_offers(key)
+    now = _now()
+    # „+" strefy w niezakodowanym adresie przychodzi jako spacja.
+    raw_at = _s(at).replace(" ", "+")
+    moment = TL.as_utc(raw_at) if raw_at else now
+    if moment is None:
+        raise HTTPException(400, "Chwila w polu at nie jest poprawną datą.")
+    moment = min(moment, now)
+
+    rows = [
+        _row(r)
+        for r in await database.fetch_all(
+            select(match_market_offers)
+            .where(match_market_offers.c.province == key)
+            .where(match_market_offers.c.created_at <= moment)
+            .where(
+                or_(
+                    match_market_offers.c.status.in_(("approval_pending", "open", "applying")),
+                    match_market_offers.c.updated_at >= moment,
+                    match_market_offers.c.decided_at >= moment,
+                )
+            )
+            .order_by(match_market_offers.c.match_at.asc().nulls_last())
+            .limit(400)
+        )
+    ]
+    ids = [int(r["id"]) for r in rows]
+    events_by_offer = await _offer_events(ids, with_dispatch=False)
+    claims_by_offer = await _claims_for(ids)
+
+    live: List[Tuple[Dict[str, Any], Dict[str, Any], List[Dict[str, Any]]]] = []
+    for offer in rows:
+        oid = int(offer["id"])
+        events = events_by_offer.get(oid, [])
+        phases = TL.offer_phases(offer, events, now)
+        intervals = TL.claim_intervals(claims_by_offer.get(oid, []), events, TL.closed_at(phases))
+        snap = TL.market_snapshot_row(offer, phases, intervals, moment)
+        if snap is None:
+            continue
+        live.append((offer, {**snap, "now": TL.offer_outcome(phases)}, events))
+
+    history_rows = [
+        _row(r)
+        for r in await database.fetch_all(
+            select(match_market_events)
+            .where(match_market_events.c.province == key)
+            .where(match_market_events.c.kind != "notification_dispatch")
+            .where(match_market_events.c.created_at <= moment)
+            .order_by(match_market_events.c.created_at.desc(), match_market_events.c.id.desc())
+            .limit(30)
+        )
+    ]
+    next_rows = [
+        _row(r)
+        for r in await database.fetch_all(
+            select(match_market_events)
+            .where(match_market_events.c.province == key)
+            .where(match_market_events.c.kind != "notification_dispatch")
+            .where(match_market_events.c.created_at > moment)
+            .order_by(match_market_events.c.created_at.asc(), match_market_events.c.id.asc())
+            .limit(10)
+        )
+    ]
+
+    ids_people = [_s(o.get("from_judge_id")) for o, _, _ in live]
+    ids_people += [c["judgeId"] for _, snap, _ in live for c in snap["claims"]]
+    ids_people += [_s(e.get("actor_judge_id")) for e in history_rows + next_rows]
+    ids_people += [_s(e.get("subject_judge_id")) for e in history_rows + next_rows]
+    cards = await _judges_by_id(ids_people)
+
+    offer_cache = {int(o["id"]): o for o in rows}
+    extra_ids = {
+        int(e["offer_id"]) for e in history_rows + next_rows
+        if e.get("offer_id") is not None and int(e["offer_id"]) not in offer_cache
+    }
+    if extra_ids:
+        for r in await database.fetch_all(
+            select(
+                match_market_offers.c.id,
+                match_market_offers.c.match_snapshot,
+                match_market_offers.c.match_at,
+            ).where(match_market_offers.c.id.in_(extra_ids))
+        ):
+            data = _row(r)
+            offer_cache[int(data["id"])] = data
+
+    def match_of(e: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        oid = e.get("offer_id")
+        if oid is None or int(oid) not in offer_cache:
+            return None
+        o = offer_cache[int(oid)]
+        return _match_view(state_dict(o.get("match_snapshot")), o.get("match_at"))
+
+    def last_step(events: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        before = [
+            e for e in events
+            if (TL.as_utc(e.get("created_at")) or now) <= moment and not TL.is_backfilled(e)
+        ]
+        if not before:
+            return None
+        e = before[-1]
+        view = _journal_event_view(e, None, cards)
+        return {k: view[k] for k in ("id", "kind", "label", "sentence", "tone", "at")}
+
+    order = {phase: i for i, phase in enumerate(TL.SNAPSHOT_ORDER)}
+    offers_out = []
+    for offer, snap, events in sorted(
+        live,
+        key=lambda item: (
+            order.get(item[1]["phase"], 9),
+            TL.as_utc(item[0].get("match_at")) or now,
+        ),
+    ):
+        now_state = snap["now"]
+        offers_out.append({
+            **_offer_head(offer),
+            "giver": _event_person(offer.get("from_judge_id"), None, cards),
+            "phase": snap["phase"],
+            "phaseLabel": snap["phaseLabel"],
+            "onMarket": snap["onMarket"],
+            "claims": [
+                {
+                    "judge": _event_person(c["judgeId"], None, cards),
+                    "state": c["state"],
+                    "since": _iso(c["since"]),
+                }
+                for c in snap["claims"]
+            ],
+            "claimsEver": snap["claimsEver"],
+            "lastStep": last_step(events),
+            "later": {
+                "phase": now_state["phase"],
+                "label": now_state["label"],
+                "at": _iso(now_state["at"]),
+                "closed": now_state["closed"],
+            },
+        })
+
+    return {
+        "province": key,
+        "at": _iso(moment),
+        "isNow": abs((now - moment).total_seconds()) < 60,
+        "counts": TL.snapshot_counts(
+            [{"phase": o["phase"], "claims": o["claims"]} for o in offers_out]
+        ),
+        "phaseLabels": {p: TL.PHASE_LABELS[p] for p in TL.SNAPSHOT_ORDER},
+        "offers": offers_out,
+        "history": [_journal_event_view(e, match_of(e), cards) for e in history_rows],
+        "next": [_journal_event_view(e, match_of(e), cards) for e in next_rows],
     }
 
 

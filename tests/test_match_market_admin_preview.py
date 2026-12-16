@@ -54,5 +54,6 @@ def test_journal_enriches_events_with_match_snapshot_and_counts_matches():
     provinces = functions["admin_provinces"]
     assert "match_market_offers.c.match_snapshot" in journal
     assert "province_matches.c.state_json" in journal
-    assert "'match':" in journal
+    assert "_journal_event_view(" in journal
+    assert "'match': match" in functions["_journal_event_view"]
     assert "func.distinct(match_market_offers.c.match_id)" in provinces

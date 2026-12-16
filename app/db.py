@@ -5681,17 +5681,60 @@ with engine.connect() as _conn:
     _conn.execute(text("ALTER TABLE shared_matches ADD COLUMN IF NOT EXISTS proel_stem varchar"))
     # Dziennik giełdy powstał później niż sama giełda, więc oferty sprzed jego
     # wprowadzenia nie mają ani jednego wpisu. Dopisujemy je WSTECZ z własnych
-    # stempli czasu wiersza - tyle, ile z nich wynika: wystawienie zawsze, a
-    # rozstrzygnięcie i zapis tam, gdzie stemple istnieją. Sprawca jest znany
-    # tylko przy wystawieniu i decyzji (`from_judge_id`, `decided_by`);
-    # nazwiska nie dorabiamy, bo dziennik ma nie kłamać - panel pokaże numer.
+    # stempli czasu wiersza - tyle, ile z nich wynika. Sprawca jest znany tylko
+    # przy wystawieniu i decyzji (`from_judge_id`, `decided_by`); nazwiska nie
+    # dorabiamy, bo dziennik ma nie kłamać - serwer dociąga je przy odczycie.
     #
-    # Idempotentne przez `NOT EXISTS` na parze (kind, offer_id): drugi start
-    # serwera nie dosypie tych samych wpisów, a wpisy prawdziwe (dopisane już
-    # przez działający moduł) blokują dopisanie zapasowych.
+    # 16.12.2026: pierwsza wersja biegła przy KAŻDYM starcie dla WSZYSTKICH
+    # ofert. Pilna prośba nie ma wpisu `offer_created` (ma `late_offer_requested`),
+    # więc każdy deploy dosypywał jej fałszywe „Wystawił mecz", a oferta
+    # odrzucona, wycofana czy wygasła (ma `decided_at`) dostawała fałszywe
+    # „Zatwierdził wymianę". Odtąd:
+    #   1. usuwamy odtworzone wpisy, których nie powinno być: z czasów, gdy
+    #      dziennik już działał, „Wystawił" przy pilnej prośbie i „Zatwierdził"
+    #      przy ofercie, która nie poszła do zapisu;
+    #   2. odtwarzamy wyłącznie to, co działo się PRZED pierwszym prawdziwym
+    #      wpisem dziennika, i tylko tam, gdzie stan oferty to potwierdza.
+    _journal_backfill_msg = "Wpis odtworzony ze stanu oferty - dziennik zaczął działać później."
+    _journal_start = (
+        "(SELECT MIN(x.created_at) FROM match_market_events x "
+        f"WHERE x.message IS DISTINCT FROM '{_journal_backfill_msg}')"
+    )
+    _conn.execute(
+        text(
+            f"""
+            DELETE FROM match_market_events e
+            WHERE e.message = '{_journal_backfill_msg}'
+              AND (
+                    e.created_at >= {_journal_start}
+                 OR (e.kind = 'offer_created' AND EXISTS (
+                        SELECT 1 FROM match_market_events l
+                        WHERE l.offer_id = e.offer_id AND l.kind = 'late_offer_requested'))
+                 OR (e.kind = 'offer_created' AND EXISTS (
+                        SELECT 1 FROM match_market_offers o
+                        WHERE o.id = e.offer_id
+                          AND o.status IN ('approval_pending', 'approval_rejected')))
+                 OR (e.kind = 'decision_approved' AND EXISTS (
+                        SELECT 1 FROM match_market_offers o
+                        WHERE o.id = e.offer_id
+                          AND o.applied_at IS NULL
+                          AND o.status NOT IN ('done', 'applying')))
+              )
+            """
+        )
+    )
     for kind, stamp_column, extra_where, actor_column in (
-        ("offer_created", "created_at", "", "from_judge_id"),
-        ("decision_approved", "decided_at", "AND o.decided_at IS NOT NULL", "decided_by"),
+        (
+            "offer_created", "created_at",
+            "AND o.status NOT IN ('approval_pending', 'approval_rejected')",
+            "from_judge_id",
+        ),
+        (
+            "decision_approved", "decided_at",
+            "AND o.decided_at IS NOT NULL "
+            "AND (o.applied_at IS NOT NULL OR o.status IN ('done', 'applying'))",
+            "decided_by",
+        ),
         ("zprp_applied", "applied_at", "AND o.applied_at IS NOT NULL", "decided_by"),
     ):
         _conn.execute(
@@ -5703,15 +5746,20 @@ with engine.connect() as _conn:
                 SELECT o.province, o.id, o.match_id, o.match_code, o.slot, '{kind}',
                        o.{actor_column},
                        NULL,
-                       'Wpis odtworzony ze stanu oferty - dziennik zaczął działać później.',
+                       '{_journal_backfill_msg}',
                        '{{"backfilled": true}}',
                        o.{stamp_column}
                 FROM match_market_offers o
                 WHERE o.{stamp_column} IS NOT NULL
                   {extra_where}
+                  AND (
+                      {_journal_start} IS NULL
+                      OR o.{stamp_column} < {_journal_start}
+                  )
                   AND NOT EXISTS (
                       SELECT 1 FROM match_market_events e
-                      WHERE e.offer_id = o.id AND e.kind = '{kind}'
+                      WHERE e.offer_id = o.id
+                        AND e.kind IN ('{kind}', 'late_offer_requested')
                   )
                 """
             )
