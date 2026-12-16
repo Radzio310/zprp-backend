@@ -4,6 +4,7 @@ proxy, błąd i ponowienie, usunięcie, MP4 klipu z kopii, kosz). Atrapy yt-dlp,
 import importlib
 import json
 import os
+import time
 from datetime import datetime, timezone
 
 import pytest
@@ -58,7 +59,7 @@ def test_trwajaca_transmisja_konczy_sie_na_ostatnim_fragmencie():
     assert Y.at_head({"url": base + "119", "fragment_count": 120})
     assert not Y.at_head({"url": base + "118", "fragment_count": 120})
     assert not Y.at_head({"url": base + "5"}) and not Y.at_head({"fragment_count": 3})
-    copy = importlib.import_module("app.mentor_youtube_copy")
+    fetch = importlib.import_module("app.yt_fetch")  # yt-dlp pracuje w osobnym procesie (16.12.2026)
     calls = []
 
     def gen(ctx):
@@ -67,7 +68,7 @@ def test_trwajaca_transmisja_konczy_sie_na_ostatnim_fragmencie():
             yield {"url": f"{base}{n}", "fragment_count": 3 if n < 3 else 6}
 
     info = {"formats": [{"format_id": "137", "fragments": gen}, {"format_id": "140", "fragments": [{"url": "x"}]}]}
-    copy._until_head(info)
+    fetch.until_head(info)
     assert [f["url"][-1] for f in info["formats"][0]["fragments"]({"n": 1})] == ["0", "1", "2"] and calls == [{"n": 1}]
     assert info["formats"][1]["fragments"] == [{"url": "x"}]
 
@@ -460,3 +461,50 @@ def test_usuniecie_na_zawsze_filmu_w_trakcie_kopii_przerywa_ja(d):
 
     up, worked = d.run(go)
     assert up["status"] == "removed" and worked is False
+
+
+def test_pobieranie_w_osobnym_procesie(tmp_path, monkeypatch):
+    """yt-dlp nie może pracować w procesie serwera (GIL dusił pętlę zdarzeń, 16.12.2026): `run_isolated` odpala
+    `python -m app.yt_fetch`, przekłada postęp i wynik z protokołu `@@yt`, a anulowanie kończy proces."""
+    import sys as _sys
+
+    from app import yt_fetch
+
+    child = tmp_path / "child.py"
+    child.write_text(
+        "import json, sys, time, os\n"
+        "job = json.loads(sys.stdin.readline())\n"
+        "print('szum yt-dlp', flush=True)\n"
+        "print('@@yt ' + json.dumps({'t': 'live', 'phase': 'downloading', 'fraction': 0.5, 'extra': {'speed_bps': 7}}), flush=True)\n"
+        "if job['url'] == 'slow':\n    time.sleep(30)\n"
+        "if job['url'] == 'bad':\n    print('@@yt ' + json.dumps({'t': 'error', 'code': 'PRIVATE', 'message': 'Prywatny'}), flush=True); sys.exit(0)\n"
+        "if job['url'] == 'crash':\n    sys.exit(3)\n"
+        "p = os.path.join(job['folder'], 'source.mp4'); open(p, 'wb').write(b'x')\n"
+        "print('@@yt ' + json.dumps({'t': 'done', 'path': p, 'title': 'Mecz'}), flush=True)\n")
+    real_popen = yt_fetch.subprocess.Popen
+    seen = []
+
+    def popen(args, **kw):
+        seen.append(args)
+        return real_popen([_sys.executable, str(child)], **{k: v for k, v in kw.items() if k != "cwd"})
+
+    monkeypatch.setattr(yt_fetch.subprocess, "Popen", popen)
+    live = []
+    on_live = lambda phase, fraction, extra: live.append((phase, fraction, extra))  # noqa: E731
+    ok = yt_fetch.run_isolated("good", str(tmp_path), None, None, on_live=on_live, cancelled=lambda: False)
+    assert ok == {"path": str(tmp_path / "source.mp4"), "info": {"title": "Mecz"}}
+    assert live == [("downloading", 0.5, {"speed_bps": 7})] and seen[0][1:] == ["-m", "app.yt_fetch"]
+    for url, code in (("bad", "PRIVATE"), ("crash", "FAILED")):
+        with pytest.raises(Y.CopyError) as err:
+            yt_fetch.run_isolated(url, str(tmp_path), None, None, on_live=on_live, cancelled=lambda: False)
+        assert err.value.code == code
+    t0 = time.monotonic()
+    flag = {"n": 0}
+
+    def cancelled():
+        flag["n"] += 1
+        return flag["n"] > 2
+
+    with pytest.raises(Y.CopyError) as err:
+        yt_fetch.run_isolated("slow", str(tmp_path), None, None, on_live=on_live, cancelled=cancelled)
+    assert err.value.code == "CANCELLED" and time.monotonic() - t0 < 15

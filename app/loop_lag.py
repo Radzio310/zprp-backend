@@ -71,6 +71,19 @@ def _stack_of_main(depth: int = 6) -> tuple[str, ...]:
     return tuple(own[:depth])
 
 
+def _app_frames_of_main(depth: int = 4) -> tuple[str, ...]:
+    """Najgłębsze ramki NASZEGO kodu (app/, main.py) - który moduł i linia zleciły ciężką pracę bibliotece."""
+    frame = sys._current_frames().get(_state["main_ident"])
+    out: list[str] = []
+    while frame is not None and len(out) < depth:
+        code = frame.f_code
+        name = _short(code.co_filename)
+        if name.startswith("app/") or name == "main.py":
+            out.append(f"{name}:{frame.f_lineno} {getattr(code, 'co_qualname', code.co_name)}")
+        frame = frame.f_back
+    return tuple(out)
+
+
 def _current_task_name() -> str:
     """Zadanie, którego korutyna właśnie działa (cr_running); z wątku-strażnika."""
     loop = _state["loop"]
@@ -93,9 +106,11 @@ def _watchdog() -> None:
         ep = _state["episode"]
         if stale_ms - TICK * 1000.0 >= SAMPLE_AFTER_MS:
             if ep is None:
-                ep = _state["episode"] = {"stacks": collections.Counter(), "tasks": collections.Counter()}
+                ep = _state["episode"] = {"stacks": collections.Counter(), "tasks": collections.Counter(),
+                                          "app": collections.Counter(), "inflight": _inflight_routes()}
             ep["stacks"][_stack_of_main()] += 1
             ep["tasks"][_current_task_name()] += 1
+            ep["app"][_app_frames_of_main()] += 1
 
 
 async def _ticker() -> None:
@@ -121,6 +136,8 @@ async def _ticker() -> None:
                 "lag_ms": round(lag_ms),
                 "task": task,
                 "stack": list(top_stack),
+                "app": list(ep["app"].most_common(1)[0][0]) if ep and ep.get("app") else [],
+                "inflight": ep.get("inflight", []) if ep else [],
             }
             _spikes.append(spike)
             log.warning("[loop_lag] pętla spóźniona o %d ms, zadanie=%s, stos=%s", round(lag_ms), task, " < ".join(top_stack[:3]))
@@ -186,20 +203,81 @@ def report() -> dict[str, Any]:
         "max_ms": round(max(values), 1) if values else 0.0,
         "over_200ms": sum(1 for v in values if v >= WARN_MS),
         "current_lag_ms": round(_state["recent_lag_ms"], 1),
+        "routes": route_report(),
         "spikes": list(reversed(_spikes)),
     }
 
 
+# ─── Czas tras (od 16.12.2026): które endpointy zjadają czas serwera ────────
+# Tylko szablon trasy (np. `GET /mentor-panel/pairs/{pair_id}/threads`), bez parametrów, treści i tożsamości.
+
+ROUTE_WINDOW_S = 15 * 60
+_routes: dict[str, list[float]] = {}  # szablon -> [liczba, suma_s, max_s, wolne(>1s)]
+_routes_since = time.monotonic()
+_inflight: dict[int, tuple[dict, float]] = {}
+
+
+def _route_name(scope: dict) -> str:
+    route = scope.get("route")
+    path = getattr(route, "path", None) or getattr(route, "path_format", None)
+    return f"{scope.get('method', '?')} {path}" if path else f"{scope.get('method', '?')} (bez trasy)"
+
+
+def _inflight_routes(limit: int = 6) -> list[dict[str, Any]]:
+    now = time.monotonic()
+    try:
+        items = sorted(list(_inflight.values()), key=lambda v: v[1])[:limit]
+    except Exception:  # noqa: BLE001 - słownik zmieniany z pętli; strażnik tylko czyta
+        return []
+    return [{"route": _route_name(scope), "age_ms": round((now - t0) * 1000)} for scope, t0 in items]
+
+
+def record_route(name: str, seconds: float) -> None:
+    global _routes_since
+    now = time.monotonic()
+    if now - _routes_since > ROUTE_WINDOW_S:
+        _routes.clear()
+        _routes_since = now
+    row = _routes.setdefault(name, [0, 0.0, 0.0, 0])
+    row[0] += 1
+    row[1] += seconds
+    row[2] = max(row[2], seconds)
+    if seconds >= 1.0:
+        row[3] += 1
+
+
+def route_report(limit: int = 25) -> dict[str, Any]:
+    rows = sorted(_routes.items(), key=lambda kv: kv[1][1], reverse=True)[:limit]
+    return {
+        "window_s": round(time.monotonic() - _routes_since),
+        "inflight": len(_inflight),
+        "top_by_total": [{"route": k, "count": int(v[0]), "total_s": round(v[1], 1), "avg_ms": round(v[1] / v[0] * 1000),
+                          "max_ms": round(v[2] * 1000), "over_1s": int(v[3])} for k, v in rows],
+    }
+
+
 class RequestNoteMiddleware:
-    """Czysty ASGI: zapisuje tylko czas ostatniego żądania HTTP (do ``busy()``)."""
+    """Czysty ASGI: czas ostatniego żądania (do ``busy()``) i czas trasy (``route_report``)."""
 
     def __init__(self, app) -> None:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") == "http":
-            _state["last_request"] = time.monotonic()
-        await self.app(scope, receive, send)
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        t0 = time.monotonic()
+        _state["last_request"] = t0
+        key = id(scope)
+        _inflight[key] = (scope, t0)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _inflight.pop(key, None)
+            try:
+                record_route(_route_name(scope), time.monotonic() - t0)
+            except Exception:  # noqa: BLE001 - pomiar nigdy nie psuje żądania
+                pass
 
 
 def make_router():

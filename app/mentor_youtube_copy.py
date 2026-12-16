@@ -37,7 +37,7 @@ import shutil
 import subprocess
 import time
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -375,137 +375,21 @@ async def drop_mirror(video: Optional[Dict[str, Any]], upload: Optional[Dict[str
 # ─── Worker ─────────────────────────────────────────────────────────────────
 
 
-def _js_runtimes() -> Optional[Dict[str, Dict[str, str]]]:
-    """yt-dlp potrzebuje silnika JS do podpisów YouTube: deno z paczki PyPI (`yt-dlp[deno]`), inaczej domyślne szukanie w PATH."""
-    try:
-        import deno  # type: ignore
-
-        path = deno.find_deno_bin()
-        if path and os.path.exists(path):
-            return {"deno": {"path": path}}
-    except Exception:  # noqa: BLE001
-        pass
-    return None
-
-
 def _download(upload_id: str, url: str, folder: str, proxy: Optional[str], cookiefile: Optional[str]) -> Dict[str, Any]:
-    """Pobiera film (1080p) do `folder`, w wątku. Zwraca {path, info}. Błędy jako `Y.CopyError`."""
-    import yt_dlp  # type: ignore
-    from yt_dlp.utils import DownloadCancelled, DownloadError  # type: ignore
+    """Pobiera film (1080p) do `folder` w OSOBNYM procesie (`app/yt_fetch.py`; yt-dlp w wątku serwera trzymał GIL
+    i spowalniał wszystkie żądania, 16.12.2026). Woła się przez `asyncio.to_thread`. Zwraca {path, info:{title}};
+    błędy jako `Y.CopyError`. Anulowanie (`_cancelled`) kończy proces pobierania."""
+    from app import yt_fetch
 
-    parts: Dict[str, Any] = {}
-    expected: List[Any] = []
-    via = bool(proxy)
-
-    def hook(d: Dict[str, Any]) -> None:
-        if upload_id in _cancelled:
-            raise DownloadCancelled("cancelled")
-        fid = R.s((d.get("info_dict") or {}).get("format_id")) or R.s(d.get("filename"))
-        got = float(d.get("downloaded_bytes") or 0)
-        total = float(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
-        parts[fid] = (got, total)
-        fraction = Y.download_fraction(parts, expected)
-        whole = sum(size for _fid, size in expected) or sum(t for _g, t in parts.values()) or None
-        done = sum(g for g, _t in parts.values())
-        speed = d.get("speed")
-        eta = d.get("eta")
-        if fraction is not None and speed and whole:
-            eta = max(0, int((whole - done) / max(1.0, float(speed))))
-        _set_live(upload_id, "downloading", fraction, speed_bps=int(speed) if speed else None, eta_s=int(eta) if eta is not None else None,
-                  downloaded_bytes=int(done), total_bytes=int(whole) if whole else None, via_proxy=via)
-
-    def post_hook(d: Dict[str, Any]) -> None:
-        if d.get("status") == "started" and d.get("postprocessor") in ("Merger", "FFmpegMerger", "MoveFiles"):
-            _set_live(upload_id, "finishing", 0.0, speed_bps=None, eta_s=None, via_proxy=via)
-
-    opts: Dict[str, Any] = {
-        "format": Y.FORMAT, "merge_output_format": "mp4", "outtmpl": os.path.join(folder, "source.%(ext)s"),
-        "noplaylist": True, "quiet": True, "no_warnings": True, "noprogress": True, "logger": _YtLogger(),
-        "progress_hooks": [hook], "postprocessor_hooks": [post_hook], "concurrent_fragment_downloads": 4,
-        "retries": 5, "fragment_retries": 10, "socket_timeout": 30, "continuedl": False, "overwrites": True,
-        "cachedir": os.path.join(folder, ".cache"),
-        # 28.11.2026: trwająca transmisja kopiuje się od początku do teraz (`_until_head`), nie od chwili pobrania.
-        "live_from_start": True,
-    }
-    if proxy:
-        opts["proxy"] = proxy
-    if cookiefile:
-        opts["cookiefile"] = cookiefile
-    runtimes = _js_runtimes()
-    if runtimes:
-        opts["js_runtimes"] = runtimes
-    _set_live(upload_id, "connecting", 0.0, via_proxy=via)
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        try:
-            info = ydl.extract_info(url, download=False)
-        except DownloadCancelled as exc:
-            raise Y.CopyError("CANCELLED", Y.MESSAGES["CANCELLED"]) from exc
-        except DownloadError as exc:
-            raise Y.CopyError(*Y.classify(exc, via_proxy=via)) from exc
-        if upload_id in _cancelled:
-            raise Y.CopyError("CANCELLED", Y.MESSAGES["CANCELLED"])
-        Y.check_info(info, time.time())
-        if Y.is_live(info):
-            _until_head(info)
-        expected.extend((R.s(f.get("format_id")), float(f.get("filesize") or f.get("filesize_approx") or 0))
-                        for f in Y.chosen_formats(info))
-        _set_live(upload_id, "downloading", 0.0, total_bytes=Y.expected_bytes(info) or None, via_proxy=via)
-        try:
-            done = ydl.process_ie_result(info, download=True)
-        except DownloadCancelled as exc:
-            raise Y.CopyError("CANCELLED", Y.MESSAGES["CANCELLED"]) from exc
-        except DownloadError as exc:
-            if upload_id in _cancelled:
-                raise Y.CopyError("CANCELLED", Y.MESSAGES["CANCELLED"]) from exc
-            raise Y.CopyError(*Y.classify(exc, via_proxy=via)) from exc
-    path = _result_path(done or info, folder)
-    if not path:
-        raise Y.CopyError("FAILED", Y.MESSAGES["FAILED"])
-    return {"path": path, "info": info}
+    return yt_fetch.run_isolated(url, folder, proxy, cookiefile, label=upload_id,
+                                 on_live=lambda phase, fraction, extra: _set_live(upload_id, phase, fraction, **extra),
+                                 cancelled=lambda: upload_id in _cancelled)
 
 
 def _until_head(info: Dict[str, Any]) -> None:
-    """Trwająca transmisja: fragmenty od początku do tego, który YouTube ma teraz, i koniec (bez czekania, aż
-    transmisja się skończy). yt-dlp z `live_from_start` daje generator fragmentów odświeżany do końca transmisji."""
+    from app import yt_fetch
 
-    def cut(gen: Any) -> Any:
-        def run(ctx: Any) -> Any:
-            for fragment in gen(ctx):
-                yield fragment
-                if Y.at_head(fragment):
-                    return
-
-        return run
-
-    for fmt in info.get("formats") or []:
-        if callable(fmt.get("fragments")):
-            fmt["fragments"] = cut(fmt["fragments"])
-
-
-class _YtLogger:
-    """yt-dlp pisze do naszego logu (ostrzeżenia i błędy), bez wypluwania postępu na stdout."""
-
-    def debug(self, msg: str) -> None:
-        pass
-
-    def info(self, msg: str) -> None:
-        pass
-
-    def warning(self, msg: str) -> None:
-        logger.info("yt-dlp: %s", msg)
-
-    def error(self, msg: str) -> None:
-        logger.warning("yt-dlp: %s", msg)
-
-
-def _result_path(info: Dict[str, Any], folder: str) -> Optional[str]:
-    for item in info.get("requested_downloads") or []:
-        path = item.get("filepath") or item.get("_filename")
-        if path and os.path.exists(path):
-            return path
-    found = [os.path.join(folder, n) for n in os.listdir(folder) if n.startswith("source.") and not n.endswith((".part", ".ytdl"))]
-    found = [p for p in found if os.path.isfile(p)]
-    return max(found, key=os.path.getsize) if found else None
+    yt_fetch.until_head(info)
 
 
 def _codecs(path: str) -> Dict[str, Any]:
