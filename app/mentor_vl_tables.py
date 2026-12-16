@@ -197,4 +197,34 @@ def define_tables(metadata):
     )
     Index("ix_mentor_nudges_pair_created", nudges.c.pair_id, nudges.c.created_at)
     Index("ix_mentor_nudges_from_created", nudges.c.from_id, nudges.c.created_at)
-    return (shares, cache, activity, user_stats, klip, answers, lessons, klip_preview, klip_thumbs, nudges)
+
+    # Dyskusje Wideoteki (16.12.2026). Rozmowa o klipie to wątek pary (`mentor_threads.target_kind = "vl"`,
+    # `target_id` = id klipu); tu trzymamy tylko tematy (kategorie pary) nadane klipowi w tej parze.
+    pair_clips = Table(
+        "mentor_vl_pair_clips",
+        metadata,
+        Column("pair_id", String, nullable=False),
+        Column("clip_id", Integer, nullable=False),
+        Column("clip_code", String, nullable=True),
+        #: JSON: lista id kategorii pary (jak przy klipach z nagrań meczów).
+        Column("category_ids", Text, nullable=False, server_default="[]"),
+        Column("updated_by", String, nullable=True),
+        Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+        PrimaryKeyConstraint("pair_id", "clip_id", name="pk_mentor_vl_pair_clips"),
+    )
+
+    # Osobisty znacznik „Do weryfikacji” (nie zgadzam się z wykładnią / do sprawdzenia). Właściciel ustawia go
+    # w każdej Wideotece; para i jej mentorzy widzą, kto oznaczył klip.
+    flags = Table(
+        "mentor_vl_flags",
+        metadata,
+        Column("judge_id", String, nullable=False),
+        Column("clip_id", Integer, nullable=False),
+        Column("clip_code", String, nullable=True),
+        Column("note", Text, nullable=True),
+        Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+        Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+        PrimaryKeyConstraint("judge_id", "clip_id", name="pk_mentor_vl_flags"),
+    )
+    Index("ix_mentor_vl_flags_clip", flags.c.clip_id)
+    return (shares, cache, activity, user_stats, klip, answers, lessons, klip_preview, klip_thumbs, nudges, pair_clips, flags)

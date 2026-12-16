@@ -3,7 +3,7 @@
 Wideoteka czyta i zapisuje przez connector sesją konta Bastionu PRAWDZIWEGO użytkownika (`base_actor`, nigdy `act_as`):
 zawsze osobistym połączeniem (także admin; domyślne nigdy nie odpowiada, 06.12.2026) - wyniki
 i lista „Do rozwiązania” są per konto, a odpowiedź jest jednorazowa. Błędy Bastionu nigdy nie są 401.
-Polecenia klipów parze (`mentor_vl_shares`) trzymają tylko id i kod klipu; każdy rozwiązuje go swoim kontem.
+Dyskusje klipów w parze (dawne „Poleć parze”) żyją w `app/mentor_vl_discuss.py`; każdy rozwiązuje klip swoim kontem.
 """
 
 from __future__ import annotations
@@ -33,13 +33,12 @@ from app import mentor_bastion_rules as BR
 from app import mentor_panel_core as C
 from app import mentor_panel_rules as R
 from app import mentor_vl_rules as VR
-from app.db import mentor_vl_activity, mentor_vl_clip_cache, mentor_vl_shares, mentor_vl_user_stats
+from app.db import mentor_vl_activity, mentor_vl_clip_cache, mentor_vl_user_stats
 from app.mentor_panel_auth import bastion_actor as base_actor, mentor_actor
 
 logger = logging.getLogger("app.mentor_vl")
 router = APIRouter(prefix="/mentor-panel", tags=["Mentor Wideoteka"])
 Actor = C.MentorActor
-SH = mentor_vl_shares
 VC = mentor_vl_clip_cache
 VA = mentor_vl_activity
 VS = mentor_vl_user_stats
@@ -371,22 +370,20 @@ async def vl_frame(p: str, s: str, j: str, e: int, sig: str):
     return Response(content=data, media_type=ctype, headers={"Cache-Control": "private, max-age=3600"})
 
 
-# ─── Polecenia klipów parze ─────────────────────────────────────────────────
-
-
-def _share_out(row: Dict[str, Any], ctx: Dict[str, Any], actor: Actor) -> Dict[str, Any]:
-    return {"id": row["id"], "clip_id": int(row["clip_id"]), "clip_code": row["clip_code"], "note": row.get("note"),
-            "shared_by": row["shared_by"], "created_at": MB._iso(row.get("created_at")),
-            "can_delete": bool(actor.is_admin or R.s(row.get("shared_by")) == actor.judge_id or C.may(ctx, "edit"))}
+# ─── Dawne „Poleć parze” = dyskusje (16.12.2026) ────────────────────────────
+# Starsze klienty wołają nadal `/pairs/{id}/video-library/shares`. Polecenie to teraz dyskusja klipu
+# (`app/mentor_vl_discuss.py`): POST dopisuje/zakłada dyskusję, GET mapuje dyskusje na kształt polecenia,
+# DELETE usuwa dyskusję (autor albo mentor z prawem edycji).
 
 
 @router.get("/pairs/{pair_id}/video-library/shares")
 async def list_shares(pair_id: str, actor: Actor = Depends(mentor_actor)):
-    """Klipy Wideoteki polecone parze (najnowsze najpierw): `{shares: [{id, clip_id, clip_code, note, shared_by,
-    created_at, can_delete}]}`. Rozwiązanie otwiera klip we własnej Wideotece patrzącego."""
+    """Dyskusje Wideoteki pary w kształcie dawnych poleceń: `{shares: [{id, clip_id, clip_code, note, shared_by,
+    created_at, can_delete}]}` (`id` = id wątku dyskusji)."""
+    from app import mentor_vl_discuss as VD
+
     ctx = await C.pair_context(pair_id, actor)
-    rows = await C.rows(select(SH).where(SH.c.pair_id == ctx["pair_id"]).order_by(SH.c.created_at.desc()).limit(200))
-    return {"shares": [_share_out(r, ctx, actor) for r in rows]}
+    return {"shares": await VD.shares_for(ctx, actor)}
 
 
 class ShareBody(BaseModel):
@@ -397,39 +394,39 @@ class ShareBody(BaseModel):
 
 @router.post("/pairs/{pair_id}/video-library/shares")
 async def create_share(pair_id: str, body: ShareBody, actor: Actor = Depends(mentor_actor)):
-    """Polecenie klipu parze (uprawnienie `create`); ten sam klip drugi raz = istniejące polecenie (`created: false`)."""
-    ctx = await C.pair_context(pair_id, actor, action="create")
-    C.check(ctx, "create")
-    found = await C.one(select(SH).where(SH.c.pair_id == ctx["pair_id"], SH.c.clip_id == body.clip_id))
-    if found:
-        return {"share": _share_out(found, ctx, actor), "created": False}
-    note = (body.note or "").strip() or None
-    row = {"id": R.new_id(), "pair_id": ctx["pair_id"], "clip_id": body.clip_id, "clip_code": body.clip_code.strip(),
-           "note": note, "shared_by": actor.judge_id, "acted_by": actor.acted_by, "created_at": C.now()}
-    await C.database.execute(SH.insert().values(**row))
-    await C.touch(ctx, actor.judge_id, "vl_share", "video_library", None, {"clip_id": body.clip_id, "code": row["clip_code"]})
-    try:
-        from app import mentor_panel_notify as N
+    """Zgodność: zakłada dyskusję klipu (notatka = pierwsza wiadomość); istniejąca dyskusja = `created: false`
+    (notatka, jeśli jest, trafia do niej jako kolejna wiadomość)."""
+    from app import mentor_vl_discuss as VD
+    from app import mentor_vl_discuss_rules as DR
 
-        await N.notify(ctx, actor.judge_id, "Wideoteka: klip do rozwiązania",
-                       f"Polecono parze klip {row['clip_code']}" + (f": {note[:80]}" if note else "."),
-                       target="video_library", tag=f"mentor-vl-{ctx['pair_id']}",
-                       extra={"vlClipId": str(body.clip_id)})
-    except Exception:  # noqa: BLE001
-        logger.warning("wideoteka: powiadomienie o poleceniu nieudane", exc_info=True)
-    return {"share": _share_out(row, ctx, actor), "created": True}
+    ctx = await VD.space(pair_id, actor, write=True)
+    await VD.migrate_shares(ctx)
+    code = DR.clean_code(body.clip_code)
+    note = (body.note or "").strip() or None
+    thread = await VD._thread(ctx["pair_id"], body.clip_id)
+    created = thread is None
+    if created or note:
+        thread, _ = await VD.start_or_reply(ctx, actor, body.clip_id, code, DR.share_text(code, note))
+    shares = {s["id"]: s for s in await VD.shares_for(ctx, actor)}
+    return {"share": shares.get(thread["id"]), "created": created}
 
 
 @router.delete("/pairs/{pair_id}/video-library/shares/{share_id}")
 async def delete_share(pair_id: str, share_id: str, actor: Actor = Depends(mentor_actor)):
+    from app import mentor_vl_discuss as VD
+    from app import mentor_vl_discuss_rules as DR
+    from app.db import mentor_comments, mentor_threads
+
     ctx = await C.pair_context(pair_id, actor, action="create")
-    row = await C.one(select(SH).where(SH.c.id == share_id, SH.c.pair_id == ctx["pair_id"]))
+    row = await C.one(select(mentor_threads).where(mentor_threads.c.id == share_id, mentor_threads.c.pair_id == ctx["pair_id"],
+                                                   mentor_threads.c.target_kind == DR.KIND))
     if not row:
-        raise C.err(404, "NOT_FOUND", "Nie ma takiego polecenia.")
-    if not _share_out(row, ctx, actor)["can_delete"]:
-        raise C.err(403, "FORBIDDEN", "Polecenie może usunąć tylko jego autor albo mentor pary.")
-    await C.database.execute(delete(SH).where(SH.c.id == share_id))
-    await C.touch(ctx, actor.judge_id, "vl_unshare", "video_library", None, {"clip_id": int(row["clip_id"])})
+        raise C.err(404, "NOT_FOUND", "Nie ma takiej dyskusji.")
+    if not VD.share_shape(row, None, ctx, actor)["can_delete"]:
+        raise C.err(403, "FORBIDDEN", "Dyskusję może usunąć tylko jej autor albo mentor pary.")
+    await C.database.execute(delete(mentor_comments).where(mentor_comments.c.thread_id == share_id))
+    await C.database.execute(delete(mentor_threads).where(mentor_threads.c.id == share_id))
+    await C.touch(ctx, actor.judge_id, "vl_discussion_deleted", "video_library", None, {"clip_id": int(row["target_id"])})
     return {"ok": True}
 
 

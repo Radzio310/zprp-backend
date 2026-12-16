@@ -1088,6 +1088,10 @@ async def _notify_comment(ctx: Dict[str, Any], actor: Actor, thread: Dict[str, A
         # Zrzut klatki: web otwiera Bibliotekę ze zrzutem i wątkiem, aplikacja - zrzut (`shotId`).
         link = f"{C.WEB_BASE}/{ctx['pair_id']}/klipy?zrzut={thread['target_id']}&watek={thread['id']}"
         extra["shotId"] = R.s(thread["target_id"])
+    elif thread.get("target_kind") == "vl":
+        # Dyskusja klipu Wideoteki: web otwiera Wideotekę z dyskusją, aplikacja - klip (`vlClipId`). Bez treści w push.
+        link = f"{C.WEB_BASE}/{ctx['pair_id']}/wideoteka?klip={thread['target_id']}&dyskusja=1"
+        extra.update(vlClipId=R.s(thread["target_id"]), vlDiscussion="1")
     else:
         link = f"{C.WEB_BASE}/{ctx['pair_id']}" + (f"/mecz/{thread['match_id']}" if thread.get("match_id") else "")
     mentioned = {m for m in mentions if m != me}
@@ -1101,6 +1105,8 @@ async def _notify_comment(ctx: Dict[str, Any], actor: Actor, thread: Dict[str, A
         seen = R.aware(reads.get(judge_id))
         unread = [c for c in comments if c["author_id"] != judge_id and (seen is None or (R.aware(c.get("created_at")) or seen) > seen)]
         text = digest_body(unread, names) if unread else (body if len(body) <= 120 else body[:117] + "...")
+        if thread.get("target_kind") == "vl":
+            text = f"{actor.display_name} pisze w dyskusji klipu."
         if judge_id in mentioned:
             title = f"{actor.display_name} wspomina o Tobie"
         elif new:

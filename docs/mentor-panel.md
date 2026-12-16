@@ -1037,10 +1037,8 @@ tabela `mentor_vl_shares` (`app/mentor_vl_tables.py`), connector `bastion_connec
 - Klatki: `src` klatki z portalu to podpisany adres BAZY `GET /bastion/video-library/frame?p&s&j&e&sig` (HMAC tokenem connectora,
   ścieżka + konto + termin 1 h; bez nagłówka autoryzacji, bo to `<img>`); https spoza portalu zostaje bez zmian.
 - Błędy: 404 `VL_NOT_FOUND` („Tego klipu nie ma w Twojej Wideotece.”), 403 `BASTION_RESOURCE_FORBIDDEN`, 429, 503 jak w §8.
-- **Polecenia parze**: `GET /pairs/{p}/video-library/shares` -> `{shares:[{id, clip_id, clip_code, note, shared_by, created_at,
-  can_delete}]}`; `POST /pairs/{p}/video-library/shares {clip_id, clip_code, note?}` (uprawnienie `create`, ten sam klip drugi
-  raz = `created:false`, push do pary `target=video_library`, `vlClipId`); `DELETE .../shares/{id}` (autor, mentor, admin).
-  Polecenie trzyma tylko id i kod; każdy otwiera klip we własnej Wideotece i rozwiązuje swoim kontem.
+- **Polecenia parze** (do 16.12.2026; teraz zgodność starszych klientów, zob. §21): `GET/POST/DELETE
+  /pairs/{p}/video-library/shares` działają na dyskusjach klipów (`id` = id wątku dyskusji).
 
 ### 19a. Wideoteka 2.0 (Handball Bastion, 06.12.2026)
 
@@ -1135,3 +1133,37 @@ Zawsze OSOBISTE konto prawdziwego użytkownika (także admin); connector odmawia
 - `POST /pairs/{p}/nudge` `{to, area, text, key}` -> `{nudge, created, recent}`. Uprawnienie `create`, adresat = sedzia
   pary, 160 znakow, raz na 10 min tej osobie w dziale, 12 na dobe; ten sam `key` = to samo szturchniecie bez pusha.
   Push `target=video_library`, `dzial=wideoteka|klipoteka`, `nudge=1`. Tabela `mentor_nudges`.
+
+
+## 21. Dyskusje Wideoteki i „Do weryfikacji” (16.12.2026)
+
+Zastępują „Poleć klip parze”. Kod: `app/mentor_vl_discuss.py` (+ `_rules.py`), tabele `mentor_vl_pair_clips`,
+`mentor_vl_flags` (`app/mentor_vl_tables.py`). Trasy pod `/mentor-panel/bastion/video-library/*` z prawdziwym
+użytkownikiem (`bastion_actor`): panel (web, aplikacja), ogólny ekran Handball Bastion i sesja komputera.
+
+- **Dyskusja** = jeden wątek pary na klip: `mentor_threads.target_kind = "vl"`, `target_id` = id klipu, tytuł
+  `Wideoteka · KOD`, kod w `event_json.clip_code`. Liczy się do nieprzeczytanych pary i widać ją w `GET /pairs/{p}/threads`
+  (klient otwiera ją w Wideotece). Pisać mogą sędziowie pary i aktywni mentorzy (`create`), czytać - każdy z dostępem do
+  panelu pary. Zwykły sędzia bez pary nie ma przestrzeni.
+- `GET .../marks?pair_id=` -> `{me, spaces:[{pair_id, label, role, can_discuss, people:[{judge_id, name, role}],
+  categories}], clips:[{clip_id, clip_code, discussions:[{pair_id, thread_id, count, unread, last_at, status, started_by}],
+  categories:[{pair_id, category_ids}], flags:[{judge_id, name, mine, note, pair_ids, created_at}], solved_by_me,
+  flagged_by_me}]}`. Bez `pair_id` - wszystkie moje pary (ogólny ekran); z `pair_id` - ta para (panel). Kafle i filtry
+  „Z dyskusją” / „Do weryfikacji”.
+- `GET .../discussions/{pair}/{clip}?mark_read=true` -> `{pair_id, clip_id, clip_code, question, thread|null (kształt
+  wątku pary z comments), category_ids, flags, solved_by_me, can_discuss, refs:[{code, clip_id, question}]}`.
+  `refs` = odwołania `#KOD` z treści, rozwiązane przez pamięć podręczną Wideoteki.
+- `POST .../discussions/{pair}/{clip}/comments {clip_code, body, mentions}` -> jak GET + `created`. Pierwsza wiadomość
+  zakłada dyskusję. Push do pary i mentorów (bez wyciszonych) BEZ treści (może zdradzić rozwiązanie):
+  `target=video_library`, `vlClipId`, `vlDiscussion=1`, `thread_id`; link web `/mentor/{p}/wideoteka?klip={id}&dyskusja=1`.
+  Odpowiedź z ogólnej trasy `/threads/{id}/comments` daje ten sam link i treść bez wiadomości.
+- `PUT .../discussions/{pair}/{clip}/categories {clip_code, category_ids}` -> `{category_ids}`: tematy klipu z kategorii
+  pary (bez archiwalnych i dawnych ocen), najwyżej 8.
+- `PUT .../clips/{clip}/flag {flagged, clip_code, note?}` -> `{clip_id, flagged, note}`: osobisty znacznik „Do
+  weryfikacji” (każdy sędzia); para i mentorzy widzą, kto oznaczył (i `note` = dlaczego).
+- `PATCH/DELETE .../comments/{id}` - edycja i usunięcie własnej wiadomości (mentor z prawem edycji też usuwa); usunięcie
+  ostatniej kasuje dyskusję (`thread_removed`).
+- **Zakrycie do rozwiązania** robi klient: treść dyskusji rozmyta, dopóki `solved_by_me` = false (dziennik rozwiązań albo
+  zapisane odpowiedzi), z przyciskami „Rozwiąż klip” i „Pokaż mimo to”.
+- **Przeniesienie poleceń**: przy pierwszym odczycie pary każde `mentor_vl_shares` staje się dyskusją (notatka albo
+  „Klip #KOD do wspólnego omówienia.” = pierwsza wiadomość autora z datą polecenia), wiersz polecenia znika.
