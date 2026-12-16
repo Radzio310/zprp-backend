@@ -117,7 +117,6 @@ from app.match_market_rules import (
     crew_is_fresh,
     crew_judge_ids,
     crew_label,
-    deadline_for,
     is_managed_by_province,
     league_level,
     live_check_order,
@@ -2167,9 +2166,9 @@ async def _note_overdue_offers(province: str) -> None:
                     offer=offer,
                     subject_id=_s(offer.get("from_judge_id")),
                     message=(
-                        f"Zniknął z giełdy. Zgłoszenia: {len(waiting)} - czeka na decyzję obsadowego."
+                        f"Koniec przyjmowania zgłoszeń. Zgłoszenia: {len(waiting)} - czeka na decyzję obsadowego."
                         if waiting
-                        else "Zniknął z giełdy bez zgłoszeń - czeka na wycofanie albo decyzję."
+                        else "Koniec przyjmowania zgłoszeń - nikt się nie zgłosił."
                     ),
                     payload={
                         "deadlineAt": _iso(offer.get("deadline_at")),
@@ -2340,7 +2339,8 @@ async def list_offers(
         # Cudze mecze, które wciąż zbierają zgłoszenia.
         #
         # Po terminie oferta ZNIKA z giełdy, choć w bazie zostaje otwarta (stan
-        # `expired` nie ma dziś kto ustawić). Wcześniej wisiała z podpisem
+        # `expired` nie ma dziś kto ustawić). Termin = godzina meczu (od
+        # 16.12.2026; wcześniej próg oddania przed meczem). Wcześniej wisiała z podpisem
         # „Czeka na chętnych" i bez przycisku - `canClaim` po stronie aplikacji
         # odcinał zgłoszenie po terminie, więc kafel był ślepy. Właściciel widzi
         # ją dalej w „Moich", z podpisem o terminie.
@@ -2644,11 +2644,11 @@ async def create_offer(
             from_judge_id=actor.judge_id,
             reason=_s(req.reason) or None,
             status=initial_status,
-            deadline_at=(
-                data.get("match_at")
-                if initial_status == "approval_pending"
-                else deadline_for(data.get("match_at"), cfg["offer_deadline_hours"])
-            ),
+            # Zgłoszenia przyjmujemy do pierwszego gwizdka (decyzja właściciela,
+            # 16.12.2026). Próg `offer_deadline_hours` mówi tylko, do kiedy mecz
+            # wystawia się zwyczajnie, a od kiedy potrzebna jest zgoda obsadowego;
+            # nie zdejmuje oferty z giełdy przed meczem.
+            deadline_at=data.get("match_at"),
             match_at=data.get("match_at"),
             match_snapshot=state,
         )

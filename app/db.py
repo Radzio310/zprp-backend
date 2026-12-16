@@ -5764,6 +5764,22 @@ with engine.connect() as _conn:
                 """
             )
         )
+    # Giełda meczów: zgłoszenia do pierwszego gwizdka (16.12.2026). Oferty
+    # wystawione wcześniej miały termin `próg oddania` przed meczem i znikały z
+    # giełdy na dwa dni przed spotkaniem, choć dalej były otwarte. Żywym ofertom
+    # przesuwamy termin na godzinę meczu - wracają na giełdę. Idempotentne.
+    _conn.execute(
+        text(
+            """
+            UPDATE match_market_offers
+            SET deadline_at = match_at, updated_at = now()
+            WHERE status IN ('open', 'approval_pending', 'applying')
+              AND match_at IS NOT NULL
+              AND match_at > now()
+              AND deadline_at IS DISTINCT FROM match_at
+            """
+        )
+    )
     # Ogólnopolska tabela odległości: węzły miejscowości i szczegóły
     # dokumentów (15.10.2026) - lista w `app/national_distance_tables.py`.
     from app.national_distance_tables import MIGRATIONS as _NATIONAL_DISTANCE_MIGRATIONS

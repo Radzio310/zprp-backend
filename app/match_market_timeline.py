@@ -36,7 +36,7 @@ BACKFILL_MESSAGE = "Wpis odtworzony ze stanu oferty - dziennik zaczął działa�
 PHASE_LABELS: Dict[str, str] = {
     "approval_pending": "Czeka na zgodę na pilne wystawienie",
     "open": "Na giełdzie",
-    "overdue": "Po terminie zgłoszeń - czeka na decyzję",
+    "overdue": "Zamknięta dla zgłoszeń - czeka na decyzję",
     "applying": "Zatwierdzona - zapis w ZPRP",
     "done": "Przekazana - zapisana w ZPRP",
     "rejected": "Wymiana odrzucona",

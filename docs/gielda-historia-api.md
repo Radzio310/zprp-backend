@@ -6,6 +6,14 @@ Wszystkie trasy: prefiks `/match-market`, wyłącznie administrator aplikacji
 Logika faz mieszka w liściu `app/match_market_timeline.py` (testy:
 `tests/test_match_market_timeline.py`); trasy w `app/match_market.py`.
 
+## Termin zgłoszeń = godzina meczu (od 16.12.2026)
+
+Oferta przyjmuje zgłoszenia i wisi na giełdzie do pierwszego gwizdka
+(`deadline_at = match_at`). Próg okręgu `offer_deadline_hours` decyduje już tylko,
+do kiedy mecz wystawia się zwyczajnie, a od kiedy potrzebna jest zgoda obsadowego
+(pilne wystawienie). Migracja startowa przesunęła termin żywych ofert na godzinę
+meczu - oferty, które zniknęły wcześniej, wróciły na giełdę.
+
 ## Najważniejsze rozróżnienie
 
 Oferta ZNIKA z listy giełdy po `deadline_at`, choć w bazie zostaje `open` - czeka
@@ -23,7 +31,7 @@ gwizdku - wpis `late_offer_expired`.
 |---|---|
 | `approval_pending` | Czeka na zgodę na pilne wystawienie |
 | `open` | Na giełdzie |
-| `overdue` | Po terminie zgłoszeń - czeka na decyzję |
+| `overdue` | Zamknięta dla zgłoszeń - czeka na decyzję |
 | `applying` | Zatwierdzona - zapis w ZPRP |
 | `done` | Przekazana - zapisana w ZPRP |
 | `rejected` | Wymiana odrzucona |
