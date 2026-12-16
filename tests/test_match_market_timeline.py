@@ -231,3 +231,14 @@ def test_migracja_nie_odtwarza_wpisow_z_czasow_dziennika():
     assert "late_offer_requested" in block
     assert "o.applied_at IS NOT NULL OR o.status IN ('done', 'applying')" in block
     assert "< {_journal_start}" in block
+
+
+def test_obsadowy_widzi_oferty_do_decyzji_po_terminie():
+    code = FUNCS["list_offers"]
+    assert "DECISION_GRACE" in code
+    assert "match_market_claims.c.status.in_(('pending', 'chosen'))" in code
+
+
+def test_nowa_oferta_przyjmuje_zgloszenia_do_gwizdka():
+    code = FUNCS["create_offer"] if "create_offer" in FUNCS else SOURCE
+    assert "deadline_at=data.get('match_at')" in code or "deadline_at=data.get(\"match_at\")" in code

@@ -2119,6 +2119,10 @@ async def _expire_late_listing_requests(province: str) -> None:
         )
 
 
+#: Jak długo po pierwszym gwizdku obsadowy widzi na giełdzie ofertę z chętnymi,
+#: której nikt nie rozstrzygnął - na domknięcie sprawy, nie na nowe zgłoszenia.
+DECISION_GRACE = timedelta(hours=24)
+
 #: Jedno przejście naraz - dwa równoległe odczyty giełdy nie mogą dopisać
 #: tego samego „Minął termin" dwa razy (serwer to jeden proces).
 _OVERDUE_LOCK = asyncio.Lock()
@@ -2352,11 +2356,26 @@ async def list_offers(
             ),
         )
         if approver:
+            # Obsadowy widzi też oferty, którym minął termin zgłoszeń, a które
+            # mają chętnych - to jego mecze DO DECYZJI. Wcześniej znikały razem
+            # z giełdą i nie było gdzie nacisnąć „Rozstrzygnij" (16.12.2026).
+            # Doba po meczu na domknięcie; starsze nie zaśmiecają listy.
+            waiting = select(match_market_claims.c.offer_id).where(
+                match_market_claims.c.status.in_(("pending", "chosen"))
+            )
             visible = or_(
                 visible,
                 and_(
                     match_market_offers.c.status == "approval_pending",
                     match_market_offers.c.match_at > _now(),
+                ),
+                and_(
+                    match_market_offers.c.status == "open",
+                    match_market_offers.c.id.in_(waiting),
+                    or_(
+                        match_market_offers.c.match_at.is_(None),
+                        match_market_offers.c.match_at > _now() - DECISION_GRACE,
+                    ),
                 ),
             )
         query = query.where(visible).where(
