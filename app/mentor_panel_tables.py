@@ -186,6 +186,10 @@ def define_tables(metadata):
         Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
         Column("edited_at", DateTime(timezone=True), nullable=True),
         Column("deleted_at", DateTime(timezone=True), nullable=True),
+        # Czat dyskusji klipu (16.12.2026): idempotentna wysyłka, cytat, miękkie usunięcie (zostaje pusty ślad w wątku).
+        Column("client_id", String, nullable=True),
+        Column("reply_to", String, nullable=True),
+        Column("removed_at", DateTime(timezone=True), nullable=True),
     )
     reads = Table(
         "mentor_reads",
@@ -314,6 +318,7 @@ def define_tables(metadata):
         Column("thread_id", String, primary_key=True),
         Column("judge_id", String, primary_key=True),
         Column("seen_at", DateTime(timezone=True), nullable=False),
+        Column("last_read_id", String, nullable=True),  # najdalsza przeczytana wiadomość (czat dyskusji klipu)
     )
     sheet_seen = Table(
         "mentor_sheet_seen",
@@ -389,6 +394,11 @@ MIGRATIONS = (
     "ALTER TABLE mentor_threads ADD COLUMN IF NOT EXISTS event_json TEXT",
     "ALTER TABLE mentor_comments ADD COLUMN IF NOT EXISTS acted_by VARCHAR",
     "ALTER TABLE mentor_audit ADD COLUMN IF NOT EXISTS acted_by VARCHAR",
+    "ALTER TABLE mentor_comments ADD COLUMN IF NOT EXISTS client_id VARCHAR",
+    "ALTER TABLE mentor_comments ADD COLUMN IF NOT EXISTS reply_to VARCHAR",
+    "ALTER TABLE mentor_comments ADD COLUMN IF NOT EXISTS removed_at TIMESTAMPTZ",
+    "ALTER TABLE mentor_thread_reads ADD COLUMN IF NOT EXISTS last_read_id VARCHAR",
+    "CREATE INDEX IF NOT EXISTS ix_mentor_comments_client ON mentor_comments (author_id, client_id) WHERE client_id IS NOT NULL",
     "ALTER TABLE mentor_compilation_items ADD COLUMN IF NOT EXISTS label VARCHAR",
     # Kosz pary (25.11.2026): klipy, zrzuty, zestawienia i filmy wracają przez 30 dni.
     "ALTER TABLE mentor_clips ADD COLUMN IF NOT EXISTS deleted_by VARCHAR",

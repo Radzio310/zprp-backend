@@ -61,3 +61,21 @@ def space_label(judges: List[Dict[str, Any]]) -> str:
         parts = s(j.get("full_name") or j.get("name")).split()
         names.append(parts[-1] if parts else f"Sędzia {s(j.get('judge_id'))}")
     return " · ".join(names) or "Para"
+
+
+#: Podgląd cytowanej wiadomości (czat dyskusji klipu).
+PREVIEW_LEN = 140
+MAX_CLIENT_ID = 64
+
+
+def clean_client_id(value: Any) -> Optional[str]:
+    """Klucz idempotencji wysyłki z aplikacji: znaki bezpieczne, najwyżej 64. Pusty = brak."""
+    out = re.sub(r"[^A-Za-z0-9_.:-]", "", s(value))[:MAX_CLIENT_ID]
+    return out or None
+
+
+def preview_text(body: Any, deleted: bool = False) -> str:
+    """Pierwsze 140 znaków wiadomości w jednej linii (usunięta: pusto)."""
+    if deleted:
+        return ""
+    return " ".join(s(body).split())[:PREVIEW_LEN]

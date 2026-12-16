@@ -33,6 +33,7 @@ from app.db import (
     mentor_vl_flags,
     mentor_vl_pair_clips,
     mentor_vl_shares,
+    mentor_thread_reads,
     mentoring_assignments,
     mentoring_pairs,
 )
@@ -137,22 +138,25 @@ async def _thread(pair_id: str, clip_id: int) -> Optional[Dict[str, Any]]:
 
 
 async def _insert_comment(thread_id: str, author: str, acted_by: Optional[str], stamp: Any, body: str,
-                          mentions: Optional[List[str]] = None) -> str:
+                          mentions: Optional[List[str]] = None, client_id: Optional[str] = None,
+                          reply_to: Optional[str] = None) -> str:
     comment_id = R.new_id()
     await C.database.execute(CM.insert().values(id=comment_id, thread_id=thread_id, author_id=author, acted_by=acted_by,
-                                                created_at=stamp, body=body, mentions=C.dumps(mentions or [])))
+                                                created_at=stamp, body=body, mentions=C.dumps(mentions or []),
+                                                client_id=client_id, reply_to=reply_to))
     await C.database.execute(update(T).where(T.c.id == thread_id).values(last_comment_at=stamp, updated_at=stamp))
     return comment_id
 
 
 async def _insert_thread(ctx: Dict[str, Any], clip_id: int, code: str, author: str, acted_by: Optional[str], stamp: Any,
-                         body: str, mentions: Optional[List[str]] = None) -> Dict[str, Any]:
+                         body: str, mentions: Optional[List[str]] = None, client_id: Optional[str] = None) -> Dict[str, Any]:
     thread = {"id": R.new_id(), "pair_id": ctx["pair_id"], "target_kind": D.KIND, "target_id": str(clip_id), "match_id": None,
               "title": D.title_for(code), "kind": "question", "status": "open", "created_by": author, "acted_by": acted_by,
               "created_at": stamp, "updated_at": stamp, "last_comment_at": stamp,
               "event_json": C.dumps({"clip_id": clip_id, "clip_code": code})}
     await C.database.execute(T.insert().values(**thread))
-    await _insert_comment(thread["id"], author, acted_by, stamp, body, mentions)
+    comment_id = await _insert_comment(thread["id"], author, acted_by, stamp, body, mentions, client_id)
+    thread["first_comment_id"] = comment_id
     return thread
 
 
@@ -174,24 +178,43 @@ async def solved_ids(judge_id: str, clip_ids: List[int]) -> set:
 
 
 async def start_or_reply(ctx: Dict[str, Any], real: Actor, clip_id: int, code: str, body: str,
-                         mentions: Optional[List[str]] = None) -> tuple:
-    """Dopisuje wiadomość do dyskusji klipu (zakłada ją przy pierwszej). Zwraca (wątek, nowy?)."""
+                         mentions: Optional[List[str]] = None, client_id: Optional[str] = None,
+                         reply_to: Optional[str] = None, out: Optional[Dict[str, Any]] = None) -> tuple:
+    """Dopisuje wiadomość do dyskusji klipu (zakłada ją przy pierwszej). Zwraca (wątek, nowy?).
+    `out` dostaje `comment_id` i `duplicate` (ten sam `client_id` autora był już wysłany: bez nowej wiadomości i pusha)."""
+    out = out if out is not None else {}
     text = R.plain(body, R.MAX_BODY)
     if not text:
         raise C.err(422, "COMMENT_EMPTY", "Wiadomość nie może być pusta.")
     clean_mentions = R.clean_mentions(mentions or [], [*ctx["judge_ids"], *ctx["mentor_ids"]])
     stamp = C.now()
     thread = await _thread(ctx["pair_id"], clip_id)
+    cid = D.clean_client_id(client_id)
+    if cid:
+        dup = await C.one(select(CM).where(CM.c.author_id == real.judge_id, CM.c.client_id == cid).order_by(CM.c.created_at.asc()).limit(1))
+        dup_thread = await C.one(select(T).where(T.c.id == dup["thread_id"])) if dup else None
+        if dup and dup_thread and dup_thread.get("target_kind") == D.KIND and dup_thread["id"] == (thread or {}).get("id"):
+            out.update(comment_id=dup["id"], duplicate=True)
+            return thread, False
+    reply_id = None
+    if reply_to:
+        target = await C.one(select(CM).where(CM.c.id == reply_to)) if thread else None
+        if not target or target["thread_id"] != thread["id"] or target.get("deleted_at") is not None:
+            raise C.err(400, "VL_REPLY_INVALID", "Nie można odpowiedzieć na tę wiadomość.")
+        reply_id = target["id"]
     new = thread is None
+    out["duplicate"] = False
     if new:
-        thread = await _insert_thread(ctx, clip_id, code, real.judge_id, real.acted_by, stamp, text, clean_mentions)
+        thread = await _insert_thread(ctx, clip_id, code, real.judge_id, real.acted_by, stamp, text, clean_mentions, cid)
+        out["comment_id"] = thread["first_comment_id"]
     else:
         if not thread_code(thread) and code:
             await C.database.execute(update(T).where(T.c.id == thread["id"]).values(
                 event_json=C.dumps({"clip_id": clip_id, "clip_code": code}), title=D.title_for(code)))
         if thread.get("status") != "open":
             await C.database.execute(update(T).where(T.c.id == thread["id"]).values(status="open"))
-        await _insert_comment(thread["id"], real.judge_id, real.acted_by, stamp, text, clean_mentions)
+        out["comment_id"] = await _insert_comment(thread["id"], real.judge_id, real.acted_by, stamp, text, clean_mentions,
+                                                  cid, reply_id)
     await C.touch(ctx, real.judge_id, "vl_discussion", "video_library", None, {"clip_id": clip_id, "thread_id": thread["id"]})
     await _notify(ctx, real, thread, clip_id, code or thread_code(thread), new=new)
     from app.mentor_panel_library import mark_thread_read
@@ -313,9 +336,57 @@ async def _refs(bodies: List[Any]) -> List[Dict[str, Any]]:
              "question": (found.get(c) or {}).get("question")} for c in codes]
 
 
+def _chat_fields(row: Dict[str, Any], names: Dict[str, Dict[str, Any]], by_id: Dict[str, Dict[str, Any]], me: str) -> Dict[str, Any]:
+    """Pola czatu dołożone do wiadomości (dodatkowe, stare klienty je pomijają)."""
+    def who(judge_id: Any) -> Dict[str, Any]:
+        person = names.get(R.s(judge_id)) or {}
+        return {"name": person.get("full_name") or f"Sędzia {R.s(judge_id)}", "photo": person.get("photo_url")}
+
+    author = R.s(row.get("author_id"))
+    deleted = row.get("removed_at") is not None
+    target = by_id.get(R.s(row.get("reply_to"))) if row.get("reply_to") else None
+    preview = None
+    if target:
+        gone = target.get("removed_at") is not None
+        preview = {"id": target["id"], "author_id": R.s(target.get("author_id")), "author_name": who(target.get("author_id"))["name"],
+                   "text": D.preview_text(target.get("body"), gone), "deleted": gone}
+    return {"author_id": author, "author_name": who(author)["name"], "author_photo": who(author)["photo"],
+            "client_id": row.get("client_id"), "reply_to": row.get("reply_to"), "reply_preview": preview,
+            "deleted": deleted, "can_delete": author == me and not deleted,
+            **({"body": "", "can_edit": False} if deleted else {"can_edit": author == me})}
+
+
+async def decorate_thread(thread: Dict[str, Any], me: str) -> None:
+    """Dokłada do `comments` pola czatu. Ślad po usuniętej wiadomości zostaje w wątku z pustą treścią."""
+    rows_ = await C.rows(select(CM).where(CM.c.thread_id == thread["id"]).where(CM.c.deleted_at.is_(None)))
+    by_id = {r["id"]: r for r in rows_}
+    names = await C.people([r.get("author_id") for r in rows_])
+    for shaped in thread.get("comments", []):
+        row = by_id.get(shaped["id"])
+        if row:
+            shaped.update(_chat_fields(row, names, by_id, me))
+
+
+async def reads_payload(ctx: Dict[str, Any], thread: Optional[Dict[str, Any]], me: str) -> List[Dict[str, Any]]:
+    """Kto do której wiadomości przeczytał (osoby pary i mentorzy, bez wołającego)."""
+    if not thread:
+        return []
+    members = [m for m in dict.fromkeys([*ctx["judge_ids"], *ctx["mentor_ids"]]) if m != me]
+    if not members:
+        return []
+    TR = mentor_thread_reads
+    found = await C.rows(select(TR).where(TR.c.thread_id == thread["id"]).where(TR.c.judge_id.in_(members))
+                         .where(TR.c.last_read_id.isnot(None)))
+    names = await C.people([r["judge_id"] for r in found])
+    return [{"judge_id": R.s(r["judge_id"]), "name": names[R.s(r["judge_id"])]["full_name"],
+             "photo": names[R.s(r["judge_id"])].get("photo_url"), "last_read_id": r["last_read_id"]} for r in found]
+
+
 async def discussion_payload(ctx: Dict[str, Any], real: Actor, clip_id: int, *, code: str = "") -> Dict[str, Any]:
     thread = await _thread(ctx["pair_id"], clip_id)
     shaped = (await C.threads_payload(ctx, [thread]))[0] if thread else None
+    if shaped:
+        await decorate_thread(shaped, real.judge_id)
     pc = await C.one(select(PC).where(PC.c.pair_id == ctx["pair_id"], PC.c.clip_id == clip_id))
     people = [*ctx["judge_ids"], *ctx["mentor_ids"]]
     names = await C.people(people)
@@ -334,7 +405,10 @@ async def discussion_payload(ctx: Dict[str, Any], real: Actor, clip_id: int, *, 
         "thread": shaped, "category_ids": [R.s(c) for c in R.json_value((pc or {}).get("category_ids"), []) if R.s(c)],
         "flags": flags, "solved_by_me": clip_id in await solved_ids(real.judge_id, [clip_id]),
         "can_discuss": can_discuss(ctx),
-        "refs": await _refs([c.get("body") for c in (shaped or {}).get("comments", [])]),
+        "refs": await _refs([c.get("body") for c in (shaped or {}).get("comments", []) if not c.get("deleted")]),
+        "reads": await reads_payload(ctx, thread, real.judge_id),
+        "my_last_read_id": ((await C.one(select(mentor_thread_reads.c.last_read_id).where(mentor_thread_reads.c.thread_id == thread["id"])
+                                         .where(mentor_thread_reads.c.judge_id == real.judge_id))) or {}).get("last_read_id") if thread else None,
     }
 
 
@@ -359,6 +433,8 @@ class DiscussBody(BaseModel):
     clip_code: str = Field(default="", max_length=40)
     body: str = Field(min_length=1, max_length=8000)
     mentions: List[str] = Field(default_factory=list, max_length=20)
+    client_id: Optional[str] = Field(default=None, max_length=80)
+    reply_to: Optional[str] = Field(default=None, max_length=80)
 
 
 @router.post("/bastion/video-library/discussions/{pair_id}/{clip_id}/comments")
@@ -369,8 +445,40 @@ async def post_discussion(pair_id: str, clip_id: int, body: DiscussBody, real: A
         raise C.err(422, "VL_INVALID", "Nieprawidłowy klip.")
     ctx = await space(pair_id, real, write=True)
     await migrate_shares(ctx)
-    _thread_row, new = await start_or_reply(ctx, real, clip_id, D.clean_code(body.clip_code), body.body, body.mentions)
-    return {**await discussion_payload(ctx, real, clip_id, code=D.clean_code(body.clip_code)), "created": new}
+    out: Dict[str, Any] = {}
+    _thread_row, new = await start_or_reply(ctx, real, clip_id, D.clean_code(body.clip_code), body.body, body.mentions,
+                                            body.client_id, R.s(body.reply_to) or None, out)
+    payload = await discussion_payload(ctx, real, clip_id, code=D.clean_code(body.clip_code))
+    message = next((c for c in (payload["thread"] or {}).get("comments", []) if c["id"] == out.get("comment_id")), None)
+    return {**payload, "created": new, "message": message, "duplicate": bool(out.get("duplicate"))}
+
+
+class ReadBody(BaseModel):
+    last_id: str = Field(min_length=1, max_length=80)
+
+
+@router.post("/bastion/video-library/discussions/{pair_id}/{clip_id}/read")
+async def mark_read(pair_id: str, clip_id: int, body: ReadBody, response: Response, real: Actor = Depends(base_actor)):
+    """Najdalsza przeczytana wiadomość wołającego (tylko do przodu). Odpowiedź: `{last_read_id, reads}`."""
+    response.headers["Cache-Control"] = "no-store"
+    ctx = await space(pair_id, real)
+    thread = await _thread(ctx["pair_id"], clip_id)
+    if not thread:
+        raise C.err(404, "NOT_FOUND", "Nie ma takiej dyskusji.")
+    rows_ = await C.rows(select(CM.c.id, CM.c.created_at).where(CM.c.thread_id == thread["id"]).where(CM.c.deleted_at.is_(None)))
+    order = {r["id"]: (r["created_at"], r["id"]) for r in rows_}
+    if body.last_id not in order:
+        raise C.err(400, "VL_MESSAGE_INVALID", "Ta wiadomość nie należy do tej dyskusji.")
+    TR = mentor_thread_reads
+    where = (TR.c.thread_id == thread["id"]) & (TR.c.judge_id == real.judge_id)
+    mine = await C.one(select(TR).where(where))
+    current = (mine or {}).get("last_read_id")
+    advance = body.last_id if not current or current not in order or order[body.last_id] > order[current] else current
+    from app.mentor_panel_library import mark_thread_read
+
+    await mark_thread_read(thread["id"], real.judge_id)
+    await C.database.execute(update(TR).where(where).values(last_read_id=advance))
+    return {"last_read_id": advance, "reads": await reads_payload(ctx, thread, real.judge_id)}
 
 
 class CategoriesBody(BaseModel):
@@ -445,27 +553,49 @@ async def _vl_comment(comment_id: str) -> Dict[str, Any]:
     return thread
 
 
+async def _own_comment(comment_id: str, real: Actor) -> tuple:
+    thread = await _vl_comment(comment_id)
+    row = await C.one(select(CM).where(CM.c.id == comment_id))
+    if row.get("removed_at") is not None:
+        raise C.err(404, "NOT_FOUND", "Nie ma takiej wiadomości.")
+    if R.s(row.get("author_id")) != real.judge_id:
+        raise C.err(403, "COMMENT_NOT_OWN", "Możesz zmieniać tylko własne wiadomości.")
+    ctx = await C.pair_context(thread["pair_id"], real, action="view")
+    return ctx, thread, row
+
+
+async def _message(ctx: Dict[str, Any], thread: Dict[str, Any], comment_id: str, real: Actor) -> Optional[Dict[str, Any]]:
+    shaped = (await C.threads_payload(ctx, [thread]))[0]
+    await decorate_thread(shaped, real.judge_id)
+    return next((c for c in shaped["comments"] if c["id"] == comment_id), None)
+
+
 @router.patch("/bastion/video-library/comments/{comment_id}")
 async def edit_comment(comment_id: str, body: EditBody, real: Actor = Depends(base_actor)):
-    from app import mentor_panel_library as L
-
-    await _vl_comment(comment_id)
-    return await L.update_comment(comment_id, L.CommentPatch(body=body.body), real)
+    """Edycja własnej wiadomości (`edited_at`). Cudza: 403 `COMMENT_NOT_OWN`. Odpowiedź: wiadomość."""
+    ctx, thread, _row = await _own_comment(comment_id, real)
+    text = R.plain(body.body, R.MAX_BODY)
+    if not text:
+        raise C.err(422, "COMMENT_EMPTY", "Wiadomość nie może być pusta.")
+    await C.database.execute(update(CM).where(CM.c.id == comment_id).values(body=text, edited_at=C.now()))
+    return await _message(ctx, thread, comment_id, real)
 
 
 @router.delete("/bastion/video-library/comments/{comment_id}")
 async def remove_comment(comment_id: str, real: Actor = Depends(base_actor)):
-    """Usuwa wiadomość (autor albo mentor z prawem edycji). Gdy nie zostaje żadna, znika cała dyskusja."""
-    from app import mentor_panel_library as L
-
-    thread = await _vl_comment(comment_id)
-    await L.delete_comment(comment_id, real)
+    """Miękkie usunięcie własnej wiadomości: zostaje w wątku (`deleted`, pusta treść). Cudza: 403 `COMMENT_NOT_OWN`.
+    Gdy nie zostaje żadna żywa wiadomość, znika cała dyskusja (`thread_removed`)."""
+    ctx, thread, _row = await _own_comment(comment_id, real)
+    await C.database.execute(update(CM).where(CM.c.id == comment_id).values(removed_at=C.now(), body=""))
+    await C.touch(ctx, real.judge_id, "comment_deleted", "threads", thread.get("match_id"), {"id": comment_id})
     left = await C.one(select(func.count().label("n")).select_from(CM).where(CM.c.thread_id == thread["id"])
-                       .where(CM.c.deleted_at.is_(None)))
-    if not int((left or {}).get("n") or 0):
+                       .where(CM.c.deleted_at.is_(None)).where(CM.c.removed_at.is_(None)))
+    gone = not int((left or {}).get("n") or 0)
+    if gone:
         await C.database.execute(delete(CM).where(CM.c.thread_id == thread["id"]))
         await C.database.execute(delete(T).where(T.c.id == thread["id"]))
-    return {"ok": True, "thread_removed": not int((left or {}).get("n") or 0)}
+        return {"ok": True, "thread_removed": True}
+    return {"ok": True, "thread_removed": False, "message": await _message(ctx, thread, comment_id, real)}
 
 
 def share_shape(thread: Dict[str, Any], first: Optional[Dict[str, Any]], ctx: Dict[str, Any], actor: Actor) -> Dict[str, Any]:
@@ -483,6 +613,6 @@ async def shares_for(ctx: Dict[str, Any], actor: Actor) -> List[Dict[str, Any]]:
     out = []
     for t in threads:
         first = await C.one(select(CM).where(CM.c.thread_id == t["id"]).where(CM.c.deleted_at.is_(None))
-                            .order_by(CM.c.created_at.asc()).limit(1))
+                            .where(CM.c.removed_at.is_(None)).order_by(CM.c.created_at.asc()).limit(1))
         out.append(share_shape(t, first, ctx, actor))
     return out
