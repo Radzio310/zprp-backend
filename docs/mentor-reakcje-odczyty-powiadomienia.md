@@ -70,7 +70,14 @@ Uwaga: dawne tagi `mentor-thread-<id>`, `mentor-vl-thread-<id>`, `mentor-nudge-.
   `app` = `type=handball_bastion,target=klip,gameCode,clipId`); znika po ocenie, `can_mark_seen:false`.
 Oznaczanie jako przeczytane istniejącymi trasami: wątek `POST /mentor-panel/threads/{thread_id}/seen` albo (vl)
 `POST .../video-library/discussions/{pair}/{clip}/read` / otwarcie dyskusji; szturchnięcie `POST /mentor-panel/nudges/{id}/seen`
-(`{ok,nudge_id}`, cudze 404). Miniatury klipów nie są częścią listy (klient bierze je z istniejących tras klipu/Wideoteki).
+(`{ok,nudge_id}`, cudze 404). 
+**Miniatura i flagi (18.12.2026, addytywnie).** Każda pozycja ma `thumb_url` (string albo `null`): wątek klipu = okładka nagrania klipu
+(plakat/miniatura jak w pokoju meczu), wątek zdarzenia = okładka pierwszego nagrania meczu, dyskusja Wideoteki = okładka kafla
+(`/mentor-panel/bastion/video-library/thumb/{id}.jpg?s=...`, gdy gotowa), klip do oceny = kadr Klipoteki
+(`/mentor-panel/bastion/clip-thumb/{id}.jpg?s=...`, gdy gotowy). Adresy względne są podpisane i działają bez nagłówka autoryzacji.
+`null` = klient pokazuje herby/flagi meczu. `match` ma dodatkowo `match_kind` (zapisany rodzaj meczu karty): z `code` i nazwami
+drużyn pozwala klientowi rozpoznać mecz międzypaństwowy i pokazać flagi (jak karta meczu), a dla pozostałych `logo_url` herbów.
+Przy `kind=klip_todo` brak `match_kind`, a flagi klient wnioskuje z nazw i `code`.
 
 ## Migracja (dodatkowa, idempotentna)
 Nowa tabela `mentor_comment_reactions(comment_id, judge_id, emoji, acted_by, created_at; PK comment_id+judge_id)` i kolumna

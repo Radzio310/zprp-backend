@@ -24,6 +24,9 @@ from app import mentor_panel_core as C
 from app import mentor_panel_rules as R
 from app.db import (
     mentor_clips,
+    mentor_klip_thumbs,
+    mentor_match_videos,
+    mentor_vl_clip_cache,
     mentor_comment_reactions,
     mentor_comments,
     mentor_klip_status,
@@ -222,9 +225,66 @@ def _match_brief(card: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if not card:
         return None
     return {"match_id": card.get("match_id"), "code": card.get("match_code"), "scheduled_at": card.get("scheduled_at"),
-            "competition_name": card.get("competition_name"),
+            "competition_name": card.get("competition_name"), "match_kind": card.get("match_kind"),
             "home": {"name": (card.get("home") or {}).get("name"), "logo_url": (card.get("home") or {}).get("logo_url")},
             "away": {"name": (card.get("away") or {}).get("name"), "logo_url": (card.get("away") or {}).get("logo_url")}}
+
+
+async def _panel_thumbs(ctx: Dict[str, Any], group: List[Dict[str, Any]], clips: Dict[str, Dict[str, Any]]) -> Dict[str, str]:
+    """Kadr pozycji panelu: klucz = `thread_id`. Klip: okładka jego nagrania; wątek zdarzenia: okładka pierwszego nagrania meczu.
+    Adres to to samo źródło co w pokoju meczu (`video_shape`); nic nie jest logowane. Nigdy nie rzuca."""
+    out: Dict[str, str] = {}
+    try:
+        from app.mentor_panel_media import _uploads_by_id, _upload_ids, video_shape
+
+        by_match: Dict[str, str] = {}
+        wanted: Dict[str, str] = {}  # thread_id -> video_id
+        for g in group:
+            t = g["thread"]
+            if t["target_kind"] == "clip":
+                vid = R.s((clips.get(R.s(t["target_id"])) or {}).get("video_id"))
+                if vid:
+                    wanted[t["thread_id"]] = vid
+        need_match = {R.s(g["thread"]["thread_id"]): R.s(g["thread"].get("match_id")) for g in group
+                      if g["thread"]["target_kind"] == "event" and g["thread"].get("match_id")}
+        if need_match:
+            found = await C.rows(select(mentor_match_videos.c.id, mentor_match_videos.c.match_id)
+                                 .where(mentor_match_videos.c.match_id.in_(sorted(set(need_match.values()))))
+                                 .where(mentor_match_videos.c.pair_key == ctx["pair_key"])
+                                 .where(mentor_match_videos.c.deleted_at.is_(None)).order_by(mentor_match_videos.c.created_at.asc()))
+            for v in found:
+                by_match.setdefault(R.s(v["match_id"]), v["id"])
+            wanted.update({tid: by_match[m] for tid, m in need_match.items() if m in by_match})
+        if not wanted:
+            return out
+        rows_ = await C.rows(select(mentor_match_videos).where(mentor_match_videos.c.id.in_(sorted(set(wanted.values())))))
+        uploads = await _uploads_by_id(_upload_ids(rows_))
+        shaped = {}
+        for r in rows_:
+            v = video_shape(r, {}, uploads.get(r.get("upload_id")), None, uploads.get(r.get("mirror_upload_id")))
+            shaped[r["id"]] = v.get("poster_url") or v.get("thumbnail_url") or None
+        out = {tid: shaped[vid] for tid, vid in wanted.items() if shaped.get(vid)}
+    except Exception:  # noqa: BLE001 - kadr to dodatek, lista działa bez niego
+        logger.warning("inbox: kadry panelu nieodczytane", exc_info=True)
+    return out
+
+
+async def _vl_thumbs(group: List[Dict[str, Any]]) -> Dict[str, str]:
+    """Okładka klipu Wideoteki (`thumb_url` jak na kaflu listy): klucz = `thread_id`."""
+    from app.mentor_vl import thumb_url
+
+    ids = {t["thread_id"]: int(R.s(t["target_id"])) for t in (g["thread"] for g in group)
+           if t["target_kind"] == "vl" and R.s(t["target_id"]).isdigit()}
+    if not ids:
+        return {}
+    try:
+        ready = {int(r["clip_id"]) for r in await C.rows(select(mentor_vl_clip_cache.c.clip_id).where(
+            mentor_vl_clip_cache.c.clip_id.in_(sorted(set(ids.values())))).where(mentor_vl_clip_cache.c.thumb_status == "ready")
+            .where(mentor_vl_clip_cache.c.thumb_key.is_not(None)))}
+    except Exception:  # noqa: BLE001
+        logger.warning("inbox: okładki Wideoteki nieodczytane", exc_info=True)
+        return {}
+    return {tid: thumb_url(cid) for tid, cid in ids.items() if cid in ready}
 
 
 async def _thread_items(ctx: Dict[str, Any], me: str, source: str) -> List[Dict[str, Any]]:
@@ -244,6 +304,7 @@ async def _thread_items(ctx: Dict[str, Any], me: str, source: str) -> List[Dict[
             cards = {R.s(c["match_id"]): c for c in await C.pair_match_cards(ctx["judge_ids"])}
         except Exception:  # noqa: BLE001 - karta meczu to dodatek, lista działa bez niej
             logger.warning("inbox: karty meczów pary nieodczytane", exc_info=True)
+    thumbs = {**await _vl_thumbs(group), **await _panel_thumbs(ctx, group, clips)}
     out = []
     for g in group:
         t = g["thread"]
@@ -263,6 +324,7 @@ async def _thread_items(ctx: Dict[str, Any], me: str, source: str) -> List[Dict[
             "clip": {"clip_id": clip["id"], "title": clip.get("title"), "match_id": clip.get("match_id"),
                      "start_s": clip.get("start_s"), "end_s": clip.get("end_s"), "video_id": clip.get("video_id")} if clip else None,
             "vl": {"clip_id": int(t["target_id"]), "clip_code": thread_code(t) or None} if t["target_kind"] == "vl" and R.s(t["target_id"]).isdigit() else None,
+            "thumb_url": thumbs.get(t["thread_id"]),
             "authors": recent,
             "last": {"author": C._photo(names, last["author_id"]), "snippet": "" if source == "wideoteka" else IR.snippet(last.get("body")),
                      "at": last["created_at"]},
@@ -291,8 +353,19 @@ async def _nudge_items(me: str, pair_ids: List[str], source: str) -> List[Dict[s
 async def _klip_items(me: str) -> List[Dict[str, Any]]:
     found = await C.rows(select(mentor_klip_status).where(mentor_klip_status.c.judge_id == me)
                          .where(mentor_klip_status.c.my_status == "todo").order_by(mentor_klip_status.c.updated_at.desc()).limit(30))
+    ready: Set[int] = set()
+    try:
+        ids = [int(r["clip_id"]) for r in found if R.s(r["clip_id"]).isdigit()]
+        if ids:
+            ready = {int(r["clip_id"]) for r in await C.rows(select(mentor_klip_thumbs.c.clip_id).where(
+                mentor_klip_thumbs.c.clip_id.in_(ids)).where(mentor_klip_thumbs.c.status == "ready"))}
+    except Exception:  # noqa: BLE001
+        logger.warning("inbox: kadry Klipoteki nieodczytane", exc_info=True)
+    from app.mentor_klip import thumb_url as klip_thumb
+
     return [{"source": "klipoteka", "kind": "klip_todo", "pair_id": None, "thread_id": None, "clip_id": r["clip_id"],
              "title": r.get("clip_code"), "authors": [],
+             "thumb_url": klip_thumb(int(r["clip_id"])) if R.s(r["clip_id"]).isdigit() and int(r["clip_id"]) in ready else None,
              "match": {"code": r.get("game_code"), "date": r.get("date"), "home": {"name": r.get("home_team"), "logo_url": None},
                        "away": {"name": r.get("away_team"), "logo_url": None}},
              "last": None, "unread_count": 1, "last_at": r.get("updated_at"), "link": None,

@@ -163,12 +163,18 @@ def test_wyciszony_watek_nie_liczy_sie_i_odczyt_zeruje(env):
     assert (counted["messages"], counted["threads"]) == (1, 1) and (counted2["messages"], counted2["threads"]) == (0, 0)
 
 
+def thumb_keys(inbox):
+    return set().union(*(i.keys() for i in inbox["items"]))
+
+
 def test_przestrzen_powiadomien(env):
     async def go():
         await env.ins("mentor_nudges", id="n1", pair_id=PAIR, from_id=B, to_id=A, area="klip", text="Zobacz klip!",
                       created_at=datetime.now(timezone.utc))
         await env.ins("mentor_klip_status", judge_id=A, clip_id=55, clip_code="K55", game_code="SM/58", date="2026-12-01",
                       home_team="Alfa", away_team="Beta", my_status="todo", updated_at=datetime.now(timezone.utc))
+        await env.ins("mentor_klip_thumbs", clip_id=55, status="ready", thumb_key="klip-thumbs/55.jpg", updated_at=datetime.now(timezone.utc))
+        await env.ins("mentor_vl_clip_cache", clip_id=2310, thumb_status="ready", thumb_key="vl-thumbs/2310.jpg")
         t1 = await match_thread(env, MENTOR, "Pierwsza akcja")
         await env.library.add_comment(t1["id"], env.library.CommentBody(body="Ciąg dalszy"), await env.actor(B))
         await env.vl_discuss.post_discussion(PAIR, 2310, env.vl_discuss.DiscussBody(clip_code="R3E7M", body="TAJNE"), await actor(env, B))
@@ -195,6 +201,9 @@ def test_przestrzen_powiadomien(env):
     vl = next(i for i in everything["items"] if i["source"] == "wideoteka")
     assert vl["vl"] == {"clip_id": 2310, "clip_code": "R3E7M"} and vl["last"]["snippet"] == "" and vl["app"]["vlClipId"] == "2310"
     todo = next(i for i in everything["items"] if i["kind"] == "klip_todo")
+    assert "thumb_url" in thumb_keys(everything) and all("match_kind" in i["match"] for i in everything["items"] if i["source"] == "panel")
+    assert todo["thumb_url"].startswith("/mentor-panel/bastion/clip-thumb/55.jpg?s=")
+    assert vl["thumb_url"].startswith("/mentor-panel/bastion/video-library/thumb/2310.jpg?s=") and thread["thumb_url"] is None
     assert todo["match"]["code"] == "SM/58" and todo["app"]["clipId"] == "55" and todo["can_mark_seen"] is False
     assert [i["source"] for i in panel_only["items"]] == ["panel"]
     assert other[0] == 404 and bad[:2] == (422, "INBOX_SOURCE")
