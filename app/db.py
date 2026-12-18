@@ -5099,6 +5099,11 @@ from app.ops_metrics_tables import define_tables as _define_ops_metrics_tables
 
 ops_metrics_minute = _define_ops_metrics_tables(metadata)
 
+# Wynik ostatniej kopii zewnętrznej do R2 (`scripts/backup_external.py`, GET /public/ops/backup-status).
+from app.backup_status_tables import define_tables as _define_backup_status_tables
+
+backup_status = _define_backup_status_tables(metadata)
+
 # Funkcje produktowe BAZA pod RĘKĄ: raporty, sesje klubowe i Talenty.
 from app.pod_reka_tables import define_tables as _define_pod_reka_tables
 

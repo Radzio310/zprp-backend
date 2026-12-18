@@ -217,6 +217,7 @@ OPEN_PATHS: Tuple[str, ...] = (
     "/mentor-panel/bastion/video-library/thumb",
     "/mentor-panel/bastion/clip-thumb",
     "/public/exam-results",
+    "/public/ops/backup-status",
     "/temp",
     "/exam-exports/files",
     "/province-events/pdf",
