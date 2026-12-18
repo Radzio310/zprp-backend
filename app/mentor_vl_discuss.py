@@ -233,11 +233,12 @@ async def _notify(ctx: Dict[str, Any], real: Actor, thread: Dict[str, Any], clip
         recipients = [r for r in N.recipients_for(ctx, real.judge_id) if r not in muted]
         if not recipients:
             return
-        title = ("Nowa dyskusja: " if new else "Dyskusja: ") + (code or "klip Wideoteki")
-        await N.notify(ctx, real.judge_id, title, D.push_body(real.display_name or "Ktoś", code), recipients=recipients,
-                       thread_id=thread["id"], target="video_library", tag=f"mentor-vl-thread-{thread['id']}",
-                       link=f"{C.WEB_BASE}/{ctx['pair_id']}/wideoteka?klip={clip_id}&dyskusja=1",
-                       extra={"vlClipId": str(clip_id), "vlDiscussion": "1"})
+        from app import mentor_inbox as INBOX
+
+        await INBOX.push_digest(ctx, real, "wideoteka", recipients, thread=thread,
+                                fallback_body=D.push_body(real.display_name or "Ktoś", code), target="video_library",
+                                link=f"{C.WEB_BASE}/{ctx['pair_id']}/wideoteka?klip={clip_id}&dyskusja=1",
+                                extra={"vlClipId": str(clip_id), "vlDiscussion": "1"})
     except Exception:  # noqa: BLE001
         logger.warning("wideoteka: powiadomienie o dyskusji nieudane", exc_info=True)
 
@@ -371,15 +372,13 @@ async def reads_payload(ctx: Dict[str, Any], thread: Optional[Dict[str, Any]], m
     """Kto do której wiadomości przeczytał (osoby pary i mentorzy, bez wołającego)."""
     if not thread:
         return []
-    members = [m for m in dict.fromkeys([*ctx["judge_ids"], *ctx["mentor_ids"]]) if m != me]
-    if not members:
-        return []
-    TR = mentor_thread_reads
-    found = await C.rows(select(TR).where(TR.c.thread_id == thread["id"]).where(TR.c.judge_id.in_(members))
-                         .where(TR.c.last_read_id.isnot(None)))
-    names = await C.people([r["judge_id"] for r in found])
-    return [{"judge_id": R.s(r["judge_id"]), "name": names[R.s(r["judge_id"])]["full_name"],
-             "photo": names[R.s(r["judge_id"])].get("photo_url"), "last_read_id": r["last_read_id"]} for r in found]
+    return (await _read_states(ctx, thread, me))["reads"]
+
+
+async def _read_states(ctx: Dict[str, Any], thread: Dict[str, Any], me: str) -> Dict[str, List[Dict[str, Any]]]:
+    items = await C.rows(select(CM).where(CM.c.thread_id == thread["id"]).where(CM.c.deleted_at.is_(None))
+                         .order_by(CM.c.created_at.asc()))
+    return (await C.read_states(ctx, [thread], {thread["id"]: items}, me))[thread["id"]]
 
 
 async def discussion_payload(ctx: Dict[str, Any], real: Actor, clip_id: int, *, code: str = "") -> Dict[str, Any]:
@@ -406,7 +405,7 @@ async def discussion_payload(ctx: Dict[str, Any], real: Actor, clip_id: int, *, 
         "flags": flags, "solved_by_me": clip_id in await solved_ids(real.judge_id, [clip_id]),
         "can_discuss": can_discuss(ctx),
         "refs": await _refs([c.get("body") for c in (shaped or {}).get("comments", []) if not c.get("deleted")]),
-        "reads": await reads_payload(ctx, thread, real.judge_id),
+        "reads": (shaped or {}).get("reads", []), "unread_by": (shaped or {}).get("unread_by", []),
         "my_last_read_id": ((await C.one(select(mentor_thread_reads.c.last_read_id).where(mentor_thread_reads.c.thread_id == thread["id"])
                                          .where(mentor_thread_reads.c.judge_id == real.judge_id))) or {}).get("last_read_id") if thread else None,
     }
@@ -476,7 +475,7 @@ async def mark_read(pair_id: str, clip_id: int, body: ReadBody, response: Respon
     advance = body.last_id if not current or current not in order or order[body.last_id] > order[current] else current
     from app.mentor_panel_library import mark_thread_read
 
-    await mark_thread_read(thread["id"], real.judge_id)
+    await mark_thread_read(thread["id"], real.judge_id, track=False)
     await C.database.execute(update(TR).where(where).values(last_read_id=advance))
     return {"last_read_id": advance, "reads": await reads_payload(ctx, thread, real.judge_id)}
 

@@ -478,6 +478,8 @@ from app.mentor_vl import router as mentor_vl_router
 app.include_router(mentor_vl_router)
 from app.mentor_vl_discuss import router as mentor_vl_discuss_router
 app.include_router(mentor_vl_discuss_router)
+from app.mentor_inbox import router as mentor_inbox_router
+app.include_router(mentor_inbox_router)
 from app.mentor_race import router as mentor_race_router
 app.include_router(mentor_race_router)
 from app.mentor_klip import router as mentor_klip_router

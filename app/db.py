@@ -4874,6 +4874,7 @@ from app.mentor_panel_tables import define_tables as _define_mentor_panel_tables
     mentor_thread_prefs,
     mentor_thread_reads,
     mentor_sheet_seen,
+    mentor_comment_reactions,
 ) = _define_mentor_panel_tables(metadata)
 
 # Handball Bastion na komputerze (parowanie QR/kod/link, sesje urządzeń) - schemat w osobnym module.

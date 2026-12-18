@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
+from app import mentor_inbox_rules as IR
 from app import mentor_nudge_rules as NR
 from app import mentor_panel_core as C
 from app import mentor_panel_rules as R
@@ -167,8 +168,9 @@ async def send_nudge(pair_id: str, body: NudgeBody, actor: Actor = Depends(mento
 
         dzial = "klipoteka" if area == "klip" else "wideoteka"
         await N.notify(ctx, me, NR.push_title(actor.display_name, area), text, recipients=[to], target="video_library",
-                       tag=f"mentor-nudge-{ctx['pair_id']}-{area}", link=f"{WEB}/{ctx['pair_id']}/bastion" + ("?dzial=klipoteka" if area == "klip" else ""),
-                       extra={"dzial": dzial, "nudge": "1"})
+                       tag=IR.inbox_tag("klipoteka" if area == "klip" else "wideoteka", ctx["pair_id"]), link=f"{WEB}/{ctx['pair_id']}/bastion" + ("?dzial=klipoteka" if area == "klip" else ""),
+                       extra={"dzial": dzial, "nudge": "1", "nudgeId": row["id"],
+                              "inbox": "klipoteka" if area == "klip" else "wideoteka"})
     except Exception:
         logger.warning("szturchnij: powiadomienie nieudane", exc_info=True)
     return {"nudge": _out(row, me), "created": True, "recent": await _recent(ctx["pair_id"], me)}

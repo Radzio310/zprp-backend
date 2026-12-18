@@ -1059,8 +1059,8 @@ async def _engaged(ctx: Dict[str, Any], thread: Dict[str, Any], comments: List[D
 
 async def _notify_comment(ctx: Dict[str, Any], actor: Actor, thread: Dict[str, Any], body: str, mentions: List[str], *,
                           new: bool, message_id: Optional[str] = None) -> None:
-    """Jeden push na wątek (tag `mentor-thread-<id>`); treść liczona osobno od przeczytania odbiorcy."""
-    from app.mentor_panel_notify import notify, recipients_for
+    """Jeden push na źródło i parę (tag `mentor-inbox-<źródło>-<para>`); treść zbiorcza liczona od przeczytania odbiorcy."""
+    from app.mentor_panel_notify import recipients_for
 
     me = actor.judge_id
     target = thread.get("target_id") if thread.get("target_kind") == "clip" else None
@@ -1098,33 +1098,39 @@ async def _notify_comment(ctx: Dict[str, Any], actor: Actor, thread: Dict[str, A
     recipients = recipients_for(ctx, me) if new else [r for r in await _engaged(ctx, thread, comments, mentions) if r != me]
     if not recipients:
         return
-    names = await C.people({c["author_id"] for c in comments})
-    reads = {R.s(r["judge_id"]): r.get("seen_at") for r in await C.rows(
-        select(mentor_thread_reads).where(mentor_thread_reads.c.thread_id == thread["id"]))}
-    for judge_id in recipients:
-        seen = R.aware(reads.get(judge_id))
-        unread = [c for c in comments if c["author_id"] != judge_id and (seen is None or (R.aware(c.get("created_at")) or seen) > seen)]
-        text = digest_body(unread, names) if unread else (body if len(body) <= 120 else body[:117] + "...")
-        if thread.get("target_kind") == "vl":
-            text = f"{actor.display_name} pisze w dyskusji klipu."
-        if judge_id in mentioned:
-            title = f"{actor.display_name} wspomina o Tobie"
-        elif new:
-            title = "Nowy wątek: " + (thread.get("title") or "bez tytułu")
-        else:
-            title = thread.get("title") or "Odpowiedź w wątku"
-        await notify(ctx, me, title[:120], text, recipients=[judge_id], match_id=thread.get("match_id"), clip_id=target,
-                     thread_id=thread["id"], message_id=message_id, target="message" if message_id and not new else "thread",
-                     tag=f"mentor-thread-{thread['id']}", link=link, **({"extra": extra} if extra else {}))
+    from app import mentor_inbox as INBOX
+    from app import mentor_inbox_rules as IR
+
+    # Jedno powiadomienie na źródło (Wideoteka / Panel mentora) i parę: liczby + ostatnia linijka (18.12.2026).
+    fallback = f"{actor.display_name} pisze w dyskusji klipu." if thread.get("target_kind") == "vl" else (
+        body if len(body) <= 120 else body[:117] + "...")
+    await INBOX.push_digest(ctx, actor, IR.source_of_kind(thread.get("target_kind")), recipients, thread=thread,
+                            fallback_body=fallback, link=link, target="message" if message_id and not new else "thread",
+                            match_id=thread.get("match_id"), clip_id=target, message_id=message_id, mentioned=mentioned,
+                            extra=extra)
 
 
-async def mark_thread_read(thread_id: str, judge_id: str) -> None:
+async def latest_comment_id(thread_id: str) -> Optional[str]:
+    """Najnowsza wiadomość wątku (także usunięta z zachowaniem śladu - wskaźnik odczytu stoi na ostatniej pozycji)."""
+    row = await C.one(select(mentor_comments.c.id).where(mentor_comments.c.thread_id == thread_id)
+                      .where(mentor_comments.c.deleted_at.is_(None))
+                      .order_by(mentor_comments.c.created_at.desc(), mentor_comments.c.id.desc()).limit(1))
+    return row["id"] if row else None
+
+
+async def mark_thread_read(thread_id: str, judge_id: str, *, track: bool = True) -> None:
+    """Przeczytane: `seen_at` = teraz, a (`track`) `last_read_id` = najnowsza wiadomość - stąd „kto odczytał” w wątkach."""
     stamp = C.now()
+    values: Dict[str, Any] = {"seen_at": stamp}
+    if track:
+        latest = await latest_comment_id(thread_id)
+        if latest:
+            values["last_read_id"] = latest
     where = (mentor_thread_reads.c.thread_id == thread_id) & (mentor_thread_reads.c.judge_id == judge_id)
     if await C.one(select(mentor_thread_reads).where(where)):
-        await database.execute(update(mentor_thread_reads).where(where).values(seen_at=stamp))
+        await database.execute(update(mentor_thread_reads).where(where).values(**values))
     else:
-        await database.execute(mentor_thread_reads.insert().values(thread_id=thread_id, judge_id=judge_id, seen_at=stamp))
+        await database.execute(mentor_thread_reads.insert().values(thread_id=thread_id, judge_id=judge_id, **values))
 
 
 class FollowBody(BaseModel):
@@ -1152,8 +1158,11 @@ async def set_follow(thread_id: str, body: FollowBody, actor: Actor = Depends(me
 async def thread_seen(thread_id: str, actor: Actor = Depends(mentor_actor)):
     """Oznacza wątek jako przeczytany przez mnie (zeruje kropkę i podstawę treści zbiorczego push)."""
     await _ctx_for(mentor_threads, thread_id, actor, missing="Nie ma takiego wątku.")
+    if actor.acted_by:
+        # Okiem mentora administrator niczego nie „odczytuje” za mentora.
+        return {"ok": True, "recorded": False}
     await mark_thread_read(thread_id, actor.judge_id)
-    return {"ok": True}
+    return {"ok": True, "recorded": True}
 
 
 async def thread_payload(ctx: Dict[str, Any], thread_id: str) -> Dict[str, Any]:

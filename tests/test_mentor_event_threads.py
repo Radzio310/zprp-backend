@@ -65,4 +65,4 @@ def test_watek_zdarzenia_w_pokoju_i_push(env):
     assert in_room["event"]["kind"] == "penalty" and in_room["unread"] is True
     assert [t["id"] for t in listed] == [thread["id"]]
     assert sent and f"/mecz/m1?zakladka=watki&watek={thread['id']}" in sent[0]["link"]
-    assert sent[0]["extra"] == {"eventKey": KEY, "videoS": "1180.00"}
+    assert {k: sent[0]["extra"][k] for k in ("eventKey", "videoS")} == {"eventKey": KEY, "videoS": "1180.00"} and sent[0]["extra"]["inbox"] == "panel"

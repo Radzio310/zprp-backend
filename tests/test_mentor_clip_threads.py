@@ -106,9 +106,9 @@ def test_push_watku_klipu_niesie_sekunde_i_link_kina(env):
 
     clip, thread, created, replied = env.run(go)
     assert created and all(s["clip_id"] == clip["id"] for s in created)
-    assert created[0]["extra"] == {"clipS": "2.00", "videoS": "102.00"}
+    assert {k: created[0]["extra"][k] for k in ("clipS", "videoS")} == {"clipS": "2.00", "videoS": "102.00"} and created[0]["extra"]["inbox"] == "panel"
     assert f"/klipy?klip={clip['id']}&watek={thread['id']}" in created[0]["link"]
-    assert replied[0]["extra"]["clipS"] == "6.00" and replied[0]["tag"] == f"mentor-thread-{thread['id']}"
+    assert replied[0]["extra"]["clipS"] == "6.00" and replied[0]["tag"] == f"mentor-inbox-panel-{PAIR}"
 
 
 def test_push_data_dodatki_jako_napisy():

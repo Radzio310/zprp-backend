@@ -387,9 +387,9 @@ def test_watki_komentarze_wzmianki(env):
     assert len(after["threads"][0]["comments"]) == 1
     titles = [(s["title"], tuple(s["recipients"])) for s in env.sent]
     assert ("Anna Nowak wspomina o Tobie", (MENTOR,)) in titles
-    assert ("Nowy wątek: Czy to był faul?", (JUDGES[1],)) in titles
+    assert ("Panel mentora", (JUDGES[1],)) in titles
     assert ("Jan Mentor wspomina o Tobie", (JUDGES[1],)) in titles
-    assert ("Czy to był faul?", (JUDGES[0],)) in titles
+    assert ("Panel mentora", (JUDGES[0],)) in titles
 
 
 # ─── Publiczne linki ────────────────────────────────────────────────────────

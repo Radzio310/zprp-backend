@@ -209,7 +209,7 @@ def test_czat_dyskusji_klipu(env):
     assert edited["body"] == "Pierwsza (popr.)" and edited["edited_at"] is not None
     assert read_b["last_read_id"] == reply["message"]["id"] and back["last_read_id"] == reply["message"]["id"]
     assert [r["judge_id"] for r in seen_a["reads"]] == [B] and seen_a["reads"][0]["last_read_id"] == reply["message"]["id"]
-    assert seen_b["reads"] == [] and seen_b["my_last_read_id"] == reply["message"]["id"]
+    assert [r["judge_id"] for r in seen_b["reads"]] == [A] and seen_b["my_last_read_id"] == reply["message"]["id"]
     assert deleted["thread_removed"] is False and deleted["message"]["deleted"] is True and deleted["message"]["body"] == ""
     gone = next(c for c in after["thread"]["comments"] if c["id"] == m["id"])
     assert gone["deleted"] is True and gone["body"] == ""

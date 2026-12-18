@@ -18,6 +18,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from fastapi import HTTPException
 from sqlalchemy import and_, func, or_, select, text, update
 
+from app import mentor_inbox_rules as IR
 from app import mentor_panel_rules as R
 from app.mentoring_rules import state_ref
 from app.db import (
@@ -27,6 +28,7 @@ from app.db import (
     mentor_audit,
     mentor_categories,
     mentor_clips,
+    mentor_comment_reactions,
     mentor_comments,
     mentor_evaluations,
     mentor_match_flags,
@@ -1020,6 +1022,68 @@ def comment_shape(ctx: Dict[str, Any], row: Dict[str, Any], names: Dict[str, Dic
     return shaped
 
 
+# ─── Reakcje i „kto odczytał” (18.12.2026) ──────────────────────────────────
+
+
+def _photo(names: Dict[str, Dict[str, Any]], judge_id: Any) -> Dict[str, Any]:
+    key = R.s(judge_id)
+    entry = names.get(key) or {}
+    return {"judge_id": key, "name": entry.get("full_name") or f"Sędzia {key}", "photo": entry.get("photo_url")}
+
+
+def reactions_shape(reaction_rows: List[Dict[str, Any]], names: Dict[str, Dict[str, Any]], me: str) -> List[Dict[str, Any]]:
+    """`[{key, count, mine, people:[{judge_id, name, photo}]}]` w kolejności palety; bez reakcji = pusta lista."""
+    by_key: Dict[str, List[Dict[str, Any]]] = {}
+    for r in sorted(reaction_rows, key=lambda x: (R.aware(x.get("created_at")) or now(), R.s(x.get("judge_id")))):
+        by_key.setdefault(R.s(r.get("emoji")), []).append(r)
+    return [{"key": k, "count": len(by_key[k]), "mine": any(R.s(r["judge_id"]) == me for r in by_key[k]),
+             "people": [_photo(names, r["judge_id"]) for r in by_key[k]]}
+            for k in IR.REACTION_KEYS if k in by_key]
+
+
+async def reactions_for(comment_ids: Iterable[Any]) -> Dict[str, List[Dict[str, Any]]]:
+    ids = [R.s(i) for i in comment_ids if R.s(i)]
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    if ids:
+        for r in await rows(select(mentor_comment_reactions).where(mentor_comment_reactions.c.comment_id.in_(ids))):
+            out.setdefault(R.s(r["comment_id"]), []).append(r)
+    return out
+
+
+async def read_states(ctx: Dict[str, Any], thread_rows: List[Dict[str, Any]], comments: Dict[str, List[Dict[str, Any]]],
+                      me: str) -> Dict[str, Dict[str, List[Dict[str, Any]]]]:
+    """Per wątek: `reads` (osoby pary i mentorzy z miejscem odczytu, bez wołającego) i `unread_by` (ci, którzy nie
+    doczytali najnowszej wiadomości; autor najnowszej wiadomości liczy się jako czytający)."""
+    members = [m for m in dict.fromkeys([*ctx["judge_ids"], *ctx["mentor_ids"]]) if m and m != me]
+    ids = [t["id"] for t in thread_rows]
+    if not ids or not members:
+        return {i: {"reads": [], "unread_by": []} for i in ids}
+    found: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for r in await rows(select(mentor_thread_reads).where(mentor_thread_reads.c.thread_id.in_(ids))
+                        .where(mentor_thread_reads.c.judge_id.in_(members))):
+        found[(R.s(r["thread_id"]), R.s(r["judge_id"]))] = r
+    names = await people(members)
+    out: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+    for t in thread_rows:
+        items = comments.get(t["id"], [])
+        order = [c["id"] for c in items]
+        created = {c["id"]: R.aware(c.get("created_at")) for c in items}
+        live = [i for i, c in enumerate(items) if c.get("removed_at") is None]
+        latest = live[-1] if live else -1
+        reads, unread_by = [], []
+        for m in members:
+            row = found.get((t["id"], m))
+            if row is not None:
+                row = {**row, "seen_at": R.aware(row.get("seen_at"))}
+            pos = IR.effective_pointer(order, created, row)
+            if pos >= 0:
+                reads.append({**_photo(names, m), "last_read_id": order[pos]})
+            if latest >= 0 and pos < latest and R.s(items[latest].get("author_id")) != m:
+                unread_by.append(_photo(names, m))
+        out[t["id"]] = {"reads": reads, "unread_by": unread_by}
+    return out
+
+
 CLIP_SLIM_KEYS = ("id", "match_id", "video_id", "start_s", "end_s", "title", "source", "match_ms", "half", "verdict")
 
 
@@ -1060,6 +1124,10 @@ async def threads_payload(ctx: Dict[str, Any], thread_rows: List[Dict[str, Any]]
     names = await people({t.get("created_by") for t in thread_rows} | {t.get("acted_by") for t in thread_rows}
                          | {c.get("author_id") for cs in comments.values() for c in cs}
                          | {c.get("acted_by") for cs in comments.values() for c in cs})
+    reaction_rows = await reactions_for(c["id"] for cs in comments.values() for c in cs) if with_comments else {}
+    if reaction_rows:
+        names = {**names, **await people({r["judge_id"] for rs in reaction_rows.values() for r in rs} - set(names))}
+    states = await read_states(ctx, thread_rows, comments, me) if with_comments else {}
     out = []
     for t in thread_rows:
         items = comments.get(t["id"], [])
@@ -1090,6 +1158,9 @@ async def threads_payload(ctx: Dict[str, Any], thread_rows: List[Dict[str, Any]]
             } if anchor else None
         if with_comments:
             shaped["comments"] = [comment_shape(ctx, c, names, clip) for c in items]
+            for c, row in zip(shaped["comments"], items):
+                c["reactions"] = [] if row.get("removed_at") is not None else reactions_shape(reaction_rows.get(row["id"], []), names, me)
+            shaped.update(states.get(t["id"], {"reads": [], "unread_by": []}))
         else:
             last = items[-1] if items else None
             shaped["comments_count"] = len(items)

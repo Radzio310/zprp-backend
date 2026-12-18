@@ -320,6 +320,17 @@ def define_tables(metadata):
         Column("seen_at", DateTime(timezone=True), nullable=False),
         Column("last_read_id", String, nullable=True),  # najdalsza przeczytana wiadomość (czat dyskusji klipu)
     )
+    # Reakcje na wiadomości (18.12.2026): jedna reakcja jednej osoby na wiadomość (zmiana podmienia wiersz).
+    comment_reactions = Table(
+        "mentor_comment_reactions",
+        metadata,
+        Column("comment_id", String, primary_key=True),
+        Column("judge_id", String, primary_key=True),
+        Column("emoji", String, nullable=False),  # like | ok | dislike | haha | heart | clap | fire
+        Column("acted_by", String, nullable=True),  # administrator działający okiem mentora
+        Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    )
+    Index("ix_mentor_comment_reactions_comment", comment_reactions.c.comment_id)
     sheet_seen = Table(
         "mentor_sheet_seen",
         metadata,
@@ -364,6 +375,7 @@ def define_tables(metadata):
         thread_prefs,
         thread_reads,
         sheet_seen,
+        comment_reactions,
     )
 
 
@@ -398,6 +410,11 @@ MIGRATIONS = (
     "ALTER TABLE mentor_comments ADD COLUMN IF NOT EXISTS reply_to VARCHAR",
     "ALTER TABLE mentor_comments ADD COLUMN IF NOT EXISTS removed_at TIMESTAMPTZ",
     "ALTER TABLE mentor_thread_reads ADD COLUMN IF NOT EXISTS last_read_id VARCHAR",
+    # Reakcje na wiadomości i przestrzeń powiadomień (18.12.2026).
+    "CREATE TABLE IF NOT EXISTS mentor_comment_reactions (comment_id VARCHAR NOT NULL, judge_id VARCHAR NOT NULL, "
+    "emoji VARCHAR NOT NULL, acted_by VARCHAR, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (comment_id, judge_id))",
+    "CREATE INDEX IF NOT EXISTS ix_mentor_comment_reactions_comment ON mentor_comment_reactions (comment_id)",
+    "ALTER TABLE mentor_nudges ADD COLUMN IF NOT EXISTS seen_at TIMESTAMPTZ",
     "CREATE INDEX IF NOT EXISTS ix_mentor_comments_client ON mentor_comments (author_id, client_id) WHERE client_id IS NOT NULL",
     "ALTER TABLE mentor_compilation_items ADD COLUMN IF NOT EXISTS label VARCHAR",
     # Kosz pary (25.11.2026): klipy, zrzuty, zestawienia i filmy wracają przez 30 dni.

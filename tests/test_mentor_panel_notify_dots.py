@@ -30,7 +30,7 @@ def test_nowy_watek_idzie_do_wszystkich_poza_autorem(env):
 
     thread, sent, everyone = env.run(go)
     assert everyone == sorted(JUDGES)
-    assert sent["tag"] == f"mentor-thread-{thread['id']}" and sent["target"] == "thread"
+    assert sent["tag"] == f"mentor-inbox-panel-{PAIR}" and sent["target"] == "thread"
     assert sent["thread_id"] == thread["id"] and sent["message_id"]
 
 
@@ -71,8 +71,9 @@ def test_tresc_zbiorcza_od_ostatniego_przeczytania(env):
     sent = env.run(go)
     assert sent["recipients"] == [MENTOR] or sent["recipients"] == [B]
     bodies = {s for s in [sent["body"]]}
-    assert any(b.endswith(": trzecia") for b in bodies)
-    assert any(" i 1 inna: trzecia" in b or b.startswith("Nowak: ") for b in bodies)
+    assert any(b.endswith(". Anna: trzecia") for b in bodies)
+    expected = "3 nieprzeczytane wiadomości w 1 rozmowie" if sent["recipients"] == [MENTOR] else "1 nieprzeczytana wiadomość w 1 rozmowie"
+    assert sent["body"].startswith(expected)
 
 
 def test_kropki_watki_i_oceny(env):

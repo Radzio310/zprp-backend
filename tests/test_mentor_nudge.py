@@ -101,7 +101,7 @@ def test_opcje_wysylka_push_i_ponowienie(env):
     assert len(env.sent) == 2  # ponowienie i odmowa bez drugiego pusha
     push = env.sent[0]
     assert push["recipients"] == [B] and push["target"] == "video_library" and push["title"] == "👉 Anna szturcha Cię · Klipoteka"
-    assert push["extra"] == {"dzial": "klipoteka", "nudge": "1"} and push["link"].endswith("/bastion?dzial=klipoteka")
+    assert {k: push["extra"][k] for k in ("dzial", "nudge", "inbox")} == {"dzial": "klipoteka", "nudge": "1", "inbox": "klipoteka"} and push["extra"]["nudgeId"] and push["link"].endswith("/bastion?dzial=klipoteka")
     assert env.sent[1]["extra"]["dzial"] == "wideoteka" and not env.sent[1]["link"].endswith("dzial=klipoteka")
     assert after["sent_today"] == 2 and 0 < after["targets"][0]["cooldown_s"] <= 600
     assert len(after["recent"]) == 2 and all(r["mine"] for r in after["recent"])

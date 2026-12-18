@@ -39,7 +39,8 @@ def push_data(items: List[Dict[str, Any]]) -> Dict[str, str]:
     data = {
         "type": "handball_bastion", "kind": "handball_bastion", "target": "klip",
         "gameCode": str(first.get("game_code") or ""), "date": str(first.get("date") or ""),
-        "tag": "handball-bastion-klip", "notificationTag": "handball-bastion-klip",
+        # Jedno powiadomienie źródła „Klipoteka” (bez pary: klip należy do osoby); `inbox` otwiera przestrzeń powiadomień.
+        "tag": "mentor-inbox-klipoteka-all", "notificationTag": "mentor-inbox-klipoteka-all", "inbox": "klipoteka",
     }
     if len(items) == 1:
         data["clipId"] = str(first.get("clip_id"))

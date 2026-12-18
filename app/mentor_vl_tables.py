@@ -193,6 +193,8 @@ def define_tables(metadata):
         Column("key", String, nullable=True),
         Column("acted_by", String, nullable=True),
         Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+        #: Odczytanie szturchnięcia przez adresata (przestrzeń powiadomień, 18.12.2026).
+        Column("seen_at", DateTime(timezone=True), nullable=True),
         UniqueConstraint("from_id", "key", name="uq_mentor_nudges_from_key"),
     )
     Index("ix_mentor_nudges_pair_created", nudges.c.pair_id, nudges.c.created_at)
