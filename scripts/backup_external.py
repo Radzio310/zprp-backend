@@ -39,6 +39,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
+# Uruchomiony jako skrypt (`python scripts/backup_external.py`) nie widzi pakietu `app`,
+# a status kopii zapisuje przez app.backup_status_tables. Dokładamy katalog projektu.
+_ROOT = str(Path(__file__).resolve().parents[1])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
 logger = logging.getLogger("backup_external")
 
 REQUIRED_ENVS = [
@@ -147,8 +153,9 @@ def _version_warning(client_version: str, server_version: str) -> Optional[str]:
     m = re.search(r"\)\s*(\d+)", client_version or "") or re.search(r"(\d+)", client_version or "")
     cm = int(m.group(1)) if m else None
     sm = _major(server_version)
-    if cm is not None and sm is not None and cm != sm:
-        return f"UWAGA: wersja główna pg_dump ({cm}) różni się od serwera ({sm})"
+    # Nowszy pg_dump poprawnie zrzuca starszy serwer; problemem jest tylko starszy klient.
+    if cm is not None and sm is not None and cm < sm:
+        return f"UWAGA: pg_dump ({cm}) jest starszy od serwera ({sm}), kopia może się nie udać"
     return None
 
 

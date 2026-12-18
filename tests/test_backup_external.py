@@ -93,6 +93,7 @@ def test_retention_survives_locked_objects():
 def test_version_warning_and_scrub():
     assert be._version_warning("pg_dump (PostgreSQL) 16.4 (Debian 1)", "17.2") is not None
     assert be._version_warning("pg_dump (PostgreSQL) 17.2", "17.1") is None
+    assert be._version_warning("pg_dump (PostgreSQL) 17.12 (Debian 17.12-0+deb13u1)", "16.16 (Debian)") is None
     out = be._scrub("fail postgresql://u:pw@host/db key SEKRET123", ["SEKRET123"])
     assert "pw" not in out and "SEKRET" not in out and "host" not in out
 
