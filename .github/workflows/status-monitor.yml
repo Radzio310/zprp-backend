@@ -1,0 +1,42 @@
+name: status-monitor
+
+on:
+  push:
+    branches: [master]
+    paths: ["status_monitor/**", ".github/workflows/status-monitor.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: status-monitor
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: status_monitor
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: status_monitor/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Migracja D1 (schema.sql jest idempotentna: CREATE ... IF NOT EXISTS)
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: status_monitor
+          command: d1 execute baza-status --remote --file=schema.sql
+      - name: Wdrożenie Workera
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: status_monitor
+          command: deploy

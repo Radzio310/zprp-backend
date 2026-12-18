@@ -18,30 +18,34 @@ Incydent otwiera się po 3 kolejnych błędach, zamyka po 2 sukcesach (Discord d
 `overall` to `down`, gdy krytyczny cel ma otwarty incydent, `degraded`, gdy jakikolwiek cel nie jest `up`, inaczej `ok`.
 Surowe sprawdzenia żyją 7 dni, agregaty dzienne 400 dni (sprzątanie raz na godzinę).
 
-## Wdrożenie (robisz sam, jednorazowo)
+## Wdrożenie przez GitHub Actions (bez wranglera na komputerze)
 
-```bash
-cd zprp-backend/status_monitor
-npm install
-npx wrangler login                       # otwiera przeglądarkę, logowanie do Cloudflare
-npx wrangler d1 create baza-status       # wypisze database_id
-```
+Worker wdraża się sam po każdym pushu na `master` ze zmianą w `status_monitor/**` (plik `.github/workflows/status-monitor.yml`),
+albo ręcznie: GitHub, zakładka Actions, `status-monitor`, Run workflow. Kroki: `npm ci`, typecheck, testy vitest,
+migracja D1 (`schema.sql` ma tylko `CREATE ... IF NOT EXISTS`, więc można ją puszczać wielokrotnie), wdrożenie.
 
-1. Wklej `database_id` do `wrangler.toml` (sekcja `[[d1_databases]]`).
-2. Wpisz adres bastion-connectora w `BASTION_CONNECTOR_URL` w `wrangler.toml` (bez `/health`).
-3. Załóż tabele i wdróż:
+Jednorazowa konfiguracja:
 
-```bash
-npx wrangler d1 execute baza-status --remote --file=schema.sql
-npx wrangler secret put DISCORD_WEBHOOK_URL   # wklej adres webhooka z Discorda
-npx wrangler deploy
-```
+1. **Token Cloudflare.** dash.cloudflare.com, ikona profilu, My Profile, API Tokens, Create Token, Create Custom Token.
+   Uprawnienia (wszystkie z poziomu Account): `Workers Scripts: Edit`, `D1: Edit`, `Account Settings: Read`.
+   Account Resources: Include, twoje konto. Create Token i skopiuj wartość (pokaże się raz).
+2. **Account ID.** Panel Cloudflare, Workers & Pages, po prawej "Account ID" (to samo w adresie panelu po `dash.cloudflare.com/`).
+3. **Sekrety w GitHubie.** Repo zprp-backend, Settings, Secrets and variables, Actions, New repository secret:
+   `CLOUDFLARE_API_TOKEN` (token z kroku 1) i `CLOUDFLARE_ACCOUNT_ID` (z kroku 2).
+4. **Baza D1 z przeglądarki.** Panel Cloudflare, Storage & Databases, D1 SQL Database, Create database, nazwa dokładnie `baza-status`.
+   Na stronie bazy skopiuj "Database ID".
+5. **database_id.** Wklej go do `status_monitor/wrangler.toml` w miejsce `WKLEJ_TUTAJ_ID_Z_WRANGLER_D1_CREATE`, commit i push na master
+   (to uruchomi pierwsze wdrożenie, które samo założy tabele).
+6. **Zmienne i sekret w panelu Cloudflare.** Workers & Pages, `baza-status-monitor` (pojawi się po pierwszym wdrożeniu), Settings, Variables and Secrets:
+   - `DISCORD_WEBHOOK_URL`, typ Secret: adres webhooka (Discord: ustawienia kanału, Integracje, Webhooki, Nowy webhook, Kopiuj adres),
+   - `BASTION_CONNECTOR_URL`, typ Text: adres bastion-connectora bez `/health`.
+   Dzięki `keep_vars = true` w `wrangler.toml` kolejne wdrożenia ich nie kasują. Jeśli dodasz je przed pierwszym wdrożeniem, panel i tak ich nie zachowa
+   bez istniejącego Workera, więc zrób to po kroku 5.
+7. **Adres Workera.** Settings, Domains & Routes: workers.dev albo własna domena (np. `status-api.bazapodreka.app`). Sprawdź `https://<adres>/status.json`.
+8. **Strona /status.** W Vercel, projekt BAZA_web, Settings, Environment Variables: `EXPO_PUBLIC_STATUS_API_URL` = `https://<adres>/status.json`
+   (Production i Preview), potem Redeploy.
 
-Discord: Ustawienia kanału, Integracje, Webhooki, Nowy webhook, Kopiuj adres.
-Po wdrożeniu `https://baza-status-monitor.<twoje-konto>.workers.dev/status.json` zwraca dane. Własny adres
-(np. `status-api.bazapodreka.app`) dodasz w panelu Cloudflare: Workers, baza-status-monitor, Settings, Domains & Routes.
-
-Test lokalny: `npx wrangler dev --test-scheduled`, potem `curl "http://localhost:8787/__scheduled"` uruchamia jedno sprawdzenie.
+Test lokalny (wymaga wranglera, którego nie da się zainstalować na Windows ARM): `npx wrangler dev --test-scheduled`.
 Testy logiki: `npm test`. Typy: `npm run typecheck`.
 
 ## Kontrakt `/status.json`

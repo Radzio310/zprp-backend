@@ -12,12 +12,14 @@ binding = "DB"
 database_name = "baza-status"
 database_id = "WKLEJ_TUTAJ_ID_Z_WRANGLER_D1_CREATE"
 
+# Zmienne ustawione w panelu przetrwają kolejne wdrożenia z GitHuba.
+keep_vars = true
+
 [vars]
 API_URL = "https://api.bazapodreka.app"
 LEGACY_API_URL = "https://zprp-backend-production.up.railway.app"
 WEB_URL = "https://www.bazapodreka.app"
 SITE_URL = "https://bazaapp.online"
-# Adres bastion-connectora (bez /health). Puste = ten cel jest pomijany.
-BASTION_CONNECTOR_URL = ""
+# BASTION_CONNECTOR_URL (adres bez /health) ustaw w panelu Cloudflare; bez niego ten cel jest pomijany.
 BACKUP_STATUS_URL = "https://api.bazapodreka.app/public/ops/backup-status"
 # Sekrety (wrangler secret put): DISCORD_WEBHOOK_URL
