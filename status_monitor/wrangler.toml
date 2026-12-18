@@ -10,7 +10,7 @@ crons = ["* * * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "baza-status"
-database_id = "WKLEJ_TUTAJ_ID_Z_WRANGLER_D1_CREATE"
+database_id = "6596ebb3-0330-4393-b041-d8406c2079be"
 
 # Zmienne ustawione w panelu przetrwają kolejne wdrożenia z GitHuba.
 keep_vars = true
