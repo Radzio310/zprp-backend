@@ -35,6 +35,7 @@ from app.scorekeeper_protocol import protocol_blob
 from app.db import database, scorekeeper_run as SK
 from app.release_stories import require_release_admin
 from app.training_text import actor_text
+from app.scorekeeper_officials import remap_officials, remap_ticker, slot_map
 from app.scorekeeper_table import table_from
 from app.zprp_public import event_rules as R, events as EV, proel_live_rules as L
 
@@ -143,7 +144,8 @@ def _lineup_side(lu: Optional[Dict[str, Any]], team_name: str,
     return {
         "nation": lu.get("nation"), "team_name": team_name,
         "players": [player(p) for p in lu.get("players") or []],
-        "officials": [{"letter": o.get("letter"), "name": o.get("name")} for o in lu.get("officials") or []],
+        # Litery spoza A-E (EHF: do H, z dziurami) na wolnych miejscach A-E - aplikacja zna tylko A-E.
+        "officials": [{"letter": o.get("letter"), "name": o.get("name")} for o in remap_officials(lu.get("officials"))],
     }
 
 
@@ -209,7 +211,15 @@ async def _detail(match_id: str) -> Dict[str, Any]:
 
 async def _ticker(match_id: str) -> Dict[str, Any]:
     try:
-        return await EV.event_ticker(match_id)
+        ticker = await EV.event_ticker(match_id)
+        # Oficjele EHF przeniesieni na miejsca A-E tak samo jak w składzie z `setup`.
+        try:
+            lineups = (await EV.event_match(match_id)).get("lineups") or {}
+            maps = {side: slot_map((lineups.get(side) or {}).get("officials")) for side in ("home", "away")}
+            return remap_ticker(ticker, maps)
+        except Exception as exc:  # noqa: BLE001 - bez składu porównujemy litery jak są
+            log.warning("[scorekeeper] litery oficjeli %s: %s", match_id, exc)
+            return ticker
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001 - porównanie bez EHF to „brak danych", nie błąd zapisu
