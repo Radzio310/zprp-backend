@@ -1,6 +1,8 @@
 name = "baza-status-monitor"
 main = "src/index.ts"
 compatibility_date = "2025-01-01"
+# Zmienne ustawione w panelu przetrwają kolejne wdrożenia z GitHuba (musi stać przed pierwszą sekcją [..]).
+keep_vars = true
 
 # Sprawdzenie co minutę.
 [triggers]
@@ -12,8 +14,6 @@ binding = "DB"
 database_name = "baza-status"
 database_id = "6596ebb3-0330-4393-b041-d8406c2079be"
 
-# Zmienne ustawione w panelu przetrwają kolejne wdrożenia z GitHuba.
-keep_vars = true
 
 [vars]
 API_URL = "https://api.bazapodreka.app"
