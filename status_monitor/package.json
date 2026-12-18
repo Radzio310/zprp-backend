@@ -1,0 +1,18 @@
+{
+  "name": "baza-status-monitor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Monitor dostępności BAZA: Cloudflare Worker + D1, dane dla bazapodreka.app/status",
+  "scripts": {
+    "dev": "wrangler dev --test-scheduled",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250101.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0",
+    "wrangler": "^3.90.0"
+  }
+}

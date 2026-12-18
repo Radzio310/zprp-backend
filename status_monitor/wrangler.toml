@@ -1,0 +1,23 @@
+name = "baza-status-monitor"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+# Sprawdzenie co minutę.
+[triggers]
+crons = ["* * * * *"]
+
+# Po `wrangler d1 create baza-status` wklej tu prawdziwe database_id.
+[[d1_databases]]
+binding = "DB"
+database_name = "baza-status"
+database_id = "WKLEJ_TUTAJ_ID_Z_WRANGLER_D1_CREATE"
+
+[vars]
+API_URL = "https://api.bazapodreka.app"
+LEGACY_API_URL = "https://zprp-backend-production.up.railway.app"
+WEB_URL = "https://www.bazapodreka.app"
+SITE_URL = "https://bazaapp.online"
+# Adres bastion-connectora (bez /health). Puste = ten cel jest pomijany.
+BASTION_CONNECTOR_URL = ""
+BACKUP_STATUS_URL = "https://api.bazapodreka.app/public/ops/backup-status"
+# Sekrety (wrangler secret put): DISCORD_WEBHOOK_URL
