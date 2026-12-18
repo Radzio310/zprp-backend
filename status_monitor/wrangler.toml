@@ -19,7 +19,7 @@ database_id = "6596ebb3-0330-4393-b041-d8406c2079be"
 API_URL = "https://api.bazapodreka.app"
 LEGACY_API_URL = "https://zprp-backend-production.up.railway.app"
 WEB_URL = "https://www.bazapodreka.app"
-SITE_URL = "https://bazaapp.online"
+SITE_URL = "https://www.bazapodreka.app/baza"
 # BASTION_CONNECTOR_URL (adres bez /health) ustaw w panelu Cloudflare; bez niego ten cel jest pomijany.
 BACKUP_STATUS_URL = "https://api.bazapodreka.app/public/ops/backup-status"
 # Sekrety (wrangler secret put): DISCORD_WEBHOOK_URL

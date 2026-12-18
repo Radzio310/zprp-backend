@@ -22,7 +22,7 @@ export function targetsFor(env: Env): TargetDef[] {
     { id: "api", name: "Serwer BAZA (api.bazapodreka.app)", group: "api", url: `${trim(env.API_URL)}/health`, critical: true },
     { id: "api_legacy", name: "Serwer zapasowy (Railway)", group: "api", url: `${trim(env.LEGACY_API_URL)}/health`, critical: false },
     { id: "web", name: "BAZA pod Ręką (www.bazapodreka.app)", group: "web", url: env.WEB_URL, critical: true },
-    { id: "site", name: "Strona produktu (bazaapp.online)", group: "web", url: env.SITE_URL, critical: false },
+    { id: "site", name: "Strona produktu (bazapodreka.app/baza)", group: "web", url: env.SITE_URL, critical: false },
   ];
   if (env.BASTION_CONNECTOR_URL && env.BASTION_CONNECTOR_URL.trim()) {
     list.push({ id: "connector", name: "Bastion connector", group: "connector", url: `${trim(env.BASTION_CONNECTOR_URL.trim())}/health`, critical: false });
