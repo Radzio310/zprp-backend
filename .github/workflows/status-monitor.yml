@@ -26,7 +26,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - name: Migracja D1 (schema.sql jest idempotentna: CREATE ... IF NOT EXISTS)
+      - name: "Migracja D1 (schema.sql jest idempotentna, CREATE ... IF NOT EXISTS)"
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
