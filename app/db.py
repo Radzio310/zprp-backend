@@ -5094,6 +5094,11 @@ from app.client_error_tables import define_tables as _define_client_error_tables
 
 client_error_reports = _define_client_error_tables(metadata)
 
+# Metryki ruchu serwera, zrzut co minutę (`app/ops_metrics.py`) - bez danych osobowych.
+from app.ops_metrics_tables import define_tables as _define_ops_metrics_tables
+
+ops_metrics_minute = _define_ops_metrics_tables(metadata)
+
 # Funkcje produktowe BAZA pod RĘKĄ: raporty, sesje klubowe i Talenty.
 from app.pod_reka_tables import define_tables as _define_pod_reka_tables
 

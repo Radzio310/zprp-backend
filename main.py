@@ -291,9 +291,13 @@ app.state.limiter = limiter
 app.add_middleware(SlowAPIMiddleware)
 from app import loop_lag as _loop_lag
 app.add_middleware(_loop_lag.RequestNoteMiddleware)
+# Metryki ruchu (app/ops_metrics.py): liczniki w pamięci, zrzut do bazy raz na minutę.
+from app import ops_metrics as _ops_metrics
+app.add_middleware(_ops_metrics.OpsMetricsMiddleware)
 # Odpowiedzi JSON (np. /silesia/offtimes/all) idą skompresowane; małe zostają bez zmian.
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.include_router(_loop_lag.make_router())
+app.include_router(_ops_metrics.router)
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 install_google_refresh_handlers(app)
 
@@ -1297,6 +1301,7 @@ async def _cleanup_loop():
 async def startup():
     await database.connect()
     _loop_lag.start()  # monitor opóźnienia pętli (GET /admin/loop-lag)
+    _ops_metrics.start()  # zrzut metryk ruchu co minutę (GET /admin/ops/metrics)
     # Wątki z parsowaniem (bs4, JSON) dzielą GIL z pętlą: krótszy kwant (1 ms zamiast 5 ms)
     # i ograniczona pula, żeby pętla szybko wracała do głosu mimo kilku parserów naraz.
     import sys as _sys
@@ -2014,6 +2019,7 @@ async def shutdown():
     except Exception:
         logger.debug("ProEl ZPRP: zamknięcie klienta nieudane", exc_info=True)
 
+    await _ops_metrics.stop()  # ostatni zrzut liczników przed odłączeniem bazy
     await database.disconnect()
     logger.info("✅ Disconnected from the database")
 
