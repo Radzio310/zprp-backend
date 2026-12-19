@@ -414,7 +414,7 @@ async def event_ticker(match_id: str) -> Dict[str, Any]:
             return hit["data"]
         if card["status"] == "finished":
             stored = await S.ticker(match_id)
-            if stored and stored.get("state") == "finished":
+            if stored and stored.get("state") == "finished" and stored.get("v") == TK.PARSE_VERSION:
                 _tickers[match_id] = {"at": time.monotonic() + 3600, "data": stored}
                 return stored
         try:

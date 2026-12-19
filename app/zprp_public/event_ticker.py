@@ -23,6 +23,8 @@ SHOT_RESULTS = {"GOAL": "goal", "SAVE": "save", "POST": "post", "MISS": "miss", 
 SIMPLE = {"TO": "turnover", "ST": "steal", "TE": "tech_fault", "TMS": "two_min", "RFP": "seven_m_awarded", "TOUT": "timeout",
           "YC": "yellow", "WAR": "yellow", "RC": "red", "DIS": "red", "BC": "blue"}
 MPS_TO_KMH = 3.6
+# Wersja kształtu relacji: zapisana relacja w starszej wersji jest pobierana z EHF od nowa.
+PARSE_VERSION = 2
 
 
 def _int(v: Any) -> Optional[int]:
@@ -254,6 +256,7 @@ def parse(data: Dict[str, Any], match_id: str, fetched_at: str) -> Dict[str, Any
                     for r in (player_stats.get("topRunningDistance") or [])[:5] if _num(r.get("runningDistance"))]
 
     return {
+        "v": PARSE_VERSION,
         "match_id": match_id,
         "live": state == "live",
         "state": state,
