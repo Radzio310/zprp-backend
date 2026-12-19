@@ -282,3 +282,21 @@ def test_yellow_card_for_team_official_keeps_person():
     ev = [e for e in TK.parse(data, "x", "now")["events"] if e["type"] == "yellow"][0]
     assert ev["side"] == "away"
     assert ev["player"] == {"name": "Arne Senstad", "number": None, "letter": "B"}
+
+
+def test_team_total_km_from_motion_averages():
+    from app.zprp_public import event_ticker as TK
+
+    events = [
+        {"sec": 0, "side": None, "type": "period_start", "player": None},
+        {"sec": 1200, "side": "home", "type": "two_min", "player": {"name": "A", "number": 5}},
+        {"sec": 1300, "side": "home", "type": "yellow", "player": {"name": "Coach", "number": None, "letter": "A"}},
+        {"sec": 3600, "side": None, "type": "match_end", "player": None},
+    ]
+    court = TK.court_seconds(events)
+    assert court == {"home": 7 * 3600 - 120, "away": 7 * 3600}
+    # 2 km srednio przy 30 min sredniego czasu gry: 25 080 s / 1800 s = 13,9 zawodniczki -> 27,9 km
+    assert TK.team_total_km(2000, 1800, court["home"]) == 27.9
+    # liczba grajacych nie przekracza 16
+    assert TK.team_total_km(2000, 1000, court["away"]) == 32.0
+    assert TK.team_total_km(None, 1800, 25000) is None

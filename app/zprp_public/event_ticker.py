@@ -47,6 +47,32 @@ def clock(when: Any) -> Tuple[int, str]:
     return mi * 60 + se, f"{mi}:{se:02d}"
 
 
+COURT_PLAYERS = 7
+SQUAD_MAX = 16
+SUSPENSION_S = 120
+
+
+def court_seconds(events: List[Dict[str, Any]]) -> Dict[str, int]:
+    """Łączny czas zawodniczek drużyny na boisku: 7 x czas meczu minus 2 min za każdą karę wykluczenia."""
+    played = max((e["sec"] for e in events if e.get("sec") is not None), default=0)
+    played = min(played, 80 * 60)
+    out = {}
+    for s in ("home", "away"):
+        pen = sum(1 for e in events if e.get("side") == s and e.get("type") in ("two_min", "red") and (e.get("player") or {}).get("number") is not None)
+        out[s] = max(0, COURT_PLAYERS * played - pen * SUSPENSION_S)
+    return out
+
+
+def team_total_km(avg_m: Optional[float], avg_play_s: Optional[float], court_s: Optional[int]) -> Optional[float]:
+    """Łączny dystans drużyny. EHF daje średnią dystansu i średni czas gry tych samych zawodniczek,
+    więc ich iloraz to metry na sekundę na boisku; razy łączny czas na boisku daje sumę.
+    Liczba grających nie przekroczy 16 (górna granica, gdy czas na boisku jest zawyżony)."""
+    if not avg_m or not avg_play_s or not court_s:
+        return None
+    players = min(court_s / avg_play_s, SQUAD_MAX)
+    return round(avg_m * players / 1000, 1)
+
+
 def _person(given: Any, family: Any) -> str:
     return " ".join(x for x in (str(given or "").strip(), str(family or "").strip()) if x)
 
@@ -202,17 +228,29 @@ def parse(data: Dict[str, Any], match_id: str, fetched_at: str) -> Dict[str, Any
         s = team_side(row)
         if s and _num(row.get("max")):
             speed_teams[s] = {"max": round(_num(row["max"]) * MPS_TO_KMH, 1), "avg": round((_num(row.get("avg")) or 0) * MPS_TO_KMH, 1)}
+    sprint_teams: Dict[str, Any] = {"home": None, "away": None}
+    for row in team_stats.get("sprintSpeeds") or []:
+        s = team_side(row)
+        if s and _num(row.get("max")):
+            sprint_teams[s] = {"max": round(_num(row["max"]) * MPS_TO_KMH, 1), "avg": round((_num(row.get("avg")) or 0) * MPS_TO_KMH, 1)}
+    avg_play = {team_side(r): _num(r.get("avg")) for r in team_stats.get("playingTimes") or []}
+    court = court_seconds(events)
     distance: Dict[str, Any] = {"home": None, "away": None}
     for row in team_stats.get("runningDistances") or []:
         s = team_side(row)
         if s and _num(row.get("avg")):
-            distance[s] = {"avg_km": round(_num(row["avg"]) / 1000, 2), "max_km": round((_num(row.get("max")) or 0) / 1000, 2)}
-    fastest = [{"kmh": round(_num(r.get("speed")) * MPS_TO_KMH, 1), "t": clock(r.get("time"))[1], "side": team_side(r), "player": who(r)}
+            distance[s] = {"avg_km": round(_num(row["avg"]) / 1000, 2), "max_km": round((_num(row.get("max")) or 0) / 1000, 2),
+                           "total_km": team_total_km(_num(row["avg"]), avg_play.get(s), court.get(s))}
+    def dist_m(r: Dict[str, Any]) -> Optional[float]:
+        return round(_num(r.get("distance")), 1) if _num(r.get("distance")) else None
+
+    fastest = [{"kmh": round(_num(r.get("speed")) * MPS_TO_KMH, 1), "t": clock(r.get("time"))[1], "side": team_side(r), "player": who(r), "dist_m": dist_m(r)}
                for r in (player_stats.get("fastestShots") or [])[:5] if _num(r.get("speed"))]
-    sprints = [{"kmh": round(_num(r.get("speed")) * MPS_TO_KMH, 1), "t": clock(r.get("time"))[1], "side": team_side(r), "player": who(r)}
+    sprints = [{"kmh": round(_num(r.get("speed")) * MPS_TO_KMH, 1), "t": clock(r.get("time"))[1], "side": team_side(r), "player": who(r), "dist_m": dist_m(r)}
                for r in (player_stats.get("fastestSprints") or [])[:5] if _num(r.get("speed"))]
     top_distance = [{"km": round(_num(r.get("runningDistance")) / 1000, 2), "side": team_side(r), "player": who(r),
-                     "playing_min": round(_int(r.get("playingTime")) / 60) if _int(r.get("playingTime")) else None}
+                     "playing_min": round(_int(r.get("playingTime")) / 60) if _int(r.get("playingTime")) else None,
+                     "ball_s": _int(r.get("ballPossessionTime"))}
                     for r in (player_stats.get("topRunningDistance") or [])[:5] if _num(r.get("runningDistance"))]
 
     return {
@@ -226,7 +264,8 @@ def parse(data: Dict[str, Any], match_id: str, fetched_at: str) -> Dict[str, Any
         "events": events,
         "lead": lead if len(lead) > 1 else [],
         "shots": shots,
-        "speed": {"fastest": fastest, "sprints": sprints, "teams": speed_teams},
+        "speed": {"fastest": fastest, "sprints": sprints, "teams": speed_teams,
+                  "sprint_teams": sprint_teams if (sprint_teams["home"] or sprint_teams["away"]) else None},
         "distance": distance if (distance["home"] or distance["away"]) else None,
         "top_distance": top_distance,
         "timeouts": timeouts,
