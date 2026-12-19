@@ -10,7 +10,7 @@ i wystawia `GET /status.json` dla strony `bazapodreka.app/status`. Nic tu nie je
 | `api` | `https://api.bazapodreka.app/health` | api (krytyczny) |
 | `api_legacy` | `https://zprp-backend-production.up.railway.app/health` | api |
 | `web` | `https://www.bazapodreka.app` | web (krytyczny) |
-| `site` | `https://bazaapp.online` | web |
+| `site` | `https://www.bazapodreka.app/baza` | web |
 | `connector` | `BASTION_CONNECTOR_URL` + `/health` (pomijany, gdy zmienna pusta) | connector |
 
 Sprawdzenie jest udane przy kodzie 2xx w 10 s. Odpowiedź wolniejsza niż 2,5 s daje stan `degraded`.
@@ -72,7 +72,7 @@ Ten monitor stoi na Cloudflare, więc nie zauważy awarii samego Cloudflare. Dru
    - `https://api.bazapodreka.app/health` (oczekiwany kod 200), to najważniejszy
    - `https://zprp-backend-production.up.railway.app/health`
    - `https://www.bazapodreka.app`
-   - `https://bazaapp.online`
+   - `https://www.bazapodreka.app/baza`
    - adres bastion-connectora + `/health`
    - `https://<adres workera>/status.json` ze słowem kluczowym `"overall":"ok"`: gdy Worker padnie, Better Stack to zauważy
 3. Alarm po 2 nieudanych sprawdzeniach, powiadomienie na e-mail i w aplikacji Better Stack (ustaw ją na telefonie).
