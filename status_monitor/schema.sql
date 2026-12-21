@@ -39,3 +39,18 @@ CREATE TABLE IF NOT EXISTS target_state (
   last_ms INTEGER,
   last_ts INTEGER
 );
+
+-- Agregaty godzinowe (h = ts / 3600), trzymane 48 h: uptime z 24 h bez skanowania surowych sprawdzeń.
+CREATE TABLE IF NOT EXISTS hourly (
+  h INTEGER NOT NULL,
+  target TEXT NOT NULL,
+  checks INTEGER NOT NULL DEFAULT 0,
+  ok_checks INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (h, target)
+);
+-- Gotowa odpowiedź /status.json, układana przez cron raz na minutę (odczyt strony = 1 wiersz).
+CREATE TABLE IF NOT EXISTS snapshot (
+  id INTEGER PRIMARY KEY,
+  body TEXT NOT NULL,
+  built_at INTEGER NOT NULL
+);

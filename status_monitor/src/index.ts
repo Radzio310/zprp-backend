@@ -76,6 +76,10 @@ export async function runChecks(env: Env, nowSec = Math.floor(Date.now() / 1000)
         "INSERT INTO daily (date, target, checks, ok_checks, ms_sum, incidents) VALUES (?, ?, 1, ?, ?, 0) " +
         "ON CONFLICT(date, target) DO UPDATE SET checks = checks + 1, ok_checks = ok_checks + excluded.ok_checks, ms_sum = ms_sum + excluded.ms_sum",
       ).bind(date, id, r.ok ? 1 : 0, r.ms),
+      env.DB.prepare(
+        "INSERT INTO hourly (h, target, checks, ok_checks) VALUES (?, ?, 1, ?) " +
+        "ON CONFLICT(h, target) DO UPDATE SET checks = checks + 1, ok_checks = ok_checks + excluded.ok_checks",
+      ).bind(Math.floor(nowSec / 3600), id, r.ok ? 1 : 0),
     ];
     let message: string | null = null;
     if (action === "open") {
@@ -102,6 +106,30 @@ export async function runChecks(env: Env, nowSec = Math.floor(Date.now() / 1000)
   }
   // Sprzątanie raz na godzinę (minuta 0).
   if (Math.floor(nowSec / 60) % 60 === 0) await prune(env.DB, nowSec);
+  // Gotowa odpowiedź dla strony: liczona raz na minutę tutaj, a nie przy każdym otwarciu
+  // (wcześniej każde GET skanowało dobę surowych sprawdzeń i wyczerpywało dzienny limit odczytów D1).
+  await storeSnapshot(env, nowSec);
+}
+
+const BACKUP_EVERY_MIN = 10;
+
+export async function storeSnapshot(env: Env, nowSec: number): Promise<string> {
+  const prev = await env.DB.prepare("SELECT body FROM snapshot WHERE id = 1").first<{ body: string }>();
+  let backup: unknown = null;
+  if (prev && Math.floor(nowSec / 60) % BACKUP_EVERY_MIN !== 0) {
+    try {
+      backup = (JSON.parse(prev.body) as { backup?: unknown }).backup ?? null;
+    } catch {
+      backup = null;
+    }
+  } else {
+    backup = await fetchBackup(env);
+  }
+  const body = JSON.stringify(await buildStatus(env, nowSec, backup));
+  await env.DB.prepare(
+    "INSERT INTO snapshot (id, body, built_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, built_at = excluded.built_at",
+  ).bind(body, nowSec).run();
+  return body;
 }
 
 export async function prune(db: D1Database, nowSec: number): Promise<void> {
@@ -109,6 +137,7 @@ export async function prune(db: D1Database, nowSec: number): Promise<void> {
   const dailyCut = dayKey(nowSec - DAILY_RETENTION_DAYS * 86400);
   await db.batch([
     db.prepare("DELETE FROM checks WHERE ts < ?").bind(rawCut),
+    db.prepare("DELETE FROM hourly WHERE h < ?").bind(Math.floor(nowSec / 3600) - 48),
     db.prepare("DELETE FROM daily WHERE date < ?").bind(dailyCut),
     db.prepare("DELETE FROM incidents WHERE ended_at IS NOT NULL AND ended_at < ?").bind(nowSec - DAILY_RETENTION_DAYS * 86400),
   ]);
@@ -116,7 +145,7 @@ export async function prune(db: D1Database, nowSec: number): Promise<void> {
 
 const iso = (s: number | null) => (s === null ? null : new Date(s * 1000).toISOString());
 
-export async function buildStatus(env: Env, nowSec = Math.floor(Date.now() / 1000)): Promise<unknown> {
+export async function buildStatus(env: Env, nowSec = Math.floor(Date.now() / 1000), backup?: unknown): Promise<unknown> {
   const today = dayKey(nowSec);
   const since90 = dayKey(nowSec - (DAYS_IN_CONTRACT - 1) * 86400);
   const targets = [];
@@ -126,7 +155,9 @@ export async function buildStatus(env: Env, nowSec = Math.floor(Date.now() / 100
       .first<{ consec_fail: number; consec_ok: number; open_incident_id: number | null; last_ms: number | null; last_ts: number | null }>();
     const counters: Counters = { consecFail: st?.consec_fail ?? 0, consecOk: st?.consec_ok ?? 0, openIncidentId: st?.open_incident_id ?? null };
     const state = targetState(counters, st?.last_ms ?? null, counters.consecFail === 0);
-    const h24 = await env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(ok), 0) AS ok FROM checks WHERE target = ? AND ts >= ?").bind(t.id, nowSec - 86400)
+    // Ostatnie 24 pełne godziny plus bieżąca, z agregatów godzinowych (do 25 wierszy zamiast ~1440).
+    const h24 = await env.DB.prepare("SELECT COALESCE(SUM(checks), 0) AS n, COALESCE(SUM(ok_checks), 0) AS ok FROM hourly WHERE target = ? AND h > ?")
+      .bind(t.id, Math.floor(nowSec / 3600) - 24)
       .first<{ n: number; ok: number }>();
     const { results } = await env.DB.prepare("SELECT date, checks, ok_checks, incidents FROM daily WHERE target = ? AND date >= ? ORDER BY date").bind(t.id, since90)
       .all<DailyRow>();
@@ -144,7 +175,7 @@ export async function buildStatus(env: Env, nowSec = Math.floor(Date.now() / 100
     id: i.id, target_id: i.target, started_at: iso(i.started_at), ended_at: iso(i.ended_at),
     duration_s: (i.ended_at ?? nowSec) - i.started_at, cause: i.cause ?? "",
   }));
-  return { generated_at: iso(nowSec), overall: overallOf(forOverall), targets, incidents, backup: await fetchBackup(env) };
+  return { generated_at: iso(nowSec), overall: overallOf(forOverall), targets, incidents, backup: backup === undefined ? await fetchBackup(env) : backup };
 }
 
 async function fetchBackup(env: Env): Promise<unknown | null> {
@@ -176,24 +207,17 @@ export default {
     ctx.waitUntil(runChecks(env));
   },
 
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const origin = request.headers.get("origin");
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: headers(origin) });
     if (request.method !== "GET" || url.pathname !== "/status.json") {
       return new Response(JSON.stringify({ error: "not_found" }), { status: 404, headers: headers(origin) });
     }
-    // Cache 30 s na krawędzi: odpowiedź jest taka sama dla wszystkich (CORS dokładamy po odczycie).
-    const cache = caches.default;
-    const key = new Request(`${url.origin}/status.json`);
-    let body: string;
-    const hit = await cache.match(key);
-    if (hit) {
-      body = await hit.text();
-    } else {
-      body = JSON.stringify(await buildStatus(env));
-      ctx.waitUntil(cache.put(key, new Response(body, { headers: { "cache-control": "public, max-age=30" } })));
-    }
+    // Odpowiedź z gotowego zrzutu (1 wiersz). Gdy zrzutu brak albo cron stoi > 5 min, liczymy na miejscu.
+    const nowSec = Math.floor(Date.now() / 1000);
+    const snap = await env.DB.prepare("SELECT body, built_at FROM snapshot WHERE id = 1").first<{ body: string; built_at: number }>();
+    const body = snap && nowSec - snap.built_at <= 300 ? snap.body : await storeSnapshot(env, nowSec);
     return new Response(body, { headers: headers(origin) });
   },
 } satisfies ExportedHandler<Env>;
