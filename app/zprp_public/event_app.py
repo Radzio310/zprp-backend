@@ -91,6 +91,8 @@ def app_item(full: Dict[str, Any], ev: Dict[str, Any], win: Dict[str, Any], now:
     item = {k: full.get(k) for k in keys}
     item["stage"] = stage(ev, now)
     item["next_match"] = slim(full.get("next_match"))
+    item["podium"] = full.get("podium")
+    item["final_match"] = slim(full.get("final_match"))
     code = full.get("focus_team")
     mine = _sort([c for c in full.get("matches") or [] if code and code in (c.get("home_nation"), c.get("away_nation"))])
     item["focus_next"] = slim(next((c for c in mine if c["status"] != "finished"), None))
@@ -210,6 +212,8 @@ def digest(full: Dict[str, Any], ev: Dict[str, Any], now: datetime) -> Dict[str,
         "live_count": full.get("live_count"),
         "today_count": len(todays),
         "headline": full.get("headline"),
+        "podium": full.get("podium"),
+        "final_match": slim(full.get("final_match")),
         "today": [slim(c) for c in todays],
         "recent": [slim(c) for c in recent],
         "next_match": slim(full.get("next_match")),

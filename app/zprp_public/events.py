@@ -193,7 +193,8 @@ async def _state(slug: str) -> Dict[str, Any]:
 
 def _summary_of(full: Dict[str, Any]) -> Dict[str, Any]:
     keys = ("slug", "name", "short_name", "starts_on", "ends_on", "status", "accent", "accent2", "hosts", "home_city",
-            "focus_team", "next_match", "live_count", "today_count", "matches_total", "matches_played", "headline")
+            "focus_team", "next_match", "live_count", "today_count", "matches_total", "matches_played", "headline",
+            "podium", "final_match")
     return {k: full.get(k) for k in keys}
 
 

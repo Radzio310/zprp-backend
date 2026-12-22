@@ -266,3 +266,22 @@ def test_verb_agrees_with_plural_country_names():
     assert R._verb("Niemcy", "gra", "grają") == "grają"
     assert R._verb("Wyspy Owcze", "gra", "grają") == "grają"
     assert R._verb("Polska", "gra", "grają") == "gra"
+
+
+def test_podium_and_finished_headline():
+    from app.zprp_public import event_rules as RR
+
+    def card(mid, phase, rnd, h, a, sh, sa, status="finished"):
+        return {"match_id": mid, "event": {"phase": phase}, "round_name": rnd, "status": status,
+                "home_nation": h, "away_nation": a, "home_iso2": h.lower()[:2], "away_iso2": a.lower()[:2],
+                "home_team_name": h, "away_team_name": a, "score_home": sh, "score_away": sa,
+                "winner": "home" if sh > sa else "away", "scheduled_at": None}
+
+    cards = [card("1", "final", "Finał", "FRA", "GER", 28, 18), card("2", "placement", "Mecz o 3. miejsce", "NOR", "HUN", 38, 41)]
+    top = RR.podium(cards)
+    assert [t["nation"] for t in top] == ["FRA", "GER", "HUN"]
+    assert RR.final_match(cards)["match_id"] == "1"
+    import datetime as _d
+    h = RR.headline({"focus_team": "POL", "home_city": "Katowice"}, cards, _d.date.today())
+    assert h.startswith("Złoto: FRA") and "brąz: HUN" in h
+    assert RR.podium([card("1", "final", "Finał", "FRA", "GER", 0, 0, status="scheduled")]) is None

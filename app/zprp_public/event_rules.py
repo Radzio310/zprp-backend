@@ -565,6 +565,25 @@ def _final_ranks(cards: List[Dict[str, Any]]) -> Dict[str, int]:
     return {k: v for k, v in ranks.items() if k}
 
 
+def podium(cards: List[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
+    """Podium po rozegranym finale (1-3); brak finału albo meczu o 3. miejsce = None."""
+    ranks = _final_ranks(cards)
+    if not any(r == 1 for r in ranks.values()):
+        return None
+    meta: Dict[str, Dict[str, Any]] = {}
+    for c in cards:
+        for side in ("home", "away"):
+            code = c.get(f"{side}_nation")
+            if code and code not in meta:
+                meta[code] = {"nation": code, "iso2": c.get(f"{side}_iso2"), "name": c.get(f"{side}_team_name")}
+    out = [{"rank": r, **meta[code]} for code, r in sorted(ranks.items(), key=lambda kv: kv[1]) if r <= 3 and code in meta]
+    return out or None
+
+
+def final_match(cards: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    return next((c for c in cards if c["event"]["phase"] == "final" and c["status"] == "finished"), None)
+
+
 def build_teams(cards: List[Dict[str, Any]], groups: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     ranks = _final_ranks(cards)
     teams: Dict[str, Dict[str, Any]] = {}
@@ -892,6 +911,10 @@ def headline(ev: Dict[str, Any], cards: List[Dict[str, Any]], today: date) -> Op
     nxt = next((c for c in cards if c["status"] != "finished" and _day(c) and _day(c) >= today), None)
     if nxt:
         return f"Następny mecz: {nxt['home_team_name']} - {nxt['away_team_name']}, {_day(nxt).strftime('%d.%m')} {_hm(nxt)}".strip()
+    top = podium(cards) if cards and all(c["status"] == "finished" for c in cards) else None
+    if top:
+        medals = {1: "Złoto", 2: "srebro", 3: "brąz"}
+        return " · ".join(f"{medals[t['rank']]}: {t['name']}" for t in top)
     return None
 
 
@@ -910,6 +933,8 @@ def summary(ev: Dict[str, Any], cards: List[Dict[str, Any]], now: datetime) -> D
         "matches_total": len(cards),
         "matches_played": sum(1 for c in cards if c["status"] == "finished"),
         "headline": headline(ev, cards, today),
+        "podium": podium(cards),
+        "final_match": final_match(cards),
     }
 
 
