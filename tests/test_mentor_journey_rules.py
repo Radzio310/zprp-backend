@@ -111,3 +111,9 @@ def test_compare_covers_all_metrics():
     out = JR.compare(f, "me")
     assert set(JR.METRICS) <= set(out) and out["field_size"] == 3 and out["accuracy"]["place"] == 1
     assert out["flawless_rate"] is None
+
+
+def test_metric_compare_values_sorted_anonymous():
+    out = JR.metric_compare([3, None, 1, 2.26], 2.26, False)
+    assert out["values"] == [1.0, 2.3, 3.0]
+    assert out["place"] == 2

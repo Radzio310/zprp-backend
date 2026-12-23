@@ -222,7 +222,9 @@ def metric_compare(values: Sequence[Optional[float]], mine: Optional[float], per
         hist[bucket(v)] += 1
     out: Dict[str, Any] = {
         "of": len(vals), "avg": round(sum(vals) / len(vals), 1), "median": round(_median(vals), 1), "top": round(max(vals), 1),
-        "min": lo, "max": round(hi, 1), "buckets": hist, "mine": None, "place": None, "better_than_pct": None, "bucket": None,
+        "min": lo, "max": round(hi, 1), "buckets": hist,
+        # Wszystkie wyniki pola, rosnąco, BEZ nazwisk i bez kolejności zgłoszeń: pod wykres „każda kropka to osoba”.
+        "values": sorted(round(v, 1) for v in vals), "mine": None, "place": None, "better_than_pct": None, "bucket": None,
     }
     if mine is not None:
         m = float(mine)

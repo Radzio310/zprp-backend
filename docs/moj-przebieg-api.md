@@ -45,7 +45,7 @@ Błędy jak w reszcie wyścigu (`_need_enabled`: 403/404, gdy Handball Bastion w
   "all": {                         // cała Polska: uczestnicy wyścigu + ja
     "field_size": 18, "min_field": 3, "min_rate_answers": 5,
     "accuracy":       { "of": 18, "avg": 71.2, "median": 74.0, "top": 96.0, "min": 0, "max": 100,
-                        "buckets": [0,0,0,1,2,3,5,4,2,1], "mine": 85.0, "place": 3, "better_than_pct": 83, "bucket": 8 },
+                        "buckets": [0,0,0,1,2,3,5,4,2,1], "values": [41.0, 55.5, …, 92.0], "mine": 85.0, "place": 3, "better_than_pct": 83, "bucket": 8 },
     "flawless_rate":  { ... },     // % odpowiedzi bez błędu w BAZIE (od 5 odpowiedzi), null gdy < 3 osób z wynikiem
     "flawless_total": { ... },     // klipy bez błędu (liczba; przedziały 0..top)
     "flawless_best":  { ... },     // najdłuższa seria bez błędu
@@ -57,4 +57,5 @@ Błędy jak w reszcie wyścigu (`_need_enabled`: 403/404, gdy Handball Bastion w
 }
 ```
 Procenty 0..100. `accuracy` = trafność z Bastionu (trafione oznaczenia, jak „Trafność 85%” na karcie wyniku).
+`values` = wszystkie wyniki pola rosnąco (anonimowo, bez nazwisk i id) pod wykres „kropka = osoba”.
 Każda miara może być `null` (za mało osób z wynikiem). Bez nazwisk; całe `compare` może być `null` przy błędzie.
