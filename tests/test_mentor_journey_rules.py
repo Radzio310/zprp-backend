@@ -87,3 +87,27 @@ def test_journey_merges_extra_per_clip():
     a = j["answers"][0]
     assert a["thumb"] == "/t/7.jpg" and a["discussion"]["count"] == 3 and a["flagged"] is False and a["question"] is None
     assert a["options"][0]["chosen"] is True
+
+
+def test_person_metrics_rate_needs_minimum():
+    rows = [row(i, TODAY, 8 + i, i != 2) for i in range(1, 5)]
+    m = JR.person_metrics(rows, 0.85)
+    assert m["accuracy"] == 85.0 and m["flawless_rate"] is None and m["flawless_total"] == 3.0 and m["answered"] == 4.0
+    rows.append(row(9, TODAY, 20, True))
+    assert JR.person_metrics(rows, None)["flawless_rate"] == 80.0
+    assert JR.person_metrics(rows, 72)["accuracy"] == 72.0
+
+
+def test_metric_compare_place_buckets_and_min_field():
+    assert JR.metric_compare([50, 60], 50, True) is None
+    c = JR.metric_compare([50, 60, 95, None], 60, True)
+    assert c["of"] == 3 and c["place"] == 2 and c["better_than_pct"] == 33 and c["top"] == 95.0
+    assert sum(c["buckets"]) == 3 and c["bucket"] == 6 and c["median"] == 60.0
+    assert JR.metric_compare([1, 2, 3], None, False)["mine"] is None
+
+
+def test_compare_covers_all_metrics():
+    f = {"a": JR.person_metrics([row(1, TODAY, 9, True)], 0.5), "b": JR.person_metrics([], 0.7), "me": JR.person_metrics([], 0.9)}
+    out = JR.compare(f, "me")
+    assert set(JR.METRICS) <= set(out) and out["field_size"] == 3 and out["accuracy"]["place"] == 1
+    assert out["flawless_rate"] is None

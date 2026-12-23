@@ -649,8 +649,28 @@ async def race_journey(response: Response, real: Actor = Depends(base_actor)):
                 slot["flagged"] = True
     except Exception:  # noqa: BLE001
         logger.warning("mój przebieg: znaczniki dyskusji", exc_info=True)
+    out = JR.journey(rows, _today(), codes, extra)
+    # Na tle innych: uczestnicy wyścigu + ja, zbiorczo (cała Polska i mój okręg).
+    try:
+        today = _today()
+        field = await _field(today)
+        joined = real.judge_id in field
+        if not joined:
+            field.update(await _states([real.judge_id], today))
+        metrics = {j: JR.person_metrics(st.get("rows") or [], st.get("accuracy")) for j, st in field.items()}
+        mine = field.get(real.judge_id) or {}
+        prov = mine.get("province")
+        out["compare"] = {
+            "all": JR.compare(metrics, real.judge_id),
+            "province": JR.compare({j: m for j, m in metrics.items() if field[j].get("province") == prov}, real.judge_id) if prov else None,
+            "province_name": prov,
+            "opted_in": joined,
+        }
+    except Exception:  # noqa: BLE001
+        logger.warning("mój przebieg: zestawienie z innymi", exc_info=True)
+        out["compare"] = None
     await record_open(real.judge_id, "journey_open")
-    return JR.journey(rows, _today(), codes, extra)
+    return out
 
 
 # ─── Głos sali ──────────────────────────────────────────────────────────────

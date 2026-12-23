@@ -157,3 +157,84 @@ def journey(rows: Sequence[Mapping[str, Any]], today: dt.date, codes: Mapping[in
         "days": days(ordered, today),
         "calendar": RR.day_grid(ordered, today, cal["history"], weeks=CALENDAR_WEEKS),
     }
+
+
+# ─── Na tle innych (23.12.2026) ─────────────────────────────────────────────
+#
+# Jak wypadam w tych samych miarach co rankingi: trafność (Bastion, trafione oznaczenia), odsetek odpowiedzi bez błędu
+# (BAZA), klipy bez błędu, najdłuższa seria bez błędu, wszystkie odpowiedzi. Tylko zbiorczo (średnia, mediana, najlepszy
+# wynik, miejsce, rozkład w przedziałach) - bez nazwisk; poniżej MIN_FIELD osób w polu brak zestawienia.
+# Pole = uczestnicy wyścigu (zgoda) + ja. Odsetki liczymy od MIN_RATE_ANSWERS odpowiedzi (mniej = szum).
+
+MIN_FIELD = 3
+MIN_RATE_ANSWERS = 5
+BUCKETS = 10
+#: klucz -> (czy procent, czy wymaga minimum odpowiedzi)
+METRICS = {
+    "accuracy": (True, False),
+    "flawless_rate": (True, True),
+    "flawless_total": (False, False),
+    "flawless_best": (False, False),
+    "answered": (False, False),
+}
+
+
+def person_metrics(rows: Sequence[Mapping[str, Any]], accuracy: Any) -> Dict[str, Optional[float]]:
+    """Miary jednej osoby z jej odpowiedzi w BAZIE (`full`, `at`) i trafności z Bastionu (ułamek 0..1 albo procent)."""
+    ordered = _ordered(rows)
+    fulls = [bool(r.get("full")) for r in ordered]
+    n, ok = len(fulls), sum(fulls)
+    acc = None
+    if accuracy is not None:
+        try:
+            a = float(accuracy)
+            acc = round(a * 100 if a <= 1 else a, 1)
+        except (TypeError, ValueError):
+            acc = None
+    return {
+        "accuracy": acc,
+        "flawless_rate": round(100.0 * ok / n, 1) if n >= MIN_RATE_ANSWERS else None,
+        "flawless_total": float(ok),
+        "flawless_best": float(runs(fulls)["best"]),
+        "answered": float(n),
+    }
+
+
+def _median(vals: List[float]) -> float:
+    s = sorted(vals)
+    m = len(s) // 2
+    return s[m] if len(s) % 2 else (s[m - 1] + s[m]) / 2
+
+
+def metric_compare(values: Sequence[Optional[float]], mine: Optional[float], percent: bool) -> Optional[Dict[str, Any]]:
+    """Zestawienie jednej miary. `values` = całe pole RAZEM ze mną (None = osoba nie ma wyniku w tej mierze)."""
+    vals = [float(v) for v in values if v is not None]
+    if len(vals) < MIN_FIELD:
+        return None
+    lo, hi = (0.0, 100.0) if percent else (0.0, max(vals) or 1.0)
+    width = (hi - lo) / BUCKETS or 1.0
+
+    def bucket(v: float) -> int:
+        return min(BUCKETS - 1, max(0, int((v - lo) / width)))
+
+    hist = [0] * BUCKETS
+    for v in vals:
+        hist[bucket(v)] += 1
+    out: Dict[str, Any] = {
+        "of": len(vals), "avg": round(sum(vals) / len(vals), 1), "median": round(_median(vals), 1), "top": round(max(vals), 1),
+        "min": lo, "max": round(hi, 1), "buckets": hist, "mine": None, "place": None, "better_than_pct": None, "bucket": None,
+    }
+    if mine is not None:
+        m = float(mine)
+        out.update({"mine": round(m, 1), "place": 1 + sum(1 for v in vals if v > m),
+                    "better_than_pct": int(round(100 * sum(1 for v in vals if v < m) / len(vals))), "bucket": bucket(m)})
+    return out
+
+
+def compare(field: Mapping[str, Mapping[str, Optional[float]]], me_id: str) -> Dict[str, Any]:
+    """`field` = miary po `judge_id` (razem ze mną). Wynik: `{metric: zestawienie|None}` + `field_size`."""
+    mine = field.get(me_id) or {}
+    out: Dict[str, Any] = {"field_size": len(field), "min_field": MIN_FIELD, "min_rate_answers": MIN_RATE_ANSWERS}
+    for key, (percent, _) in METRICS.items():
+        out[key] = metric_compare([p.get(key) for p in field.values()], mine.get(key), percent)
+    return out
