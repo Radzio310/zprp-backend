@@ -41,7 +41,7 @@ REMIND_FROM_HOUR = 16
 REMIND_TO_HOUR = 20
 
 #: Zdarzenia zapisywane przez serwer (klient ich nie wysyła).
-SERVER_KINDS = ("vl_open", "summary_open", "clip_open", "clip_answer", "race_open", "race_consent")
+SERVER_KINDS = ("vl_open", "summary_open", "clip_open", "clip_answer", "race_open", "race_consent", "journey_open")
 #: Zdarzenia interfejsu przyjmowane w paczce `POST /events`.
 CLIENT_KINDS = (
     "screen_view", "tab_switch", "filter_apply", "search", "clip_play", "clip_replay", "clip_next", "frame_open",

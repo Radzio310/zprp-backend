@@ -23,6 +23,7 @@ from sqlalchemy import func, select, update
 from app import mentor_bastion as MB
 from app import mentor_bastion_rules as BR
 from app import mentor_panel_core as C
+from app import mentor_journey_rules as JR
 from app import mentor_race_nudge_rules as NR
 from app import mentor_race_rules as RR
 from app.db import (
@@ -32,6 +33,7 @@ from app.db import (
     mentor_race_events,
     mentor_race_members,
     mentor_race_reminders,
+    mentor_vl_clip_cache,
     mentor_vl_user_stats,
     mentoring_pairs,
     province_judges,
@@ -47,6 +49,7 @@ EV = mentor_race_events
 AN = mentor_race_answers
 RM = mentor_race_reminders
 VS = mentor_vl_user_stats
+CC = mentor_vl_clip_cache
 CONN = mentor_bastion_connections
 PJ = province_judges
 LR = login_records
@@ -593,6 +596,28 @@ async def race_week_seen(response: Response, body: Optional[SeenBody] = None, re
             await C.database.execute(M.insert().values(judge_id=real.judge_id, opted_in=False, reminders=False,
                                                        updated_at=C.now(), summary_seen=start))
     return {"ok": True, "week_start": start.isoformat()}
+
+
+# ─── Mój przebieg ───────────────────────────────────────────────────────────
+
+
+@router.get("/bastion/race/journey")
+async def race_journey(response: Response, real: Actor = Depends(base_actor)):
+    """Mój przebieg (23.12.2026): pasek odpowiedzi, serie (bez błędu i dni), słupki dni, trafność krocząca i kalendarz -
+    tylko własne odpowiedzi złożone w BAZIE. Zawsze dostępne, bez zgody na wyścig (nikt inny tego nie widzi).
+    Kształt: app/mentor_journey_rules.py, docs/moj-przebieg-api.md."""
+    response.headers["Cache-Control"] = "no-store"
+    _need_enabled()
+    rows = [{"clip_id": r["clip_id"], "day": r["day"], "at": r["answered_at"], "full": r["full"], "hits": r["hits"], "marks": r["marks"]}
+            for r in await C.rows(select(AN.c.clip_id, AN.c.day, AN.c.answered_at, AN.c.full, AN.c.hits, AN.c.marks)
+                                  .where(AN.c.judge_id == real.judge_id, AN.c.source == "answer"))]
+    codes: Dict[int, Optional[str]] = {}
+    ids = sorted({int(r["clip_id"]) for r in rows if r.get("clip_id") is not None})
+    for i in range(0, len(ids), 500):
+        for r in await C.rows(select(CC.c.clip_id, CC.c.clip_code).where(CC.c.clip_id.in_(ids[i:i + 500]))):
+            codes[int(r["clip_id"])] = _txt(r.get("clip_code")) or None
+    await record_open(real.judge_id, "journey_open")
+    return JR.journey(rows, _today(), codes)
 
 
 # ─── Głos sali ──────────────────────────────────────────────────────────────
