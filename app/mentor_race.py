@@ -608,16 +608,49 @@ async def race_journey(response: Response, real: Actor = Depends(base_actor)):
     Kształt: app/mentor_journey_rules.py, docs/moj-przebieg-api.md."""
     response.headers["Cache-Control"] = "no-store"
     _need_enabled()
-    rows = [{"clip_id": r["clip_id"], "day": r["day"], "at": r["answered_at"], "full": r["full"], "hits": r["hits"], "marks": r["marks"]}
-            for r in await C.rows(select(AN.c.clip_id, AN.c.day, AN.c.answered_at, AN.c.full, AN.c.hits, AN.c.marks)
-                                  .where(AN.c.judge_id == real.judge_id, AN.c.source == "answer"))]
+    rows = [{"clip_id": r["clip_id"], "day": r["day"], "at": r["answered_at"], "full": r["full"], "hits": r["hits"], "marks": r["marks"],
+             "options": r["options"], "selected": r["selected"]}
+            for r in await C.rows(select(AN.c.clip_id, AN.c.day, AN.c.answered_at, AN.c.full, AN.c.hits, AN.c.marks, AN.c.options,
+                                         AN.c.selected).where(AN.c.judge_id == real.judge_id, AN.c.source == "answer"))]
+    from app import mentor_vl as MV
+
     codes: Dict[int, Optional[str]] = {}
+    extra: Dict[int, Dict[str, Any]] = {}
     ids = sorted({int(r["clip_id"]) for r in rows if r.get("clip_id") is not None})
     for i in range(0, len(ids), 500):
-        for r in await C.rows(select(CC.c.clip_id, CC.c.clip_code).where(CC.c.clip_id.in_(ids[i:i + 500]))):
-            codes[int(r["clip_id"])] = _txt(r.get("clip_code")) or None
+        for r in await C.rows(select(CC.c.clip_id, CC.c.clip_code, CC.c.question, CC.c.thumb_status, CC.c.thumb_key, CC.c.home_team,
+                                     CC.c.away_team, CC.c.date, CC.c.duration_s).where(CC.c.clip_id.in_(ids[i:i + 500]))):
+            cid = int(r["clip_id"])
+            codes[cid] = _txt(r.get("clip_code")) or None
+            home, away = _txt(r.get("home_team")), _txt(r.get("away_team"))
+            extra[cid] = {
+                "question": _txt(r.get("question")) or None,
+                "thumb": MV.thumb_url(cid) if r.get("thumb_status") == "ready" and r.get("thumb_key") else None,
+                "game": {"home": home or None, "away": away or None, "date": _txt(r.get("date")) or None} if home or away else None,
+                "duration_s": r.get("duration_s"),
+            }
+    # Dyskusje pary przy moich klipach (subtelny znacznik na pasku): liczba wiadomości, nieprzeczytane, mój ⚑.
+    try:
+        from app import mentor_vl_discuss as VD
+
+        marks = await VD.marks_payload(real, await VD.my_spaces(real))
+        wanted = set(ids)
+        for e in marks.get("clips") or []:
+            cid = int(e.get("clip_id") or 0)
+            if cid not in wanted:
+                continue
+            ds = e.get("discussions") or []
+            slot = extra.setdefault(cid, {})
+            if ds:
+                top = ds[0]
+                slot["discussion"] = {"count": sum(int(d.get("count") or 0) for d in ds), "unread": any(d.get("unread") for d in ds),
+                                      "pair_id": top.get("pair_id"), "last_at": MB._iso(top.get("last_at"))}
+            if e.get("flagged_by_me"):
+                slot["flagged"] = True
+    except Exception:  # noqa: BLE001
+        logger.warning("mój przebieg: znaczniki dyskusji", exc_info=True)
     await record_open(real.judge_id, "journey_open")
-    return JR.journey(rows, _today(), codes)
+    return JR.journey(rows, _today(), codes, extra)
 
 
 # ─── Głos sali ──────────────────────────────────────────────────────────────

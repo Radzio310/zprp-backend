@@ -5,7 +5,8 @@ Wejście: odpowiedzi złożone w BAZIE (`mentor_race_answers`, source=answer), w
   - liczby: odpowiedzi, bez błędu, z błędem, trafność całości (procent odpowiedzi bez błędu),
   - seria bez błędu: bieżąca i najdłuższa, z numerami pierwszej i ostatniej odpowiedzi (podświetlenie na pasku),
   - seria dni (ta sama reguła z wolnym dniem co w wyścigu) i dzień rekordowy,
-  - `answers`: każda odpowiedź po kolei (pasek odpowiedzi; klik otwiera klip),
+  - `answers`: każda odpowiedź po kolei (pasek odpowiedzi; klik otwiera klip) z pytaniem, odpowiedziami do wyboru
+    (`options`: co było prawidłowe i co wskazałem), miniaturą, meczem i znacznikiem dyskusji pary,
   - `trend`: trafność krocząca z ostatnich TREND_WINDOW odpowiedzi po każdej odpowiedzi (linia trafności),
   - `days`: ostatnie DAYS_BACK dni z podziałem bez błędu / z błędem (słupki), także dni puste,
   - `calendar`: CALENDAR_WEEKS pełnych tygodni ISO (kratki jak na ekranie głównym: active / frozen / empty / future).
@@ -85,7 +86,35 @@ def _iso(value: Any) -> Optional[str]:
     return m.isoformat() if m else None
 
 
-def journey(rows: Sequence[Mapping[str, Any]], today: dt.date, codes: Mapping[int, Optional[str]]) -> Dict[str, Any]:
+def options_view(raw_options: Any, raw_selected: Any) -> List[Dict[str, Any]]:
+    """Odpowiedzi do wyboru z chwili odpowiedzi: `{id, text, correct, chosen}` (zapis z `on_clip`, JSON albo lista)."""
+    import json
+
+    def load(v: Any) -> Any:
+        if isinstance(v, str):
+            try:
+                return json.loads(v)
+            except ValueError:
+                return None
+        return v
+
+    opts, sel = load(raw_options), load(raw_selected)
+    chosen = {int(x) for x in sel if isinstance(x, (int, float)) and not isinstance(x, bool)} if isinstance(sel, list) else set()
+    out = []
+    for o in opts if isinstance(opts, list) else []:
+        if not isinstance(o, dict) or o.get("id") is None:
+            continue
+        try:
+            oid = int(o["id"])
+        except (TypeError, ValueError):
+            continue
+        out.append({"id": oid, "text": str(o.get("text") or ""), "correct": bool(o.get("correct")), "chosen": oid in chosen})
+    return out
+
+
+def journey(rows: Sequence[Mapping[str, Any]], today: dt.date, codes: Mapping[int, Optional[str]],
+            extra: Optional[Mapping[int, Mapping[str, Any]]] = None) -> Dict[str, Any]:
+    """`extra` (po `clip_id`): pola dokładane do odpowiedzi - `question`, `thumb`, `game`, `discussion`, `flagged`."""
     ordered = _ordered(rows)
     fulls = [bool(r.get("full")) for r in ordered]
     total = len(ordered)
@@ -105,6 +134,9 @@ def journey(rows: Sequence[Mapping[str, Any]], today: dt.date, codes: Mapping[in
             "n": i, "clip_id": cid, "clip_code": codes.get(cid) or None, "at": _iso(r.get("at")),
             "day": day.isoformat() if day else None, "full": bool(r.get("full")),
             "hits": int(hits) if hits is not None else None, "marks": int(marks) if marks is not None else None,
+            "options": options_view(r.get("options"), r.get("selected")),
+            "question": None, "thumb": None, "game": None, "discussion": None, "flagged": False,
+            **dict((extra or {}).get(cid) or {}),
         })
     clipped = total > ANSWERS_MAX
     return {

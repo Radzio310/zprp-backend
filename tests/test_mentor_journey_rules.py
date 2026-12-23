@@ -72,3 +72,18 @@ def test_endpoint_registered_without_opt_in():
     body = ast.unparse(fn)
     assert "_need_opt_in" not in body, "przebieg jest zawsze dostępny, bez zgody na wyścig"
     assert "real.judge_id" in body and "source == 'answer'" in body
+
+
+def test_options_view_marks_chosen_and_correct():
+    out = JR.options_view('[{"id": 1, "text": "A", "correct": true}, {"id": 2, "text": "B", "correct": false}, {"x": 1}]', "[2]")
+    assert out == [{"id": 1, "text": "A", "correct": True, "chosen": False}, {"id": 2, "text": "B", "correct": False, "chosen": True}]
+    assert JR.options_view(None, None) == [] and JR.options_view("zle", "[") == []
+
+
+def test_journey_merges_extra_per_clip():
+    r = row(7, TODAY, 9, True)
+    r["options"], r["selected"] = [{"id": 1, "text": "A", "correct": True}], [1]
+    j = JR.journey([r], TODAY, {7: "E7"}, {7: {"thumb": "/t/7.jpg", "discussion": {"count": 3, "unread": True, "pair_id": "p", "last_at": None}}})
+    a = j["answers"][0]
+    assert a["thumb"] == "/t/7.jpg" and a["discussion"]["count"] == 3 and a["flagged"] is False and a["question"] is None
+    assert a["options"][0]["chosen"] is True

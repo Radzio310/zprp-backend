@@ -19,7 +19,14 @@ tylko własne dane). Liczą się odpowiedzi złożone w BAZIE (aplikacja i panel
   "first_day": "2026-12-08", "last_day": "2026-12-23",
   "answers": [                  // po kolei (najstarsza pierwsza), do 5000 ostatnich
     { "n": 1, "clip_id": 3538, "clip_code": "E3538_5a", "at": "2026-12-08T18:02:11+00:00",
-      "day": "2026-12-08", "full": true, "hits": 2, "marks": 2 }
+      "day": "2026-12-08", "full": true, "hits": 2, "marks": 2,
+      "question": "Jaka decyzja?",                       // null, gdy pytanie jeszcze nie pobrane
+      "options": [ { "id": 11, "text": "Rzut wolny dla CZARNYCH.", "correct": true, "chosen": true } ], // z chwili odpowiedzi
+      "thumb": "/mentor-panel/bastion/video-library/thumb/3538.jpg?s=…", // względny (jak kafle Wideoteki) albo null
+      "game": { "home": "KIE", "away": "KWI", "date": "2026-10-12" },     // albo null
+      "duration_s": 14.2,
+      "discussion": { "count": 3, "unread": true, "pair_id": "…", "last_at": "…" }, // dyskusja pary przy klipie albo null
+      "flagged": false }                                 // mój znacznik „Do weryfikacji”
   ],
   "answers_clipped": false,
   "trend_window": 10,
