@@ -57,5 +57,6 @@ Błędy jak w reszcie wyścigu (`_need_enabled`: 403/404, gdy Handball Bastion w
 }
 ```
 Procenty 0..100. `accuracy` = trafność z Bastionu (trafione oznaczenia, jak „Trafność 85%” na karcie wyniku).
+`median` i `avg` liczone BEZ zer (osoby z wynikiem 0 nie zaniżają pola; same zera → 0). `place`, `better_than_pct`, `of` biorą całe pole.
 `values` = wszystkie wyniki pola rosnąco (anonimowo, bez nazwisk i id) pod wykres „kropka = osoba”.
 Każda miara może być `null` (za mało osób z wynikiem). Bez nazwisk; całe `compare` może być `null` przy błędzie.

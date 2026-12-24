@@ -117,3 +117,11 @@ def test_metric_compare_values_sorted_anonymous():
     out = JR.metric_compare([3, None, 1, 2.26], 2.26, False)
     assert out["values"] == [1.0, 2.3, 3.0]
     assert out["place"] == 2
+
+
+def test_metric_compare_median_avg_skip_zeros():
+    out = JR.metric_compare([0, 0, 0, 4, 6, 10], 10, False)
+    assert out["median"] == 6.0 and out["avg"] == 6.7
+    assert out["of"] == 6 and out["place"] == 1
+    zeros = JR.metric_compare([0, 0, 0], 0, False)
+    assert zeros["median"] == 0.0 and zeros["avg"] == 0.0

@@ -217,11 +217,14 @@ def metric_compare(values: Sequence[Optional[float]], mine: Optional[float], per
     def bucket(v: float) -> int:
         return min(BUCKETS - 1, max(0, int((v - lo) / width)))
 
+    active = [v for v in vals if v > 0]
     hist = [0] * BUCKETS
     for v in vals:
         hist[bucket(v)] += 1
     out: Dict[str, Any] = {
-        "of": len(vals), "avg": round(sum(vals) / len(vals), 1), "median": round(_median(vals), 1), "top": round(max(vals), 1),
+        # Mediana i średnia BEZ zer: osoby z wynikiem 0 (zajrzały, nic nie trafiły) zaniżały obraz pola. Same zera = 0.
+        "of": len(vals), "avg": round(sum(active) / len(active), 1) if active else 0.0,
+        "median": round(_median(active), 1) if active else 0.0, "top": round(max(vals), 1),
         "min": lo, "max": round(hi, 1), "buckets": hist,
         # Wszystkie wyniki pola, rosnąco, BEZ nazwisk i bez kolejności zgłoszeń: pod wykres „każda kropka to osoba”.
         "values": sorted(round(v, 1) for v in vals), "mine": None, "place": None, "better_than_pct": None, "bucket": None,
