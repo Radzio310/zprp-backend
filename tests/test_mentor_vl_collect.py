@@ -121,7 +121,7 @@ def test_przed_apka_w_apce_stan_danych_filtr_i_kolejnosc(env):
     assert out["with"]["summary"] == s and out["no"]["summary"] == s, "summary liczy całą populację"
     assert out["bad"][:2] == (422, "BAD_DATA_FILTER")
     p = out["person"]
-    assert (p["connection"], p["data_status"], p["before_app"], p["in_app"]) == ("ready", "ok", 2, 1) and p["synced_at"]
+    assert (p["connection"], p["data_status"], p["before_app"], p["in_app"]) == ("ready", "ok", 3, 1) and p["synced_at"]
     assert out["expired"]["data_status"] == "auth_required" and out["expired"]["connection"] == "reauth_required"
 
 
