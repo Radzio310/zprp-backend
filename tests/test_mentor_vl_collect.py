@@ -105,7 +105,7 @@ def test_przed_apka_w_apce_stan_danych_filtr_i_kolejnosc(env):
     assert later["done"] == 1
     by = {i["judge_id"]: i for i in out["all"]["items"]}
     a = by[A]
-    assert (a["data_status"], a["before_app"], a["in_app"], a["in_app_baza"], a["solved"]) == ("ok", 2, 1, 0, 4)
+    assert (a["data_status"], a["before_app"], a["in_app"], a["in_app_baza"], a["solved"]) == ("ok", 3, 1, 0, 4)  # przed + w apce = licznik
     assert a["data_since"] and a["synced_at"] and a["known"] is True
     assert by[B]["data_status"] == "pending" and by[B]["before_app"] == 0 and by[B]["data_since"] is None
     assert by[MENTOR]["data_status"] == "auth_required"
@@ -117,7 +117,7 @@ def test_przed_apka_w_apce_stan_danych_filtr_i_kolejnosc(env):
     assert {i["judge_id"] for i in out["no"]["items"]} == {B, MENTOR, STRANGER}
     s = out["all"]["summary"]
     assert (s["before_app_sum"], s["in_app_sum"], s["with_data"], s["pending"], s["auth_required"], s["not_connected"]) == \
-        (2, 1, 1, 1, 1, 1)
+        (3, 1, 1, 1, 1, 1)  # przed + w apce = licznik
     assert out["with"]["summary"] == s and out["no"]["summary"] == s, "summary liczy całą populację"
     assert out["bad"][:2] == (422, "BAD_DATA_FILTER")
     p = out["person"]
@@ -137,7 +137,7 @@ def test_odpowiedz_w_bazie_liczy_sie_w_apce(env):
         return await env.race.race_admin_person(A, Response(), real=await actor(env, ADMIN))
 
     p = env.run(go)
-    assert (p["before_app"], p["in_app"], p["in_app_baza"]) == (2, 1, 1)
+    assert (p["before_app"], p["in_app"], p["in_app_baza"]) == (3, 1, 1)  # przed + w apce = licznik
 
 
 def test_wygasla_sesja_werdykt_i_osoba_wypada_z_kolejki(env):

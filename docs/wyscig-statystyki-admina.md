@@ -45,7 +45,9 @@ nie). Teraz brakujące liczby zbiera serwer.
 
 ## „Przed apką” i „w apce” (dziennik `mentor_vl_activity`)
 
-- `before_app` = wiersze `source=baseline`: klipy rozwiązane (z wynikiem), zanim BAZA pierwszy raz zobaczyła liczby osoby.
+- `before_app` = licznik „Rozwiązane” (`solved`) minus `in_app`, nie mniej niż 0 (27.12.2026), więc przed + w apce = razem.
+  Wcześniej liczony z wierszy `source=baseline`, ale dziennik zna tylko klipy z wynikiem, a licznik portalu także rozwiązane
+  bez wyniku - wychodziło np. „przed 4, razem 10, w apce 0”. Bez znanych liczb (`known=false`) zostaje liczba z dziennika.
 - `in_app` = wszystkie późniejsze wiersze: `sync` (zauważone przy kolejnym odczycie - także rozwiązane w portalu) i `baza`
   (odpowiedź złożona w BAZIE). `in_app_baza` = sama część `baza`. `answers_app` (odpowiedzi z `mentor_race_answers`) zostaje
   bez zmian.
@@ -54,7 +56,7 @@ nie). Teraz brakujące liczby zbiera serwer.
 - **Linia bazowa ze zbieracza**: osoba, która nigdy nie otworzyła Wideoteki w BAZIE, dostaje linię bazową z pierwszego
   odczytu w tle. To też jest „przed apką” - stan w chwili, gdy pierwszy raz zobaczyliśmy jej liczby (`data_since`).
   Jej późniejsze rozwiązania w portalu wejdą do `in_app` jako `sync`; to, ile z tego zrobiła w samej BAZIE, mówi `in_app_baza`.
-- Granice: dziennik zna tylko klipy z wynikiem, więc `before_app + in_app` może być mniejsze od `solved` (licznik zakładki
+- Granice: `in_app` liczy z dziennika tylko klipy z wynikiem (licznik zakładki
   „Rozwiązane” liczy też własne klipy bez quizu). Odpowiedź w BAZIE złożona, zanim powstała linia bazowa osoby, trafia do
   linii bazowej (zbieracz zakłada ją w ciągu ~10 min od połączenia konta, więc to dotyczy głównie danych sprzed wdrożenia).
 

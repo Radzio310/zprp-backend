@@ -140,3 +140,12 @@ def test_zbieracz_nie_zapisuje_ruchu_w_wyscigu():
     assert "store_summary" in src and "pg_try_advisory_lock" in src
     main = Path("main.py").read_text(encoding="utf-8")
     assert "run_vl_collector" in main
+
+
+def test_reconcile_before_plus_in_app_equals_solved_counter():
+    from app import mentor_vl_collect_rules as R
+    nums = {"before_app": 4, "in_app": 0, "in_app_baza": 0, "data_since": None}
+    assert R.reconcile(nums, 10, True)["before_app"] == 10
+    assert R.reconcile({**nums, "in_app": 3}, 10, True)["before_app"] == 7
+    assert R.reconcile({**nums, "in_app": 12}, 10, True)["before_app"] == 0
+    assert R.reconcile(nums, 0, False)["before_app"] == 4

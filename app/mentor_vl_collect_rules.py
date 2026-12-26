@@ -227,6 +227,16 @@ def numbers(groups: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
     return out
 
 
+def reconcile(nums: Mapping[str, Any], solved: int, known: bool) -> Dict[str, Any]:
+    """Przed apką + w apce = licznik „Rozwiązane” osoby (27.12.2026). Linia bazowa dziennika liczy tylko klipy z wynikiem,
+    a licznik portalu także rozwiązane bez wyniku (np. własne klipy, pytania bez oceny) - stąd było „przed 4, razem 10,
+    w apce 0”. `before_app` = licznik minus przyrost w apce (nie mniej niż 0); bez znanych liczb zostaje dziennik."""
+    out = dict(nums)
+    if known:
+        out["before_app"] = max(0, int(solved or 0) - int(out.get("in_app") or 0))
+    return out
+
+
 def data_summary(items: Iterable[Mapping[str, Any]]) -> Dict[str, int]:
     """Dopisek do `summary` listy admina (cała populacja): sumy przed apką / w apce i liczność stanów danych."""
     rows = list(items)

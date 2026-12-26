@@ -758,6 +758,7 @@ async def _vl_numbers(ids: List[str]) -> Dict[str, Dict[str, Any]]:
 def _data_fields(st: Dict[str, Any], conn_status: Optional[str], nums: Dict[str, Any]) -> Dict[str, Any]:
     """Pola danych osoby w statystykach admina (bez wpływu na wyścig): stan danych, przed apką / w apce, od kiedy liczymy,
     ostatni odczyt liczb."""
+    nums = CR.reconcile(nums, st["solved"], st["known"])
     return {"data_status": CR.data_status(conn_status, st["known"]), "before_app": nums["before_app"], "in_app": nums["in_app"],
             "in_app_baza": nums["in_app_baza"], "data_since": MB._iso(nums["data_since"]), "synced_at": st["updated_at"]}
 
