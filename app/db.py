@@ -5833,6 +5833,19 @@ for _statement in _MENTOR_BASTION_MIGRATIONS:
 
         _logging.getLogger("app.db").warning("Migracja Bastion nie przeszla: %s", _statement, exc_info=True)
 
+# Wideoteka: kolumna `activity_synced_at` liczb osoby (`app/mentor_vl_tables.py`) - kazda migracja osobno.
+from app.mentor_vl_tables import MIGRATIONS as _MENTOR_VL_MIGRATIONS
+
+for _statement in _MENTOR_VL_MIGRATIONS:
+    try:
+        with engine.connect() as _conn:
+            _conn.execute(text(_statement))
+            _conn.commit()
+    except Exception:  # noqa: BLE001
+        import logging as _logging
+
+        _logging.getLogger("app.db").warning("Migracja Wideoteki nie przeszla: %s", _statement, exc_info=True)
+
 # Teczka pary: kolumna `verified_at` ksiegi zapisow (`app/mentor_drive_tables.py`) - kazda migracja osobno.
 from app.mentor_drive_tables import MIGRATIONS as _MENTOR_DRIVE_MIGRATIONS
 

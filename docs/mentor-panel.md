@@ -1058,6 +1058,8 @@ tabela `mentor_vl_shares` (`app/mentor_vl_tables.py`), connector `bastion_connec
 - **Wyścig w parze**: `GET /pairs/{p}/video-library/race` -> `{people:[{judge_id, name, photo_url, role, known, solved, todo, all,
   full, accuracy, progress, last7, updated_at}], me}`. Same liczby z ostatniego odczytu Wideoteki każdej osoby
   (`mentor_vl_user_stats`, zapis przy `summary`), nigdy odpowiedzi w klipach (decyzja właściciela 06.12.2026).
+- **Zbieracz w tle** (26.12.2026): co 10 min serwer sam odświeża liczby i dziennik każdego żywego połączenia osobistego
+  (bez zdarzeń wyścigu), a statystyki admina rozdzielają je na „przed apką” / „w apce” - `docs/wyscig-statystyki-admina.md`.
 
 ### 19b. Runda 2 (06.12.2026): para, lekcje, podglądy
 

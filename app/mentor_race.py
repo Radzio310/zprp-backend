@@ -4,7 +4,9 @@ Udział jest dobrowolny i domyślnie wyłączony. Uczestnicy widzą się nawzaje
 dołączył, nie widzi nikogo i nie jest widoczny. Miejsce na trasie = liczba rozwiązanych klipów (migawka statystyk
 portalu `mentor_vl_user_stats`, zapisywana przy każdym odczycie Wideoteki przez BAZĘ); rekordy, sprint tygodnia, serie
 i „głos sali" liczymy z odpowiedzi złożonych w BAZIE (`mentor_race_answers`, `source=answer`).
-Admin widzi statystyki wszystkich sędziów z połączonym kontem, niezależnie od zgody. Nic tu nie woła Bastionu:
+Admin widzi statystyki wszystkich sędziów z połączonym kontem, niezależnie od zgody; liczby osób, które nie otwierają
+Wideoteki w BAZIE, odświeża zbieracz w tle (`app/mentor_vl_collect.py`), a dziennik `mentor_vl_activity` rozdziela je
+na „przed apką” i „w apce”. Nic tu nie woła Bastionu:
 zapisy dotyczą wyłącznie bazy BAZY. Trasy bazują na `base_actor` (prawdziwy użytkownik, nigdy `act_as`).
 """
 
@@ -26,6 +28,7 @@ from app import mentor_panel_core as C
 from app import mentor_journey_rules as JR
 from app import mentor_race_nudge_rules as NR
 from app import mentor_race_rules as RR
+from app import mentor_vl_collect_rules as CR
 from app.db import (
     login_records,
     mentor_bastion_connections,
@@ -33,6 +36,7 @@ from app.db import (
     mentor_race_events,
     mentor_race_members,
     mentor_race_reminders,
+    mentor_vl_activity,
     mentor_vl_clip_cache,
     mentor_vl_user_stats,
     mentoring_pairs,
@@ -49,6 +53,7 @@ EV = mentor_race_events
 AN = mentor_race_answers
 RM = mentor_race_reminders
 VS = mentor_vl_user_stats
+VA = mentor_vl_activity
 CC = mentor_vl_clip_cache
 CONN = mentor_bastion_connections
 PJ = province_judges
@@ -740,20 +745,49 @@ async def _admin_ids() -> List[str]:
     return sorted(ids)
 
 
+async def _vl_numbers(ids: List[str]) -> Dict[str, Dict[str, Any]]:
+    """Przed apką / w apce z dziennika Wideoteki (`CR.numbers`) dla podanych sędziów, jednym zapytaniem na paczkę."""
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for part in _chunks(ids):
+        for r in await C.rows(select(VA.c.judge_id, VA.c.source, func.count().label("n"), func.min(VA.c.created_at).label("first"))
+                              .where(VA.c.judge_id.in_(part)).group_by(VA.c.judge_id, VA.c.source)):
+            groups.setdefault(str(r["judge_id"]), []).append(r)
+    return {j: CR.numbers(groups.get(j, [])) for j in ids}
+
+
+def _data_fields(st: Dict[str, Any], conn_status: Optional[str], nums: Dict[str, Any]) -> Dict[str, Any]:
+    """Pola danych osoby w statystykach admina (bez wpływu na wyścig): stan danych, przed apką / w apce, od kiedy liczymy,
+    ostatni odczyt liczb."""
+    return {"data_status": CR.data_status(conn_status, st["known"]), "before_app": nums["before_app"], "in_app": nums["in_app"],
+            "in_app_baza": nums["in_app_baza"], "data_since": MB._iso(nums["data_since"]), "synced_at": st["updated_at"]}
+
+
 @router.get("/bastion/race/admin/stats")
 async def race_admin_stats(response: Response, q: str = Query("", max_length=60), sort: str = Query("last_activity"),
                            offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
-                           province: str = Query("", max_length=60), real: Actor = Depends(base_actor)):
+                           province: str = Query("", max_length=60), data: str = Query("all", max_length=12),
+                           real: Actor = Depends(base_actor)):
     """Statystyki wszystkich sędziów z połączonym kontem Bastionu (niezależnie od zgody na wyścig), tylko administrator.
     `{summary, items:[{judge_id,name,province,photo_url,connection,opted_in,reminders,solved,todo,total,accuracy,stage,
     opens,clip_opens,answers_app,events_7d,events_30d,active_days_30,streak,streak_best,last_activity,last_answer,
     reminders_sent}], offset, limit, next_offset}`. `summary` liczy całą populację połączonych kont (bez `q`, `province`,
     sortu i strony): connected, tracked, asked, opted_in, left, reminders, active_today/7d/30d, answers, correct, accuracy,
     events_30d, solved_sum, total_clips, days_30:[{d,active,answers}], provinces:[{province,connected,opted_in,active_7d,
-    solved_since}]. `province` filtruje tylko listę (422 BAD_PROVINCE dla nieznanego). `sort`: last_activity | solved | solved_since (przyrost od dołączenia, bez startu na końcu) | accuracy | events_30d | name."""
+    solved_since}]. `province` filtruje tylko listę (422 BAD_PROVINCE dla nieznanego). `sort`: last_activity | solved | solved_since (przyrost od dołączenia, bez startu na końcu) | accuracy | events_30d | in_app (przyrost w apce) | name.
+
+    Dane Wideoteki każdej osoby (26.12.2026, niezależnie od wyścigu): `data_status` (ok | pending | auth_required |
+    not_connected), `before_app` (rozwiązane przed apką = linia bazowa dziennika), `in_app` (doszło później, także
+    w portalu; `in_app_baza` = odpowiedzi złożone w BAZIE), `data_since` (od kiedy liczymy), `synced_at` (ostatni odczyt
+    liczb). Przy każdym sorcie osoby `not_connected` idą na koniec. `data`: all (domyślnie) | with_data (znane liczby)
+    | no_data (422 BAD_DATA_FILTER dla innych). `summary` dokłada: before_app_sum, in_app_sum, with_data, pending,
+    auth_required, not_connected (cała populacja)."""
     response.headers["Cache-Control"] = "no-store"
     _need_enabled()
     _need_admin(real)
+    try:
+        data = CR.data_filter(data)
+    except ValueError:
+        raise C.err(422, "BAD_DATA_FILTER", CR.MSG_BAD_DATA) from None
     province = province.strip() if isinstance(province, str) else ""
     if province:
         known = {_txt(r["province"]) for r in await C.rows(select(PJ.c.province).distinct())}
@@ -767,6 +801,7 @@ async def race_admin_stats(response: Response, q: str = Query("", max_length=60)
         CONN.c.scope == "personal", CONN.c.owner_judge_id.isnot(None)))}
     members = {str(r["judge_id"]): r for r in await C.rows(select(M))}
     states = await _states(ids, today)
+    numbers = await _vl_numbers(ids)
     per: Dict[str, Dict[str, Any]] = {j: {"kinds": Counter(), "last": None, "first": None, "e7": 0, "e30": 0, "days": set(),
                                           "ev_days": set()} for j in ids}
     since7, since30 = now - dt.timedelta(days=7), now - dt.timedelta(days=30)
@@ -814,7 +849,8 @@ async def race_admin_stats(response: Response, q: str = Query("", max_length=60)
             "opens": d["kinds"]["vl_open"] + d["kinds"]["summary_open"], "clip_opens": d["kinds"]["clip_open"],
             "answers_app": st["rec"]["answered"], "events_7d": d["e7"], "events_30d": d["e30"], "active_days_30": len(d["days"]),
             "streak": st["rec"]["day_streak"]["current"], "streak_best": st["rec"]["day_streak"]["best"],
-            "last_activity": MB._iso(d["last"]), "last_answer": answers_last.get(j), "reminders_sent": sent.get(j, 0)})
+            "last_activity": MB._iso(d["last"]), "last_answer": answers_last.get(j), "reminders_sent": sent.get(j, 0),
+            **_data_fields(st, (conn.get(j) or {}).get("status"), numbers[j])})
     conn_ids = [j for j in ids if j in conn]
     by_id = {i["judge_id"]: i for i in items}
     people = []
@@ -829,18 +865,22 @@ async def race_admin_stats(response: Response, q: str = Query("", max_length=60)
             "solved_since": (it["start"] or {}).get("solved_since", 0)})
     summary = {**RR.admin_summary(people, today), "tracked": len(ids),
                "reminders": sum(1 for j in conn_ids if (members.get(j) or {}).get("opted_in") and (members.get(j) or {}).get("reminders")),
-               "solved_sum": sum(states[j]["solved"] for j in conn_ids), "total_clips": lib_total}
+               "solved_sum": sum(states[j]["solved"] for j in conn_ids), "total_clips": lib_total, **CR.data_summary(items)}
     if province:
         items = [i for i in items if i["province"] == province]
     if q:
         items = [i for i in items if q.lower() in f"{i['name']} {i['judge_id']}".lower()]
+    if data != "all":
+        items = [i for i in items if CR.matches_data(i, data)]
     keys = {"solved": lambda i: -i["solved"], "accuracy": lambda i: -(i["accuracy"] if i["accuracy"] is not None else -1),
             "events_30d": lambda i: -i["events_30d"],
-            "solved_since": lambda i: (i["start"] is None, -(i["start"] or {}).get("solved_since", 0)), "name": lambda i: i["name"].lower()}
+            "solved_since": lambda i: (i["start"] is None, -(i["start"] or {}).get("solved_since", 0)), "name": lambda i: i["name"].lower(),
+            "in_app": lambda i: (-i["in_app"], i["name"].lower())}
     if sort in keys:
         items.sort(key=keys[sort])
     else:
         items.sort(key=lambda i: i["last_activity"] or "", reverse=True)
+    items.sort(key=lambda i: i["data_status"] == "not_connected")  # stabilnie: bez połączenia zawsze na końcu
     page = items[offset:offset + limit]
     return {"summary": summary, "items": page, "offset": offset, "limit": limit,
             "next_offset": offset + limit if offset + limit < len(items) else None}
@@ -849,7 +889,8 @@ async def race_admin_stats(response: Response, q: str = Query("", max_length=60)
 @router.get("/bastion/race/admin/stats/{judge_id}")
 async def race_admin_person(judge_id: str, response: Response, real: Actor = Depends(base_actor)):
     """Szczegóły jednej osoby (tylko administrator): zgoda, postęp, rekordy, odznaki, zdarzenia wg rodzaju, dni z ostatnich
-    30, ostatnie 50 zdarzeń, ostatnie 30 odpowiedzi z BAZY i dziennik przypomnień."""
+    30, ostatnie 50 zdarzeń, ostatnie 30 odpowiedzi z BAZY i dziennik przypomnień. Dane Wideoteki jak w liście:
+    `connection`, `data_status`, `before_app`, `in_app`, `in_app_baza`, `data_since`, `synced_at`."""
     response.headers["Cache-Control"] = "no-store"
     _need_enabled()
     _need_admin(real)
@@ -859,6 +900,9 @@ async def race_admin_person(judge_id: str, response: Response, real: Actor = Dep
     lib_total = await _lib_total()
     route = RR.stages(max(lib_total, st["solved"] + st["todo"]))
     mem = await _member(judge_id) or {}
+    conn_row = await C.one(select(CONN.c.status).where(CONN.c.scope == "personal", CONN.c.owner_judge_id == judge_id))
+    conn_status = (conn_row or {}).get("status")
+    nums = (await _vl_numbers([judge_id]))[judge_id]
     kinds = {r["kind"]: int(r["n"]) for r in await C.rows(select(EV.c.kind, func.count().label("n")).where(EV.c.judge_id == judge_id).group_by(EV.c.kind))}
     first_ev = await C.database.fetch_val(select(func.min(EV.c.ts)).where(EV.c.judge_id == judge_id))
     since = C.now() - dt.timedelta(days=30)
@@ -885,7 +929,7 @@ async def race_admin_person(judge_id: str, response: Response, real: Actor = Dep
                         "week": rec["week"], "today": rec["today"], "answered": rec["answered"]},
             "badges": RR.badges(st["solved"], rec, max(lib_total, st["solved"] + st["todo"]), st["accuracy"]),
             "event_kinds": kinds, "days_30": dict(sorted(per_day.items())), "events": events, "answers": answers,
-            "reminders_log": reminders}
+            "reminders_log": reminders, "connection": conn_status, **_data_fields(st, conn_status, nums)}
 
 
 # ─── Szturchnij wyścigu (11.12.2026, tylko administrator) ───────────────────

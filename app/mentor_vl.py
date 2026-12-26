@@ -213,21 +213,35 @@ def _today() -> dt.date:
 
 
 async def _sync_activity(judge_id: str, solved_items: List[Dict[str, Any]], counts: Dict[str, int],
-                         stats: Dict[str, Any]) -> None:
-    """Dziennik rozwiązań (nowe klipy = dziś) i liczby do wyścigu w parze. Nigdy nie rzuca."""
+                         stats: Dict[str, Any]) -> bool:
+    """Dziennik rozwiązań (pierwszy odczyt = linia bazowa „przed apką”, później nowe klipy = dziś) i liczby osoby
+    (wyścig, statystyki admina). `activity_synced_at` = chwila tego pełnego odczytu. Nigdy nie rzuca; False = nie zapisano."""
     try:
         known = {int(r["clip_id"]): r for r in await C.rows(select(VA.c.clip_id).where(VA.c.judge_id == judge_id))}
         plan = VR.activity_plan(known, solved_items, _today())
         if plan:
             await C.database.execute_many(VA.insert(), [{"judge_id": judge_id, "created_at": C.now(), **p} for p in plan])
+        now = C.now()
         values = {"solved": VR.race_solved(counts, stats), "todo": counts.get("todo") or 0, "full": stats["full"], "hits": stats["right"],
-                  "marks": stats["total"], "accuracy": stats["accuracy"], "updated_at": C.now()}
+                  "marks": stats["total"], "accuracy": stats["accuracy"], "updated_at": now, "activity_synced_at": now}
         if await C.one(select(VS.c.judge_id).where(VS.c.judge_id == judge_id)):
             await C.database.execute(update(VS).where(VS.c.judge_id == judge_id).values(**values))
         else:
             await C.database.execute(VS.insert().values(judge_id=judge_id, **values))
+        return True
     except Exception:  # noqa: BLE001
         logger.warning("wideoteka: dziennik rozwiązań", exc_info=True)
+        return False
+
+
+async def store_summary(judge_id: str, body: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any], bool]:
+    """Wspólny rdzeń podsumowania (trasa `vl_summary` i zbieracz w tle `app/mentor_vl_collect.py`): odpowiedź
+    zakładki „Rozwiązane” -> widok listy, skuteczność, zapis dziennika i liczb osoby. Nie zapisuje ruchu w wyścigu
+    (to robi tylko trasa - odczyt w tle nie jest aktywnością). Zwraca `(view, stats, zapisano)`."""
+    view = VR.list_view(body)
+    stats = VR.stats(view["items"])
+    ok = await _sync_activity(judge_id, view["items"], view["counts"], stats)
+    return view, stats, ok
 
 
 async def _sync_counts(judge_id: str, counts: Dict[str, int]) -> None:
@@ -256,10 +270,8 @@ async def vl_summary(response: Response, real: Actor = Depends(base_actor)):
     (jak w GitHubie) z dziennika BAZY - portal nie podaje dnia rozwiązania, więc dziennik liczy od pierwszego odczytu."""
     response.headers["Cache-Control"] = "no-store"
     reply, scope = await _call(real, lambda cl, s, o: cl.vl_list(s, o, {"tab": "solved"}))
-    view = VR.list_view(reply.body)
-    stats = VR.stats(view["items"])
     await _race_open(real.judge_id, "summary_open")
-    await _sync_activity(real.judge_id, view["items"], view["counts"], stats)
+    view, stats, _ = await store_summary(real.judge_id, reply.body)
     return {"counts": view["counts"], "stats": stats, "activity": await _heatmap(real.judge_id), "connection_scope": scope}
 
 

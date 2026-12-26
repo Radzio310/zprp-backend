@@ -1875,6 +1875,10 @@ async def startup():
         asyncio.create_task(run_thumb_worker())  # miniatury kaset (klatka przez connector, trzymana w magazynie BAZY)
         from app.mentor_vl import run_vl_cache_worker
         asyncio.create_task(run_vl_cache_worker())  # Wideoteka: pytania i miniatury klipow (pamiec podreczna, jeden naraz)
+        # Wideoteka: liczby każdego połączonego konta (przed apką / w apce) co 10 min, do 12 osób, świeże 6 h;
+        # advisory lock = jeden przebieg na wszystkich instancjach; BASTION_VL_COLLECT_SECONDS=0 wyłącza (26.12.2026).
+        from app.mentor_vl_collect import run_vl_collector
+        asyncio.create_task(run_vl_collector())
         # Podtrzymanie sesji Bastionu co 3 h + cicha odnowa w connectorze + push o rozłączeniu (05.11.2026).
         from app.mentor_bastion_watch import run_bastion_keepalive
         asyncio.create_task(run_bastion_keepalive())

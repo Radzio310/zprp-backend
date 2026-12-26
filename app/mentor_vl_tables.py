@@ -6,6 +6,11 @@ parze klip o danym id i kodzie (bez treści quizu, odpowiedzi ani wykładni).
 
 from sqlalchemy import Boolean, Column, Date, DateTime, Float, Index, Integer, PrimaryKeyConstraint, String, Table, Text, UniqueConstraint, func
 
+#: Kolumny dołożone po pierwszym wdrożeniu (create_all nie zmienia istniejących tabel) - każda osobno, idempotentnie.
+MIGRATIONS = (
+    "ALTER TABLE mentor_vl_user_stats ADD COLUMN IF NOT EXISTS activity_synced_at TIMESTAMPTZ",
+)
+
 
 def define_tables(metadata):
     shares = Table(
@@ -77,7 +82,8 @@ def define_tables(metadata):
     )
     Index("ix_mentor_vl_activity_judge_day", activity.c.judge_id, activity.c.day)
 
-    # Ostatnie znane liczby Wideoteki osoby (wyścig w parze): zapisywane, gdy osoba sama otwiera Wideotekę.
+    # Ostatnie znane liczby Wideoteki osoby (wyścig, statystyki admina): zapisywane, gdy osoba otwiera Wideotekę w BAZIE,
+    # i przez zbieracz w tle dla każdego żywego połączenia osobistego (26.12.2026).
     user_stats = Table(
         "mentor_vl_user_stats",
         metadata,
@@ -89,6 +95,9 @@ def define_tables(metadata):
         Column("marks", Integer, nullable=False, server_default="0"),
         Column("accuracy", Float, nullable=True),
         Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+        #: Ostatni PEŁNY odczyt zakładki „Rozwiązane” (dziennik `mentor_vl_activity` + skuteczność): podsumowanie
+        #: Wideoteki osoby albo zbieracz w tle (`app/mentor_vl_collect.py`). `updated_at` bije też sam odczyt listy.
+        Column("activity_synced_at", DateTime(timezone=True), nullable=True),
     )
 
     # Klipoteka: ostatni znany stan klipu u osoby (para widzi, czy druga strona już wysłała ocenę).
