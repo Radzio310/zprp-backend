@@ -13,7 +13,7 @@ import hashlib
 import hmac
 import re
 import time
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 from urllib.parse import urlsplit
 
 TABS = ("todo", "solved")
@@ -439,9 +439,21 @@ def activity_plan(known: Mapping[int, Any], solved: List[Mapping[str, Any]], tod
     return out
 
 
-def heatmap(entries: List[Mapping[str, Any]], today: _dt.date, weeks: int = 53) -> Dict[str, Any]:
+def all_done(body: Mapping[str, Any]) -> bool:
+    """Wszystko rozwiązane (27.12.2026, zamrożenie serii): portal podał liczniki `counts.todo == 0` i `counts.solved > 0`.
+    Brak licznika = nie wiemy (nigdy nie zgadujemy z długości listy ani z `list_view`, który brak zamienia na 0)."""
+    counts = body.get("counts") if isinstance(body, Mapping) and isinstance(body.get("counts"), Mapping) else {}
+    todo, solved = _i(counts.get("todo")), _i(counts.get("solved"))
+    return todo == 0 and solved is not None and solved > 0
+
+
+def heatmap(entries: List[Mapping[str, Any]], today: _dt.date, weeks: int = 53,
+            frozen: Iterable[_dt.date] = ()) -> Dict[str, Any]:
     """Mapa jak w GitHubie: dni od poniedziałku sprzed `weeks` tygodni do dziś, z liczbą rozwiązań i pełnych wyników.
-    Seria = kolejne dni z rozwiązaniem kończące się dziś albo wczoraj."""
+    Seria = kolejne dni z rozwiązaniem kończące się dziś albo wczoraj. `frozen` = dni, w których osoba miała wszystko
+    rozwiązane (`mentor_vl_done_days`): taki dzień bez rozwiązania jest zamrożony (`frozen: true`) - nie przerywa serii
+    i jej nie wydłuża."""
+    ice = {d for d in frozen if isinstance(d, _dt.date)}
     start = today - _dt.timedelta(days=today.weekday() + 7 * (weeks - 1))
     per: Dict[_dt.date, Dict[str, int]] = {}
     for e in entries:
@@ -454,25 +466,32 @@ def heatmap(entries: List[Mapping[str, Any]], today: _dt.date, weeks: int = 53) 
         cell["n"] += 1
         if e.get("marks") and e.get("hits") == e.get("marks"):
             cell["full"] += 1
-    days = []
+    days: List[Dict[str, Any]] = []
     d = start
     while d <= today:
         c = per.get(d, {"n": 0, "full": 0})
-        days.append({"d": d.isoformat(), "n": c["n"], "full": c["full"]})
+        day: Dict[str, Any] = {"d": d.isoformat(), "n": c["n"], "full": c["full"]}
+        if not c["n"] and d in ice:
+            day["frozen"] = True
+        days.append(day)
         d += _dt.timedelta(days=1)
     best = run = 0
     for x in days:
-        run = run + 1 if x["n"] else 0
+        if x["n"]:
+            run += 1
+        elif not x.get("frozen"):
+            run = 0
         best = max(best, run)
     streak = 0
     tail = days[::-1]
     if tail and not tail[0]["n"]:
         tail = tail[1:]  # dziś jeszcze nic: seria liczy się do wczoraj
     for x in tail:
-        if not x["n"]:
+        if x["n"]:
+            streak += 1
+        elif not x.get("frozen"):
             break
-        streak += 1
     week = sum(x["n"] for x in days[-7:])
     return {"start": start.isoformat(), "days": days, "total": sum(x["n"] for x in days),
             "active_days": sum(1 for x in days if x["n"]), "streak": streak, "best_streak": best, "last7": week,
-            "max": max((x["n"] for x in days), default=0)}
+            "max": max((x["n"] for x in days), default=0), "frozen_days": sum(1 for x in days if x.get("frozen"))}

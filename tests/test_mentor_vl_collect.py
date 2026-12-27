@@ -217,3 +217,17 @@ def test_podsumowanie_uzytkownika_tez_odswieza_pelny_odczyt(env):
         return due
 
     assert env.run(go)["due"] == 0, "świeży odczyt z podsumowania - zbieracz nie pyta portalu drugi raz"
+
+
+def test_zbieracz_zapisuje_dzien_wszystko_rozwiazane(env):
+    _env(env)
+
+    async def go():
+        await connect(env, A)
+        await connect(env, B)
+        env.fake.lists[f"personal-{A}"] = (200, {**SOLVED, "counts": {"todo": 0, "solved": 3}})
+        await sweep(env)
+        t = env.T["mentor_vl_done_days"]
+        return [(r["judge_id"], r["day"]) for r in await env.db.fetch_all(select(t))]
+
+    assert env.run(go) == [(A, env.vl._today())]

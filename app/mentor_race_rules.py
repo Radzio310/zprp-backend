@@ -172,12 +172,17 @@ def start_block(member: Optional[Mapping[str, Any]], solved_now: int, route: Seq
 HISTORY_DAYS = 14
 
 
-def streak_calendar(days: Iterable[dt.date], today: dt.date) -> Dict[str, Any]:
+def streak_calendar(days: Iterable[dt.date], today: dt.date, done: Iterable[dt.date] = ()) -> Dict[str, Any]:
     """Seria dni z zamrożeniem: jeden „wolny dzień" na tydzień ISO. Pusty dzień wewnątrz trwającej serii zużywa wolny dzień
     tygodnia automatycznie (seria nie rośnie, ale się nie zeruje); drugi pusty dzień tego samego tygodnia ją przerywa.
     Dzisiejszy brak aktywności nie jest jeszcze pudłem (liczymy do wczoraj). Zwraca `best`, `current` (same dni aktywne),
-    `freeze_available` / `freeze_used_on` (bieżący tydzień) i `history` z ostatnich 14 dni (active / frozen / empty)."""
+    `freeze_available` / `freeze_used_on` (bieżący tydzień) i `history` z ostatnich 14 dni (active / frozen / empty).
+
+    `done` (27.12.2026) = dni, w których osoba miała rozwiązane 100% klipów (nie było czego rozwiązywać): taki pusty
+    dzień jest zamrożony sam - nie przerywa serii, nie wydłuża jej i nie zużywa wolnego dnia tygodnia. W `history`
+    ma `state: frozen` i `all_done: true` (dziś też, gdy dziś wszystko rozwiązane i jeszcze bez klipu)."""
     have = {d for d in days if isinstance(d, dt.date)}
+    ice = {d for d in done if isinstance(d, dt.date)} - have
     run = best = 0
     alive = False
     used: Dict[dt.date, dt.date] = {}
@@ -189,6 +194,8 @@ def streak_calendar(days: Iterable[dt.date], today: dt.date) -> Dict[str, Any]:
                 run += 1
                 alive = True
                 best = max(best, run)
+            elif d in ice:
+                pass  # wszystko rozwiązane: dzień pod lodem, seria stoi
             else:
                 wk = week_bounds(d)[0]
                 if alive and wk not in used:
@@ -204,7 +211,12 @@ def streak_calendar(days: Iterable[dt.date], today: dt.date) -> Dict[str, Any]:
     history = []
     for i in range(HISTORY_DAYS - 1, -1, -1):
         d = today - dt.timedelta(days=i)
-        history.append({"d": d.isoformat(), "state": "active" if d in have else "frozen" if d in frozen else "empty"})
+        if d in have:
+            history.append({"d": d.isoformat(), "state": "active"})
+        elif d in ice:
+            history.append({"d": d.isoformat(), "state": "frozen", "all_done": True})
+        else:
+            history.append({"d": d.isoformat(), "state": "frozen" if d in frozen else "empty"})
     used_on = used.get(wk_now)
     return {"best": best, "current": run, "freeze_available": wk_now not in used,
             "freeze_used_on": used_on.isoformat() if used_on else None, "history": history}
@@ -216,18 +228,42 @@ GRID_WEEKS = 4
 def day_grid(rows: Sequence[Mapping[str, Any]], today: dt.date, history: Sequence[Mapping[str, Any]],
              weeks: int = GRID_WEEKS) -> List[Dict[str, Any]]:
     """Kratki aktywności (ekran główny BAZY, 14.12.2026): `weeks` pełnych tygodni ISO do niedzieli bieżącego tygodnia,
-    od najstarszego poniedziałku. Kratka `{d, n, state}`: `n` = klipy rozwiązane w BAZIE tego dnia, `state` = active /
-    frozen (wolny dzień serii, z `history`) / empty / future (po dziś)."""
+    od najstarszego poniedziałku. Kratka `{d, n, state}`: `n` = klipy rozwiązane tego dnia (`rows` z `day`), `state` =
+    active / frozen (z `history`: wolny dzień serii albo wszystko rozwiązane) / empty / future (po dziś). Kratka
+    zamrożona ma też `frozen: true`, a zamrożona, bo wszystko było rozwiązane, dodatkowo `all_done: true`."""
     per_day = Counter(to_day(r.get("day")) for r in rows if to_day(r.get("day")))
-    hist = {str(h.get("d")): str(h.get("state")) for h in history}
+    hist = {str(h.get("d")): h for h in history}
     start = week_bounds(today)[0] - dt.timedelta(weeks=weeks - 1)
     out = []
     for i in range(weeks * 7):
         d = start + dt.timedelta(days=i)
         n = per_day.get(d, 0) if d <= today else 0
-        state = "future" if d > today else "active" if n else ("frozen" if hist.get(d.isoformat()) == "frozen" else "empty")
-        out.append({"d": d.isoformat(), "n": n, "state": state})
+        h = hist.get(d.isoformat()) or {}
+        state = "future" if d > today else "active" if n else ("frozen" if h.get("state") == "frozen" else "empty")
+        cell: Dict[str, Any] = {"d": d.isoformat(), "n": n, "state": state}
+        if state == "frozen":
+            cell["frozen"] = True
+            if h.get("all_done"):
+                cell["all_done"] = True
+        out.append(cell)
     return out
+
+
+def merge_days(answers: Sequence[Mapping[str, Any]], journal: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """Dni rozwiązań osoby do JEJ serii i kratek (27.12.2026): odpowiedzi z BAZY (`mentor_race_answers`, source=answer)
+    razem z dziennikiem Wideoteki (`mentor_vl_activity`: też klipy rozwiązane w portalu Bastionu albo zauważone przez
+    zbieracz w tle). Klip liczy się raz: dzień odpowiedzi z BAZY, a bez niej dzień z dziennika (linia bazowa bez dnia
+    nic nie wnosi). Rankingi wyścigu (sprint, rekord dnia, seria w tabeli) liczą dalej same odpowiedzi z BAZY."""
+    out: Dict[int, dt.date] = {}
+    for r in journal:
+        d = to_day(r.get("day"))
+        if d is not None and r.get("clip_id") is not None:
+            out[int(r["clip_id"])] = d
+    for r in answers:
+        d = to_day(r.get("day"))
+        if d is not None and r.get("clip_id") is not None:
+            out[int(r["clip_id"])] = d
+    return [{"clip_id": c, "day": d} for c, d in sorted(out.items())]
 
 
 def day_streaks(days: Iterable[dt.date], today: dt.date) -> Dict[str, int]:

@@ -34,7 +34,7 @@ from app import mentor_bastion_rules as BR
 from app import mentor_panel_core as C
 from app import mentor_panel_rules as R
 from app import mentor_vl_rules as VR
-from app.db import mentor_vl_activity, mentor_vl_clip_cache, mentor_vl_user_stats
+from app.db import mentor_vl_activity, mentor_vl_clip_cache, mentor_vl_done_days, mentor_vl_user_stats
 from app.mentor_panel_auth import bastion_actor as base_actor, mentor_actor
 
 logger = logging.getLogger("app.mentor_vl")
@@ -43,6 +43,7 @@ Actor = C.MentorActor
 VC = mentor_vl_clip_cache
 VA = mentor_vl_activity
 VS = mentor_vl_user_stats
+VD = mentor_vl_done_days
 WARSAW = ZoneInfo("Europe/Warsaw")
 FRAME_PATH = "/mentor-panel/bastion/video-library/frame"
 # Kod błędu connectora -> (status BAZY, komunikat). Odpowiedź z 409 VL_ALREADY_ANSWERED obsługuje trasa odpowiedzi.
@@ -177,6 +178,8 @@ async def _list_fetch(real: Actor, query: Dict[str, Any], key: Optional[Tuple[An
 async def _after_list_fetch(judge_id: str, query: Mapping[str, Any], body: Dict[str, Any]) -> None:
     """Świeży odczyt z portalu (nie z pamięci): pełne „Rozwiązane” = dziennik i liczby osoby (jak podsumowanie),
     inna lista bez filtrów = liczby wyścigu. Odczyt z pamięci niczego nie zapisuje - jego dane zapisano przy pobraniu."""
+    if _unfiltered(query) and VR.all_done(body):
+        await S.defer(judge_id, "dzien-ukonczony", lambda: mark_done_day(judge_id))
     if dict(query) == {"tab": "solved"}:
         view = VR.list_view(body)
         stats = VR.stats(view["items"])
@@ -314,7 +317,50 @@ async def store_summary(judge_id: str, body: Dict[str, Any]) -> Tuple[Dict[str, 
     view = VR.list_view(body)
     stats = VR.stats(view["items"])
     ok = await _sync_activity(judge_id, view["items"], view["counts"], stats)
+    if VR.all_done(body):
+        await mark_done_day(judge_id)
     return view, stats, ok
+
+
+async def mark_done_day(judge_id: str, day: Optional[dt.date] = None) -> None:
+    """Dzień „wszystko rozwiązane” (licznik „Do rozwiązania” = 0): zamraża serię w dniu bez rozwiązania. Idempotentnie
+    (jeden wiersz na osobę i dzień), nigdy nie rzuca."""
+    day = day or _today()
+    try:
+        if await C.one(select(VD.c.judge_id).where(VD.c.judge_id == judge_id, VD.c.day == day)):
+            return
+        await C.database.execute(VD.insert().values(judge_id=judge_id, day=day, created_at=C.now()))
+    except Exception:  # noqa: BLE001 - równoległy zapis tego samego dnia albo chwilowy błąd bazy
+        if not await _has_done_day(judge_id, day):
+            logger.warning("wideoteka: dzień wszystko rozwiązane", exc_info=True)
+
+
+async def _has_done_day(judge_id: str, day: dt.date) -> bool:
+    try:
+        return bool(await C.one(select(VD.c.judge_id).where(VD.c.judge_id == judge_id, VD.c.day == day)))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def done_days(judge_id: str) -> set:
+    """Dni „wszystko rozwiązane” osoby. Błąd bazy = pusty zbiór (seria jak bez zamrożenia)."""
+    try:
+        days = (_as_day(r["day"]) for r in await C.rows(select(VD.c.day).where(VD.c.judge_id == judge_id)))
+        return {d for d in days if d is not None}
+    except Exception:  # noqa: BLE001
+        logger.warning("wideoteka: odczyt dni wszystko rozwiązane", exc_info=True)
+        return set()
+
+
+def _as_day(value: Any) -> Optional[dt.date]:
+    if isinstance(value, dt.datetime):
+        return value.date()
+    if isinstance(value, dt.date):
+        return value
+    try:
+        return dt.date.fromisoformat(str(value)[:10]) if value else None
+    except ValueError:
+        return None
 
 
 async def _sync_counts(judge_id: str, counts: Dict[str, int]) -> None:
@@ -334,7 +380,7 @@ async def _sync_counts(judge_id: str, counts: Dict[str, int]) -> None:
 async def _heatmap(judge_id: str) -> Dict[str, Any]:
     rows = await C.rows(select(VA.c.day, VA.c.hits, VA.c.marks).where(VA.c.judge_id == judge_id, VA.c.day.isnot(None)))
     since = await C.one(select(VA.c.created_at).where(VA.c.judge_id == judge_id).order_by(VA.c.created_at.asc()).limit(1))
-    return {**VR.heatmap(rows, _today()), "tracking_since": MB._iso((since or {}).get("created_at"))}
+    return {**VR.heatmap(rows, _today(), frozen=await done_days(judge_id)), "tracking_since": MB._iso((since or {}).get("created_at"))}
 
 
 async def _activity_rows(judge_id: str) -> List[Dict[str, Any]]:
@@ -342,15 +388,16 @@ async def _activity_rows(judge_id: str) -> List[Dict[str, Any]]:
         return await C.rows(select(VA.c.clip_id, VA.c.day, VA.c.hits, VA.c.marks, VA.c.created_at).where(VA.c.judge_id == judge_id))
 
 
-def _heatmap_now(items: List[Dict[str, Any]], rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _heatmap_now(items: List[Dict[str, Any]], rows: List[Dict[str, Any]], frozen: Iterable[dt.date] = ()) -> Dict[str, Any]:
     """Mapa aktywności bez czekania na zapis dziennika (tryb szybki): wpisy z bazy + to, co dopisze `_sync_activity`
-    z tej samej listy (ta sama reguła `activity_plan`) - wynik jak `_heatmap` po zapisie."""
+    z tej samej listy (ta sama reguła `activity_plan`) - wynik jak `_heatmap` po zapisie. `frozen` = dni „wszystko
+    rozwiązane” (z dzisiejszym, gdy ta lista to pokazuje - zapis dnia idzie po odpowiedzi)."""
     known = {int(r["clip_id"]): r for r in rows}
     plan = VR.activity_plan(known, items, _today())
     entries = [r for r in rows if r.get("day") is not None] + [p for p in plan if p.get("day") is not None]
     stamps = [R.aware(r["created_at"]) for r in rows if r.get("created_at")]
     since = min(stamps) if stamps else (C.now() if plan else None)
-    return {**VR.heatmap(entries, _today()), "tracking_since": MB._iso(since)}
+    return {**VR.heatmap(entries, _today(), frozen=frozen), "tracking_since": MB._iso(since)}
 
 
 @router.get("/bastion/video-library/summary")
@@ -360,9 +407,10 @@ async def vl_summary(response: Response, fresh: bool = False, real: Actor = Depe
     response.headers["Cache-Control"] = "no-store"
     with S.timed("vl_summary", real.judge_id) as t:
         rows: Optional[List[Dict[str, Any]]] = None
+        frozen: set = set()
         if S.fast_on():
-            (body, scope, state, age), rows = await asyncio.gather(_list_body(real, {"tab": "solved"}, fresh=fresh),
-                                                                   _activity_rows(real.judge_id))
+            (body, scope, state, age), rows, frozen = await asyncio.gather(_list_body(real, {"tab": "solved"}, fresh=fresh),
+                                                                           _activity_rows(real.judge_id), done_days(real.judge_id))
         else:
             body, scope, state, age = await _list_body(real, {"tab": "solved"})
         t.note(cache=state)
@@ -370,7 +418,7 @@ async def vl_summary(response: Response, fresh: bool = False, real: Actor = Depe
         view = VR.list_view(body)
         stats = VR.stats(view["items"])
         if rows is not None:
-            activity = _heatmap_now(view["items"], rows)
+            activity = _heatmap_now(view["items"], rows, frozen | ({_today()} if VR.all_done(body) else set()))
         else:
             with S.span("db"):
                 activity = await _heatmap(real.judge_id)
@@ -493,12 +541,14 @@ def _after_write(real: Actor, clip_id: int) -> None:
         S.VL_CLIPS.forget_item(clip_id, real.judge_id)
 
 
-def _after_answer_cache(real: Actor, clip_id: int, scope: str, answer_body: Optional[Dict[str, Any]]) -> Optional[Dict[str, int]]:
+def _after_answer_cache(real: Actor, clip_id: int, scope: str,
+                        answer_body: Optional[Dict[str, Any]]) -> Tuple[Optional[Dict[str, int]], bool]:
     """Po odpowiedzi: listy osoby wypadają z pamięci, a znana lista „Do rozwiązania” zostaje poprawiona (bez klipu,
     liczniki -1/+1, ten sam wiek) - następne wejście jest natychmiastowe i zgodne. Zwraca te liczniki albo None,
-    gdy listy w pamięci nie było (klient odświeża wtedy sam). Klip po odpowiedzi trafia do pamięci tej osoby."""
+    gdy listy w pamięci nie było (klient odświeża wtedy sam). Klip po odpowiedzi trafia do pamięci tej osoby. Drugi
+    element: lista „Do rozwiązania” z licznikiem portalu właśnie się opróżniła (wszystko rozwiązane)."""
     if not S.fast_on():
-        return None
+        return None, False
     try:
         cfg = S.load_config()
         scopes = _scopes(real)
@@ -509,17 +559,20 @@ def _after_answer_cache(real: Actor, clip_id: int, scope: str, answer_body: Opti
         patched = S.patch_answered(hit[0], clip_id) if hit else None
         _after_write(real, clip_id)
         counts = None
+        done = False
         if patched is not None:
             S.VL_LISTS.put(todo_key, (patched, hit[1]), at=at)
             counts = VR.list_view(patched)["counts"]
+            raw = hit[0].get("counts") if isinstance(hit[0].get("counts"), Mapping) else {}
+            done = raw.get("todo") is not None and VR.all_done(patched)  # licznik z portalu, nie z długości listy
         if answer_body is not None and answer_body.get("solved") and _embed(answer_body):
             S.VL_CLIPS.put(S.item_key("vl_clip", judge, scopes, clip_id), (answer_body, scope),
                            max_age_s=S.embed_ttl(_embed(answer_body), cfg.vl_clip_ttl_s, margin_s=cfg.embed_margin_s))
-        return counts
+        return counts, done
     except Exception:  # noqa: BLE001 - pamięć to dodatek
         logger.warning("wideoteka: pamięć po odpowiedzi", exc_info=True)
         _after_write(real, clip_id)
-        return None
+        return None, False
 
 
 @router.post("/bastion/video-library/clips/{clip_id}/answer")
@@ -536,16 +589,18 @@ async def vl_answer(clip_id: int, body: AnswerBody, response: Response, real: Ac
         reply, scope = await _call(real, lambda cl, s, o: cl.vl_answer(s, o, clip_id, selected))
         if reply.status != 200:  # VL_ALREADY_ANSWERED
             t.note(already=1)
-            counts = _after_answer_cache(real, clip_id, scope, None)
+            counts, _done = _after_answer_cache(real, clip_id, scope, None)
             return {**await _clip(real, clip_id, fresh=True), "already_answered": True, "counts": counts}
         logger.info("wideoteka: odpowiedz judge=%s scope=%s clip=%s", real.judge_id, scope, clip_id)
-        counts = _after_answer_cache(real, clip_id, scope, reply.body)
+        counts, done = _after_answer_cache(real, clip_id, scope, reply.body)
         view = VR.clip_view(reply.body, _frame_url(real, scope))
         judge = real.judge_id
         await S.defer(judge, "pamiec-klipu", lambda: _store_clip(real, view))
         await S.defer(judge, "odpowiedzi-osoby", lambda: _record_answers(judge, view))
         await S.defer(judge, "wyscig-odpowiedz", lambda: _race_clip(judge, view, answered_now=True))
         await S.defer(judge, "dziennik-odpowiedz", lambda: _log_answer(judge, clip_id, view.get("score")))
+        if done:
+            await S.defer(judge, "dzien-ukonczony", lambda: mark_done_day(judge))
         return {**view, "connection_scope": scope, "already_answered": False, "counts": counts}
 
 

@@ -363,6 +363,30 @@ def test_heatmap_weeks_streak():
     assert h["days"][-1] == {"d": "2026-12-06", "n": 1, "full": 1}
 
 
+def test_heatmap_dni_wszystko_rozwiazane_zamrazaja_serie():
+    today = _dt.date(2026, 12, 27)  # niedziela
+    d = lambda n: today - _dt.timedelta(days=n)  # noqa: E731
+    e = [{"day": d(6)}, {"day": d(5)}, {"day": d(2)}, {"day": d(1)}]  # pn, wt, pt, sob; śr i czw bez klipu
+    plain = VR.heatmap(e, today, weeks=1)
+    assert (plain["streak"], plain["best_streak"]) == (2, 2) and "frozen" not in plain["days"][2]
+    # śr i czw wszystko rozwiązane: pod lodem, seria trwa (bez dokładania), dziś też pod lodem
+    h = VR.heatmap(e, today, weeks=1, frozen=[d(4), d(3), today, d(1)])
+    assert (h["streak"], h["best_streak"], h["frozen_days"]) == (4, 4, 3)
+    assert h["days"][2] == {"d": "2026-12-23", "n": 0, "full": 0, "frozen": True} and h["days"][-1]["frozen"] is True
+    assert "frozen" not in h["days"][-2]  # dzień z klipem nigdy nie jest „pod lodem”
+    # zamrożony tylko czw: śr dalej przerywa serię
+    assert VR.heatmap(e, today, weeks=1, frozen=[d(3)])["streak"] == 2
+
+
+def test_wszystko_rozwiazane_tylko_z_licznika_portalu():
+    assert VR.all_done({"counts": {"todo": 0, "solved": 120}}) is True
+    assert VR.all_done({"counts": {"todo": "0", "solved": "5"}}) is True
+    assert VR.all_done({"counts": {"todo": 1, "solved": 120}}) is False
+    assert VR.all_done({"counts": {"solved": 120}}) is False  # brak licznika = nie wiemy
+    assert VR.all_done({"counts": {"todo": 0, "solved": 0}}) is False  # pusta biblioteka / brak danych
+    assert VR.all_done({"items": []}) is False and VR.all_done({}) is False
+
+
 def test_lista_z_kaflami_i_wyszukiwaniem(env):
     async def go():
         real = await actor(env, A)
@@ -452,3 +476,42 @@ def test_miniatura_podpis(env):
         return bad
 
     assert env.run(go).status_code == 404
+
+
+# ─── Dni „wszystko rozwiązane” (27.12.2026) ──────────────────────────────────────────────────────
+
+
+async def _done_rows(env, who=A):
+    t = env.T["mentor_vl_done_days"]
+    return [r["day"] for r in await env.db.fetch_all(t.select().where(t.c.judge_id == who))]
+
+
+def test_licznik_do_rozwiazania_zero_zapisuje_dzien_raz_i_zamraza_mape(env):
+    async def go():
+        real = await actor(env, A)
+        env.fake.lists[f"personal-{A}"] = (200, {**TODO, "counts": {"todo": 1, "solved": 3}})
+        await lst(env, real)
+        none = await _done_rows(env)
+        env.fake.lists[f"personal-{A}"] = (200, {**TODO, "items": [], "counts": {"todo": 0, "solved": 4}})
+        await lst(env, real)
+        await lst(env, real)  # drugi odczyt tego dnia: nadal jeden wiersz
+        env.fake.lists[f"personal-{A}"] = (200, {**TODO, "items": [], "counts": {"todo": 0, "solved": 4}})
+        await lst(env, real, favourite=True)  # lista z filtrem nic nie mówi o całości
+        env.fake.lists[f"personal-{A}"] = (200, {**SOLVED, "counts": {"todo": 0, "solved": 3}})
+        summary = await env.vl.vl_summary(Response(), real=real)
+        return none, await _done_rows(env), summary
+
+    none, rows, summary = env.run(go)
+    today = env.vl._today()
+    assert none == [] and rows == [today]
+    assert summary["activity"]["days"][-1] == {"d": today.isoformat(), "n": 0, "full": 0, "frozen": True}
+
+
+def test_brak_licznika_portalu_nie_zamraza(env):
+    async def go():
+        real = await actor(env, A)
+        env.fake.lists[f"personal-{A}"] = (200, {"tab": "todo", "items": []})
+        await lst(env, real)
+        return await _done_rows(env)
+
+    assert env.run(go) == []

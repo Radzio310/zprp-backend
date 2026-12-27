@@ -1058,6 +1058,11 @@ tabela `mentor_vl_shares` (`app/mentor_vl_tables.py`), connector `bastion_connec
   tracking_since}` (53 tygodnie od poniedziałku). Portal nie podaje dnia rozwiązania, więc dziennik `mentor_vl_activity` liczy
   od pierwszego odczytu: wtedy linia bazowa bez dnia, potem każdy nowy rozwiązany klip = dzień, w którym BAZA go zobaczyła
   (odpowiedź z BAZY = dziś, `source=baza`).
+- **Dni „wszystko rozwiązane” (27.12.2026)**: gdy świeży odczyt portalu (lista bez filtrów, podsumowanie, odpowiedź opróżniająca
+  „Do rozwiązania”, zbieracz w tle) podaje licznik `counts.todo == 0` przy `solved > 0`, BAZA zapisuje ten dzień (czas polski)
+  w `mentor_vl_done_days` (osoba + dzień, idempotentnie; w trybie szybkim po odpowiedzi, `Deferred`). Brak licznika = nic.
+  Taki dzień bez rozwiązania jest **zamrożony**: w `activity.days` ma `frozen: true`, nie przerywa `streak`/`best_streak`
+  i ich nie wydłuża (`frozen_days` = ile takich dni na mapie). To samo w serii ekranu głównego (`GET /bastion/race/home`).
 - **Wyścig w parze**: `GET /pairs/{p}/video-library/race` -> `{people:[{judge_id, name, photo_url, role, known, solved, todo, all,
   full, accuracy, progress, last7, updated_at}], me}`. Same liczby z ostatniego odczytu Wideoteki każdej osoby
   (`mentor_vl_user_stats`, zapis przy `summary`), nigdy odpowiedzi w klipach (decyzja właściciela 06.12.2026).

@@ -542,3 +542,70 @@ def test_ekran_glowny_miejsce_sasiedzi_seria_i_bylbys_na_miejscu(env):
     assert kinds.count("race_open") == 0  # ekran główny nie liczy się jako wejście do wyścigu
     # konto bez połączenia: brak „byłbyś”, nic nie pada
     assert lonely["connected"] is False and lonely["would_place"] is None
+
+
+# ─── Moja seria ze wszystkich źródeł i zamrożenie „wszystko rozwiązane” (27.12.2026) ───────────────
+
+
+async def _solved_days(env, who, baza=(), portal=(), done=()):
+    """`baza` = [(dzień, clip)] odpowiedzi w BAZIE (wyścig + dziennik), `portal` = [(dzień, clip)] tylko w dzienniku
+    (rozwiązane w portalu Bastionu, zauważone przy odczycie), `done` = dni „wszystko rozwiązane”."""
+    now = dt.datetime.now(dt.timezone.utc)
+    for day, clip in baza:
+        await env.ins("mentor_race_answers", judge_id=who, clip_id=clip, selected="[1]", options="[]", hits=1, marks=1, full=True,
+                      source="answer", answered_at=dt.datetime(day.year, day.month, day.day, 12, tzinfo=dt.timezone.utc), day=day)
+        await env.ins("mentor_vl_activity", judge_id=who, clip_id=clip, day=day, hits=1, marks=1, source="baza", created_at=now)
+    for day, clip in portal:
+        await env.ins("mentor_vl_activity", judge_id=who, clip_id=clip, day=day, hits=1, marks=2, source="sync", created_at=now)
+    for day in done:
+        await env.ins("mentor_vl_done_days", judge_id=who, day=day, created_at=now)
+
+
+def test_ekran_glowny_seria_i_tydzien_jak_aktywnosc_wideoteki(env):
+    """Zgłoszenie 27.12.2026: wt-czw w BAZIE, pt-nd w portalu. Kafel „Aktywność” mówi seria 6, ekran główny mówił 0."""
+    sun = dt.date(2026, 12, 27)
+    d = lambda n: sun - dt.timedelta(days=n)  # noqa: E731
+
+    async def go():
+        await join(env, A)
+        await connected(env, A)
+        await stats(env, A, 91, 30)
+        clips = iter(range(100, 200))
+        baza = [(d(5), next(clips)) for _ in range(31)] + [(d(4), next(clips)) for _ in range(7)] + [(d(3), next(clips)) for _ in range(2)]
+        portal = [(d(2), next(clips)) for _ in range(4)] + [(d(1), next(clips))] + [(sun, next(clips)) for _ in range(10)]
+        await _solved_days(env, A, baza=baza, portal=portal)
+        await env.ins("mentor_vl_activity", judge_id=A, clip_id=5, day=None, hits=1, marks=1, source="baseline",
+                      created_at=dt.datetime.now(dt.timezone.utc))
+        env.mp.setattr(env.race, "_today", lambda: sun)
+        real = await actor(env, A)
+        return await env.race.race_home(Response(), real=real), await env.race.race_me(Response(), real=real)
+
+    home, me = env.run(go)
+    week = [(g["n"], g["state"]) for g in home["grid"][-7:]]
+    assert week == [(0, "empty"), (31, "active"), (7, "active"), (2, "active"), (4, "active"), (1, "active"), (10, "active")]
+    assert (home["today_solved"], home["streak"], home["best_streak"], home["today_frozen"]) == (10, 6, 6, False)
+    assert home["place"] == 1 and home["me"]["solved"] == 91  # trasa bez zmian
+    assert (me["streak"], me["best_streak"]) == (6, 6) and me["streak_history"][-1]["state"] == "active"
+    # rankingi i rekordy dalej z samych odpowiedzi w BAZIE (wt-czw, pt wolny dzień, sob pęka)
+    assert me["records"]["day_streak"]["best"] == 3 and me["records"]["day_streak"]["current"] == 0
+    assert me["today_solved"] == 0 and me["week_solved"] == 40
+
+
+def test_ekran_glowny_dni_wszystko_rozwiazane_pod_lodem(env):
+    sun = dt.date(2026, 12, 27)
+    d = lambda n: sun - dt.timedelta(days=n)  # noqa: E731
+
+    async def go():
+        await join(env, A)
+        await stats(env, A, 120, 0)
+        # pn, wt w BAZIE; śr, czw wszystko rozwiązane bez klipu; pt w portalu; sob pusta (wolny dzień); dziś wszystko rozwiązane
+        await _solved_days(env, A, baza=[(d(6), 1), (d(5), 2)], portal=[(d(2), 3)], done=[d(4), d(3), sun])
+        env.mp.setattr(env.race, "_today", lambda: sun)
+        return await env.race.race_home(Response(), real=await actor(env, A))
+
+    home = env.run(go)
+    week = home["grid"][-7:]
+    assert [g["state"] for g in week] == ["active", "active", "frozen", "frozen", "active", "frozen", "frozen"]
+    assert [bool(g.get("all_done")) for g in week] == [False, False, True, True, False, False, True]
+    assert all(g.get("frozen") is True for g in week if g["state"] == "frozen")
+    assert (home["streak"], home["best_streak"], home["today_solved"], home["today_frozen"]) == (3, 3, 0, True)

@@ -38,6 +38,7 @@ from app.db import (
     mentor_race_reminders,
     mentor_vl_activity,
     mentor_vl_clip_cache,
+    mentor_vl_done_days,
     mentor_vl_user_stats,
     mentoring_pairs,
     province_judges,
@@ -54,6 +55,7 @@ AN = mentor_race_answers
 RM = mentor_race_reminders
 VS = mentor_vl_user_stats
 VA = mentor_vl_activity
+VD = mentor_vl_done_days
 CC = mentor_vl_clip_cache
 CONN = mentor_bastion_connections
 PJ = province_judges
@@ -130,7 +132,14 @@ async def on_clip(judge_id: str, view: Dict[str, Any], *, answered_now: bool, ev
         if old:
             await C.database.execute(update(AN).where(AN.c.judge_id == judge_id, AN.c.clip_id == cid).values(**values, **extra))
         else:
-            await C.database.execute(AN.insert().values(judge_id=judge_id, clip_id=cid, **values, **extra))
+            try:
+                await C.database.execute(AN.insert().values(judge_id=judge_id, clip_id=cid, **values, **extra))
+            except Exception:  # noqa: BLE001
+                # Równoległy odczyt tego klipu (inna instancja, praca po odpowiedzi) zdążył wstawić wiersz `read`:
+                # odpowiedź z BAZY i tak musi wygrać, inaczej znika z serii i rekordów.
+                if source != "answer":
+                    return
+                await C.database.execute(update(AN).where(AN.c.judge_id == judge_id, AN.c.clip_id == cid).values(**values, **extra))
         if source == "answer":
             await _bump_snapshot(judge_id, hits, marks, full)
     except Exception:  # noqa: BLE001
@@ -291,6 +300,24 @@ async def _summary_state(member: Optional[Dict[str, Any]], mine: Dict[str, Any],
     return {"pending": bool(answered and (seen is None or seen < prev)), "week_start": prev.isoformat()}
 
 
+async def _my_days(judge_id: str, mine: Dict[str, Any], today: dt.date) -> Dict[str, Any]:
+    """Moja seria i kratki (27.12.2026): dni z odpowiedzi w BAZIE razem z dziennikiem Wideoteki (klip rozwiązany
+    gdziekolwiek - też w portalu Bastionu - liczy się raz, `RR.merge_days`) i dni „wszystko rozwiązane” (zamrożone).
+    Tylko dla widoku osoby (ekran główny, seria w `GET /me`); rankingi liczą dalej same odpowiedzi z BAZY.
+    Błąd odczytu dziennika = same odpowiedzi z BAZY (jak przed zmianą)."""
+    journal: List[Dict[str, Any]] = []
+    done: set = set()
+    try:
+        journal = await C.rows(select(VA.c.clip_id, VA.c.day).where(VA.c.judge_id == judge_id, VA.c.day.isnot(None)))
+        done = {RR.to_day(r["day"]) for r in await C.rows(select(VD.c.day).where(VD.c.judge_id == judge_id))} - {None}
+    except Exception:  # noqa: BLE001
+        logger.warning("wyścig: dziennik do serii", exc_info=True)
+    rows = RR.merge_days(mine["rows"], journal)
+    cal = RR.streak_calendar({r["day"] for r in rows}, today, done)
+    today_n = sum(1 for r in rows if r["day"] == today)
+    return {"rows": rows, "cal": cal, "today": today_n, "today_frozen": bool(not today_n and today in done)}
+
+
 # ─── Ja ─────────────────────────────────────────────────────────────────────
 
 
@@ -304,6 +331,7 @@ async def _me(real: Actor) -> Dict[str, Any]:
     stage = RR.stage_for(mine["solved"], route)
     nxt = RR.next_stage(mine["solved"], route)
     rec = mine["rec"]
+    my = (await _my_days(real.judge_id, mine, today))["cal"]
     out: Dict[str, Any] = {
         "asked": bool(member and member.get("asked_at")), "opted_in": bool(member and member.get("opted_in")),
         "reminders": bool(member and member.get("opted_in") and member.get("reminders")),
@@ -311,9 +339,10 @@ async def _me(real: Actor) -> Dict[str, Any]:
         "known": mine["known"], "solved": mine["solved"], "todo": mine["todo"], "total": total,
         "accuracy": mine["accuracy"], "hits": mine["hits"], "marks": mine["marks"], "updated_at": mine["updated_at"],
         "answered_in_app": rec["answered"], "today_solved": rec["today"], "week_solved": rec["week"],
-        "streak": rec["day_streak"]["current"], "best_streak": rec["day_streak"]["best"],
-        "freeze_available": rec["day_streak"]["freeze_available"], "freeze_used_on": rec["day_streak"]["freeze_used_on"],
-        "streak_history": rec["day_streak"]["history"], "week_summary": await _summary_state(member, mine, today),
+        # Moja seria = wszystko, co rozwiązałem, gdziekolwiek (`_my_days`); `records.day_streak` i tabela serii = BAZA.
+        "streak": my["current"], "best_streak": my["best"],
+        "freeze_available": my["freeze_available"], "freeze_used_on": my["freeze_used_on"],
+        "streak_history": my["history"], "week_summary": await _summary_state(member, mine, today),
         "ghost": None,
         "stage": stage, "next_stage": nxt, "stages_total": len(route) - 1,
         "badges": RR.badges(mine["solved"], rec, max(lib_total, total), mine["accuracy"]),
@@ -410,8 +439,12 @@ def _home_face(st: Dict[str, Any], place: Optional[int], mine: int) -> Dict[str,
 async def race_home(response: Response, real: Actor = Depends(base_actor)):
     """Lekkie podsumowanie na ekran główny BAZY (mały kafelek przy plusie, kapsuła-zaproszenie): `{enabled, connected,
     asked, opted_in, day, me:{name,photo_url,solved,accuracy}, today_solved, streak, best_streak, place, participants,
-    above, below, would_place, grid}`. `grid` = kratki aktywności 4 tygodni (`RR.day_grid`). `above`/`below` (sąsiedzi na trasie, `diff` = ich klipy minus moje) tylko dla
-    uczestnika; `would_place` („Byłbyś na N. miejscu”) tylko dla połączonego konta bez udziału. Nie zapisuje zdarzeń."""
+    above, below, would_place, grid, today_frozen}`. `grid` = kratki aktywności 4 tygodni (`RR.day_grid`). `above`/`below` (sąsiedzi na trasie, `diff` = ich klipy minus moje) tylko dla
+    uczestnika; `would_place` („Byłbyś na N. miejscu”) tylko dla połączonego konta bez udziału. Nie zapisuje zdarzeń.
+
+    Seria, dziś i kratki (27.12.2026) = moje dni ze wszystkich źródeł (`_my_days`: odpowiedzi z BAZY + dziennik Wideoteki,
+    jak kafel „Aktywność”), z zamrożeniem dni „wszystko rozwiązane” (`frozen`/`all_done` w kratce; `today_frozen` = dziś
+    nic, ale też nic nie zostało do rozwiązania - seria nie jest zagrożona). Miejsce na trasie bez zmian."""
     response.headers["Cache-Control"] = "no-store"
     if not MB._flags().enabled:
         return {"enabled": False}
@@ -420,14 +453,15 @@ async def race_home(response: Response, real: Actor = Depends(base_actor)):
     member = await _member(real.judge_id)
     mine = (await _states([real.judge_id], today))[real.judge_id]
     opted = bool(member and member.get("opted_in"))
-    rec = mine["rec"]
+    my = await _my_days(real.judge_id, mine, today)
+    cal = my["cal"]
     out: Dict[str, Any] = {
         "enabled": True, "connected": bool(conn and conn.get("status") == "ready"),
         "asked": bool(member and member.get("asked_at")), "opted_in": opted, "day": today.isoformat(),
         "me": {"name": mine["name"], "photo_url": mine["photo_url"], "solved": mine["solved"], "accuracy": mine["accuracy"]},
-        "today_solved": rec["today"], "streak": rec["day_streak"]["current"], "best_streak": rec["day_streak"]["best"],
+        "today_solved": my["today"], "streak": cal["current"], "best_streak": cal["best"], "today_frozen": my["today_frozen"],
         "place": None, "participants": 0, "above": None, "below": None, "would_place": None,
-        "grid": RR.day_grid(mine["rows"], today, rec["day_streak"]["history"]),
+        "grid": RR.day_grid(my["rows"], today, cal["history"]),
     }
     field = await _light_field()
     if opted:
@@ -660,15 +694,18 @@ async def race_journey(response: Response, real: Actor = Depends(base_actor)):
     try:
         today = _today()
         field = await _field(today)
+        participants = list(field)  # `_field` = sami uczestnicy wyścigu (zgoda), zanim dopiszę siebie
         joined = real.judge_id in field
         if not joined:
             field.update(await _states([real.judge_id], today))
         metrics = {j: JR.person_metrics(st.get("rows") or [], st.get("accuracy")) for j, st in field.items()}
+        # Twarze na podium: te same warunki co trasa i rankingi (widz w wyścigu, osoba w wyścigu) - JR.visible_people.
+        visible = JR.visible_people(field, real.judge_id, participants, joined)
         mine = field.get(real.judge_id) or {}
         prov = mine.get("province")
         out["compare"] = {
-            "all": JR.compare(metrics, real.judge_id),
-            "province": JR.compare({j: m for j, m in metrics.items() if field[j].get("province") == prov}, real.judge_id) if prov else None,
+            "all": JR.compare(metrics, real.judge_id, visible),
+            "province": JR.compare({j: m for j, m in metrics.items() if field[j].get("province") == prov}, real.judge_id, visible) if prov else None,
             "province_name": prov,
             "opted_in": joined,
         }

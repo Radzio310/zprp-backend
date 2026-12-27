@@ -165,6 +165,11 @@ def journey(rows: Sequence[Mapping[str, Any]], today: dt.date, codes: Mapping[in
 # (BAZA), klipy bez błędu, najdłuższa seria bez błędu, wszystkie odpowiedzi. Tylko zbiorczo (średnia, mediana, najlepszy
 # wynik, miejsce, rozkład w przedziałach) - bez nazwisk; poniżej MIN_FIELD osób w polu brak zestawienia.
 # Pole = uczestnicy wyścigu (zgoda) + ja. Odsetki liczymy od MIN_RATE_ANSWERS odpowiedzi (mniej = szum).
+#
+# Podium (27.12.2026): `podium` = osoby z miejsc 1-3 bez mnie (po jednej na wolny stopień), z wynikiem i miejscem.
+# Tożsamość (imię i nazwisko, inicjały, zdjęcie) TYLKO dla osoby, którą wyścig i tak pokazuje temu widzowi z nazwiska:
+# widz jest w wyścigu (zgoda) i osoba też (`visible_people`) - te same warunki co trasa i rankingi (`_viewer`,
+# `_need_opt_in`: „aby widzieć innych i być widocznym”). Reszta podium = sam wynik i miejsce. `values` dalej anonimowe.
 
 MIN_FIELD = 3
 MIN_RATE_ANSWERS = 5
@@ -237,10 +242,66 @@ def metric_compare(values: Sequence[Optional[float]], mine: Optional[float], per
     return out
 
 
-def compare(field: Mapping[str, Mapping[str, Optional[float]]], me_id: str) -> Dict[str, Any]:
-    """`field` = miary po `judge_id` (razem ze mną). Wynik: `{metric: zestawienie|None}` + `field_size`."""
+PODIUM_PLACES = 3
+
+
+def initials(name: Any) -> Optional[str]:
+    """Inicjały z pierwszych dwóch słów zaczynających się literą („Jan Kowalski” -> „JK”, „Sędzia 123” -> „S”)."""
+    letters = [w[0] for w in str(name or "").replace("-", " ").split() if w[:1].isalpha()]
+    return "".join(letters[:2]).upper() or None
+
+
+def visible_people(people: Mapping[str, Mapping[str, Any]], me_id: str, participants: Any, viewer_in_race: bool) -> Dict[str, Dict[str, Any]]:
+    """Komu wolno pokazać twarz na podium: `{judge_id: {name, initials, photo_url}}`. Reguła prywatności wyścigu - innych
+    z nazwiska widzi tylko uczestnik (zgoda) i tylko innych uczestników. Widz bez zgody: nikt (pusty słownik)."""
+    if not viewer_in_race:
+        return {}
+    allowed = {str(j) for j in participants}
+    out: Dict[str, Dict[str, Any]] = {}
+    for j, p in people.items():
+        j = str(j)
+        if j == me_id or j not in allowed:
+            continue
+        name = str(p.get("name") or "").strip() or None
+        out[j] = {"name": name, "initials": initials(name), "photo_url": p.get("photo_url") or None}
+    return out
+
+
+def podium(values: Mapping[str, Optional[float]], me_id: str, visible: Optional[Mapping[str, Mapping[str, Any]]] = None) -> List[Dict[str, Any]]:
+    """Inni na podium jednej miary: `[{place, value, name, initials, photo_url}]`, od najlepszego wyniku. `values` = wynik po
+    `judge_id` (razem ze mną; None = brak wyniku). Miejsca jak `metric_compare.place` (ex aequo: 1, 1, 3); bierze osoby
+    z miejsc 1-3 bez mnie, najwyżej tyle, ile stopni zostaje wolnych (mój stopień odpada). Twarz tylko z `visible`
+    (`visible_people`); inni = same `place` i `value`, tożsamość null. Remis: najpierw osoby z twarzą, potem po nazwisku."""
+    visible = visible or {}
+    field = {str(j): float(v) for j, v in values.items() if v is not None}
+    mine = field.get(me_id)
+    my_place = 1 + sum(1 for v in field.values() if v > mine) if mine is not None else None
+    free = PODIUM_PLACES - (1 if my_place is not None and my_place <= PODIUM_PLACES else 0)
+
+    def order(j: str):
+        who = visible.get(j)
+        return (-field[j], who is None, str((who or {}).get("name") or "").lower(), j)
+
+    out: List[Dict[str, Any]] = []
+    for j in sorted((j for j in field if j != me_id), key=order):
+        place = 1 + sum(1 for v in field.values() if v > field[j])
+        if place > PODIUM_PLACES or len(out) >= free:
+            break
+        who = visible.get(j) or {}
+        out.append({"place": place, "value": round(field[j], 1), "name": who.get("name"), "initials": who.get("initials"),
+                    "photo_url": who.get("photo_url")})
+    return out
+
+
+def compare(field: Mapping[str, Mapping[str, Optional[float]]], me_id: str,
+            visible: Optional[Mapping[str, Mapping[str, Any]]] = None) -> Dict[str, Any]:
+    """`field` = miary po `judge_id` (razem ze mną). Wynik: `{metric: zestawienie|None}` + `field_size`. Każde zestawienie
+    ma też `podium` (inni z miejsc 1-3; twarze tylko z `visible`, patrz `visible_people`)."""
     mine = field.get(me_id) or {}
     out: Dict[str, Any] = {"field_size": len(field), "min_field": MIN_FIELD, "min_rate_answers": MIN_RATE_ANSWERS}
     for key, (percent, _) in METRICS.items():
-        out[key] = metric_compare([p.get(key) for p in field.values()], mine.get(key), percent)
+        m = metric_compare([p.get(key) for p in field.values()], mine.get(key), percent)
+        if m is not None:
+            m["podium"] = podium({j: p.get(key) for j, p in field.items()}, me_id, visible)
+        out[key] = m
     return out

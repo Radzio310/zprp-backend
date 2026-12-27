@@ -296,3 +296,50 @@ def test_kratki_aktywnosci_czterech_tygodni():
     assert by["2026-12-16"] == {"d": "2026-12-16", "n": 2, "state": "active"}
     assert by["2026-12-15"]["state"] == "frozen" and by["2026-12-14"]["n"] == 1 and by["2026-11-30"]["n"] == 1
     assert by["2026-12-17"]["state"] == "future" and by["2026-11-24"]["state"] == "empty"
+
+
+# ─── Zamrożenie „wszystko rozwiązane” i moje dni ze wszystkich źródeł (27.12.2026) ─────────────────
+
+
+def test_dzien_wszystko_rozwiazane_nie_przerywa_serii_i_jej_nie_wydluza():
+    # pon, wt aktywne; śr i czw wszystko rozwiązane (bez klipu); pt aktywny; dziś (sob) nic
+    cal = RR.streak_calendar([_day(0), _day(1), _day(4)], _day(5), done=[_day(2), _day(3)])
+    assert (cal["best"], cal["current"]) == (3, 3)  # dni pod lodem nie dokładają
+    assert cal["freeze_available"] is True  # wolny dzień tygodnia nietknięty
+    hist = {h["d"]: h for h in cal["history"]}
+    assert hist[_day(2).isoformat()] == {"d": _day(2).isoformat(), "state": "frozen", "all_done": True}
+    assert hist[_day(3).isoformat()]["all_done"] is True and hist[_day(4).isoformat()]["state"] == "active"
+    # bez zamrożenia te same dni: śr zużywa wolny dzień, czw przerywa serię
+    plain = RR.streak_calendar([_day(0), _day(1), _day(4)], _day(5))
+    assert (plain["best"], plain["current"]) == (2, 1)
+
+
+def test_pusty_dzien_bez_zamrozenia_dalej_przerywa_a_zamrozenie_dnia_z_klipem_nic_nie_zmienia():
+    # wt pusty bez „wszystko rozwiązane” = wolny dzień tygodnia, śr pusty = pęka, mimo że czw był pod lodem
+    cal = RR.streak_calendar([_day(0), _day(4)], _day(5), done=[_day(3)])
+    assert (cal["best"], cal["current"]) == (1, 1)
+    # dzień z klipem i „wszystko rozwiązane” to zwykły dzień aktywny
+    both = RR.streak_calendar([_day(0), _day(1)], _day(2), done=[_day(1)])
+    assert both["current"] == 2 and [h["state"] for h in both["history"][-2:]] == ["active", "empty"]
+
+
+def test_dzis_wszystko_rozwiazane_jest_pod_lodem_w_historii_i_kratce():
+    cal = RR.streak_calendar([_day(0), _day(1)], _day(2), done=[_day(2)])
+    assert cal["current"] == 2 and cal["history"][-1] == {"d": _day(2).isoformat(), "state": "frozen", "all_done": True}
+    grid = RR.day_grid([{"day": _day(0)}, {"day": _day(1)}], _day(2), cal["history"], weeks=1)
+    assert grid[2] == {"d": _day(2).isoformat(), "n": 0, "state": "frozen", "frozen": True, "all_done": True}
+    assert grid[1]["state"] == "active" and "frozen" not in grid[1] and grid[3]["state"] == "future"
+    # wolny dzień tygodnia: kratka zamrożona, ale bez `all_done`
+    week = RR.streak_calendar([_day(0), _day(2)], _day(3))
+    cell = RR.day_grid([{"day": _day(0)}, {"day": _day(2)}], _day(3), week["history"], weeks=1)[1]
+    assert cell == {"d": _day(1).isoformat(), "n": 0, "state": "frozen", "frozen": True}
+
+
+def test_moje_dni_z_bazy_i_dziennika_klip_liczy_sie_raz():
+    answers = [{"clip_id": 1, "day": _day(1)}, {"clip_id": 2, "day": _day(2)}, {"clip_id": 9, "day": None}]
+    journal = [{"clip_id": 1, "day": _day(1)}, {"clip_id": 2, "day": _day(3)},  # 2: dzień odpowiedzi z BAZY wygrywa
+               {"clip_id": 3, "day": _day(4)}, {"clip_id": 4, "day": _day(4)}, {"clip_id": 5, "day": None}]  # portal / linia bazowa
+    rows = RR.merge_days(answers, journal)
+    assert rows == [{"clip_id": 1, "day": _day(1)}, {"clip_id": 2, "day": _day(2)}, {"clip_id": 3, "day": _day(4)},
+                    {"clip_id": 4, "day": _day(4)}]
+    assert RR.merge_days([], []) == []

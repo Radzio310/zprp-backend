@@ -286,3 +286,53 @@ def test_wczytanie_z_wyprzedzeniem_w_kodzie_nie_zapisuje_otwarcia():
     klip = ast.parse(Path("app/mentor_klip.py").read_text(encoding="utf-8"))
     ctx = ast.unparse(next(n for n in klip.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "klip_context"))
     assert "prefetch=prefetch" in ctx
+
+
+# ─── Seria po odpowiedzi w trybie szybkim (27.12.2026) ─────────────────────────────────────────────
+
+
+async def race_rows(env):
+    t = env.T["mentor_race_answers"]
+    return [dict(r) for r in await env.db.fetch_all(t.select())]
+
+
+def test_odpowiedz_po_odpowiedzi_trafia_do_serii_i_ostatni_klip_zamraza_dzien(fast):
+    async def go():
+        fast.fake.lists[f"personal-{A}"] = (200, {**TODO, "counts": {"todo": 1, "solved": 2}})
+        real = await actor(fast, A)
+        await lst(fast, real)
+        fast.fake.answer[f"personal-{A}"] = (200, CLIP_SOLVED)
+        out = await fast.vl.vl_answer(1691, fast.vl.AnswerBody(selected=[1020]), Response(), real=real)
+        await fast.vl.vl_clip(1691, Response(), real=real)  # otwarcie po odpowiedzi (z pamięci) w kolejce za odpowiedzią
+        await S.DEFER.drain()
+        done = fast.T["mentor_vl_done_days"]
+        return out, await race_rows(fast), [r["day"] for r in await fast.db.fetch_all(done.select())], S.DEFER.failed
+
+    out, rows, done, failed = fast.run(go)
+    today = fast.vl._today()
+    assert out["counts"] == {"todo": 0, "solved": 3}
+    assert [(r["clip_id"], r["source"], r["day"]) for r in rows] == [(1691, "answer", today)]
+    assert done == [today] and failed == 0
+
+
+def test_odpowiedz_wygrywa_z_rownoleglym_odczytem_tego_klipu(fast):
+    """Inna instancja zapisała `read` między sprawdzeniem a wstawieniem odpowiedzi: odpowiedź nie może zniknąć."""
+    async def go():
+        real_one = fast.race.C.one
+        calls = {"n": 0}
+
+        async def stale_first(query):
+            calls["n"] += 1
+            if calls["n"] == 1:  # pierwsze sprawdzenie odpowiedzi osoby widzi jeszcze pustkę
+                await fast.ins("mentor_race_answers", judge_id=A, clip_id=1691, selected="[1020]", options="[]", hits=1, marks=2,
+                               full=False, source="read", answered_at=fast.race.C.now(), day=None)
+                return None
+            return await real_one(query)
+
+        fast.mp.setattr(fast.race.C, "one", stale_first)
+        await fast.race.on_clip(A, {**fast.vl.VR.clip_view(CLIP_SOLVED, lambda p: None)}, answered_now=True)
+        fast.mp.setattr(fast.race.C, "one", real_one)
+        return await race_rows(fast)
+
+    rows = fast.run(go)
+    assert [(r["source"], r["day"]) for r in rows] == [("answer", fast.vl._today())]

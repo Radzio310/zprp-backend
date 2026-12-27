@@ -9,6 +9,9 @@ from sqlalchemy import Boolean, Column, Date, DateTime, Float, Index, Integer, P
 #: Kolumny dołożone po pierwszym wdrożeniu (create_all nie zmienia istniejących tabel) - każda osobno, idempotentnie.
 MIGRATIONS = (
     "ALTER TABLE mentor_vl_user_stats ADD COLUMN IF NOT EXISTS activity_synced_at TIMESTAMPTZ",
+    # Nowa tabela powstaje w `create_all`; to samo idempotentnie na wypadek, gdyby create_all ją ominął (27.12.2026).
+    "CREATE TABLE IF NOT EXISTS mentor_vl_done_days (judge_id VARCHAR NOT NULL, day DATE NOT NULL, "
+    "created_at TIMESTAMPTZ NOT NULL DEFAULT now(), CONSTRAINT pk_mentor_vl_done_days PRIMARY KEY (judge_id, day))",
 )
 
 
@@ -238,4 +241,17 @@ def define_tables(metadata):
         PrimaryKeyConstraint("judge_id", "clip_id", name="pk_mentor_vl_flags"),
     )
     Index("ix_mentor_vl_flags_clip", flags.c.clip_id)
-    return (shares, cache, activity, user_stats, klip, answers, lessons, klip_preview, klip_thumbs, nudges, pair_clips, flags)
+
+    # Dni „wszystko rozwiązane” (27.12.2026): dzień (czas polski), w którym BAZA widziała u osoby licznik „Do rozwiązania”
+    # = 0 (lista, podsumowanie, odpowiedź, zbieracz w tle). Taki dzień bez rozwiązania zamraża serię (mapa aktywności
+    # Wideoteki i seria na ekranie głównym): nie przerywa jej i nie wydłuża.
+    done_days = Table(
+        "mentor_vl_done_days",
+        metadata,
+        Column("judge_id", String, nullable=False),
+        Column("day", Date, nullable=False),
+        Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+        PrimaryKeyConstraint("judge_id", "day", name="pk_mentor_vl_done_days"),
+    )
+    return (shares, cache, activity, user_stats, klip, answers, lessons, klip_preview, klip_thumbs, nudges, pair_clips, flags,
+            done_days)

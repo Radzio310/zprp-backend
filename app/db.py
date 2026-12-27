@@ -4894,7 +4894,8 @@ from app.mentor_bastion_tables import define_tables as _define_mentor_bastion_ta
 from app.mentor_vl_tables import define_tables as _define_mentor_vl_tables
 (mentor_vl_shares, mentor_vl_clip_cache, mentor_vl_activity, mentor_vl_user_stats,
  mentor_klip_status, mentor_vl_answers, mentor_vl_lessons, mentor_klip_preview,
- mentor_klip_thumbs, mentor_nudges, mentor_vl_pair_clips, mentor_vl_flags) = _define_mentor_vl_tables(metadata)
+ mentor_klip_thumbs, mentor_nudges, mentor_vl_pair_clips, mentor_vl_flags,
+ mentor_vl_done_days) = _define_mentor_vl_tables(metadata)
 
 # Wyścig po wiedzę w Wideotece (10.12.2026): zgoda, rejestr zdarzeń, odpowiedzi, dziennik przypomnień (`app/mentor_race_tables.py`).
 from app.mentor_race_tables import define_tables as _define_mentor_race_tables
@@ -5833,7 +5834,7 @@ for _statement in _MENTOR_BASTION_MIGRATIONS:
 
         _logging.getLogger("app.db").warning("Migracja Bastion nie przeszla: %s", _statement, exc_info=True)
 
-# Wideoteka: kolumna `activity_synced_at` liczb osoby (`app/mentor_vl_tables.py`) - kazda migracja osobno.
+# Wideoteka: kolumna `activity_synced_at` liczb osoby i dni „wszystko rozwiazane” (`app/mentor_vl_tables.py`) - kazda migracja osobno.
 from app.mentor_vl_tables import MIGRATIONS as _MENTOR_VL_MIGRATIONS
 
 for _statement in _MENTOR_VL_MIGRATIONS:
