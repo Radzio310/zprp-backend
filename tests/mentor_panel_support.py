@@ -92,6 +92,12 @@ def _extra_tables(metadata):
 
 class Env:
     def __init__(self, monkeypatch, tmp_path):
+        # Trasy Bastionu jak przed 27.12.2026: bez pamięci odpowiedzi portalu, praca po odpowiedzi przed odpowiedzią
+        # (testy sprawdzają zapisy zaraz po wywołaniu trasy). Tryb szybki: tests/test_bastion_speed_routes.py.
+        monkeypatch.setenv("BASTION_FAST", "0")
+        from app import bastion_speed
+
+        bastion_speed.reset()
         metadata = sqlalchemy.MetaData()
         tables = {}
         names = ("mentoring_config", "mentoring_pairs", "mentoring_members", "mentoring_assignments", "mentoring_audit")

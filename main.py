@@ -1904,6 +1904,14 @@ async def startup():
 async def shutdown():
     global _cleanup_task, _push_task, _notif_generator_task, _beach_sync_task, _beach_medical_task, _standings_sync_task, _mp_snapshot_task, _province_match_monitor_task, _province_offtime_sync_task, _zprp_unavailability_mail_task, _deploy_push_test_task, _exam_promotion_task, _zprp_public_sync_task, _zprp_history_task
 
+    # Praca po odpowiedzi Wideoteki/Klipoteki (app/bastion_speed.py): dokończ, co się da, zanim proces zniknie.
+    try:
+        from app import bastion_speed as _bastion_speed
+
+        await _bastion_speed.DEFER.drain(timeout=5.0)
+    except Exception:  # noqa: BLE001
+        logger.warning("bastion: dokonczenie pracy po odpowiedzi przy zamknieciu nieudane", exc_info=True)
+
     await stop_alert_scheduler()
     await stop_district_alert_scheduler()
 

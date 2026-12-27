@@ -95,9 +95,10 @@ async def record_open(judge_id: str, kind: str, payload: Optional[Dict[str, Any]
     await record_event(judge_id, kind, None, payload)
 
 
-async def on_clip(judge_id: str, view: Dict[str, Any], *, answered_now: bool) -> None:
+async def on_clip(judge_id: str, view: Dict[str, Any], *, answered_now: bool, event: bool = True) -> None:
     """Odczyt klipu (`clip_open`) albo odpowiedź z BAZY (`clip_answer`): zdarzenie, zapis wyboru i trafności, a przy
-    nowej odpowiedzi także podbicie migawki statystyk. Klipy własne (wyłączone z quizu) pomijamy."""
+    nowej odpowiedzi także podbicie migawki statystyk. Klipy własne (wyłączone z quizu) pomijamy. `event=False` =
+    wczytanie z wyprzedzeniem (bez zdarzenia `clip_open`; wybór i trafność zapisujemy jak przy odczycie)."""
     try:
         cid = int(view.get("clip_id") or 0)
         if cid <= 0:
@@ -110,7 +111,7 @@ async def on_clip(judge_id: str, view: Dict[str, Any], *, answered_now: bool) ->
         full = bool(marks) and hits == marks
         if answered_now:
             await record_event(judge_id, "clip_answer", cid, {"selected": selected, "hits": hits, "marks": marks, "full": full})
-        else:
+        elif event:
             await record_event(judge_id, "clip_open", cid, {"solved": bool(view.get("solved"))})
         if view.get("exempt") or not view.get("solved") or not results or not selected:
             return

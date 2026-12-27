@@ -146,8 +146,8 @@ async def daily_lesson(real: Actor = Depends(base_actor), body: Optional[DailyBo
     Okno wyboru (08.12.2026): `{topics, size, random}` - tylko te tematy, 5/7/10 klipów; puste = jak dotąd;
     `random` bez tematów = losowe klipy ze wszystkich (domyślny tryb okna od 09.12.2026)."""
     topics, size = PR.daily_args(body.topics if body else [], body.size if body else None)
-    reply, _scope = await V._call(real, lambda cl, s, o: cl.vl_list(s, o, {"tab": "todo"}))
-    todo = VR.list_view(reply.body)["items"]
+    listed, _scope, _cache, _age = await V._list_body(real, {"tab": "todo"})  # z pamięci listy, gdy świeża (§22)
+    todo = VR.list_view(listed)["items"]
     solved = await C.rows(select(VA.c.clip_id, VA.c.hits, VA.c.marks).where(VA.c.judge_id == real.judge_id))
     cache = await V._cache_rows({int(r["clip_id"]) for r in todo} | {int(r["clip_id"]) for r in solved})
     try:

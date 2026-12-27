@@ -132,6 +132,14 @@ async def _set_connection(row: Dict[str, Any], **values: Any) -> Dict[str, Any]:
     await database.execute(update(CONN).where(CONN.c.id == row["id"]).values(**values))
     _STATUS_CACHE.pop((row.get("scope"), row.get("owner_judge_id")), None)
     new = values.get("status")
+    if (new is not None and new != "ready" and new != row.get("status")) or ("session_generation" in values and int(
+            values.get("session_generation") or 0) != int(row.get("session_generation") or 0)):
+        # Utrata sesji / rozłączenie / nowa sesja (być może inne konto): pamięć odpowiedzi Wideoteki i Klipoteki tej
+        # osoby znika (app/bastion_speed.py). Samo „sesja żyje” po udanym odczycie niczego nie czyści.
+        _OK_SEEN.pop((row.get("scope"), row.get("owner_judge_id")), None)
+        from app import bastion_speed
+
+        bastion_speed.forget_judge(row.get("owner_judge_id"))
     became_ready = new == "ready" and (row.get("status") != "ready" or int(values.get("session_generation") or 0)
                                        != int(row.get("session_generation") or 0))
     if became_ready:
@@ -567,11 +575,41 @@ def _playback_failure(flags: BR.Flags, real: Actor, verdicts: List[Tuple[str, BR
     return berr(status, code, message, **extra)
 
 
+#: Werdykt „sesja żyje” po udanym odczycie Wideoteki/Klipoteki zapisujemy najwyżej raz na 30 s na połączenie
+#: (proces), w tle - wcześniej 2-3 zapytania do bazy przed każdą odpowiedzią listy, klipu i odpowiedzi.
+OK_EVERY_S = 30.0
+_OK_SEEN: Dict[Tuple[Optional[str], Optional[str]], float] = {}
+
+
+def ok_verdict_due(scope: str, owner: Optional[str]) -> bool:
+    import time
+
+    now = time.monotonic()
+    last = _OK_SEEN.get((scope, owner))
+    if last is not None and now - last < OK_EVERY_S:
+        return False
+    _OK_SEEN[(scope, owner)] = now
+    return True
+
+
+async def verdict_ok(scope: str, owner: Optional[str]) -> None:
+    """Udany odczyt Wideoteki/Klipoteki. Tryb szybki (`app/bastion_speed.py`): po odpowiedzi i najwyżej co 30 s;
+    `BASTION_FAST=0`: jak dawniej, zawsze i przed odpowiedzią."""
+    from app import bastion_speed as S
+
+    if not S.fast_on():
+        await apply_verdict(scope, owner, BR.PlaybackVerdict("ok", "OK"))
+        return
+    if ok_verdict_due(scope, owner):
+        await S.defer(owner or "-", "werdykt-ok", lambda: apply_verdict(scope, owner, BR.PlaybackVerdict("ok", "OK")))
+
+
 async def apply_verdict(scope: str, owner: Optional[str], verdict: BR.PlaybackVerdict) -> None:
     """Zapis skutku odczytu w metadanych (best effort): 401 = reauth (tylko gdy połączenie kiedyś istniało),
     OK/403 = sesja żyje. Awaria sieci/portalu i limit nie zmieniają niczego."""
     try:
         if verdict.kind == "auth_required":
+            _OK_SEEN.pop((scope, owner), None)
             row = await get_connection(BR.connection_key(scope, owner))
             if row and row["status"] not in ("unconfigured", "revoked", "reauth_required"):
                 await _set_connection(row, status="reauth_required", last_error_code=verdict.code)

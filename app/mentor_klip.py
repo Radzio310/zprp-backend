@@ -24,6 +24,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import and_, delete, or_, select, update
 
+from app import bastion_speed as S
 from app import mentor_bastion as MB
 from app import mentor_bastion_client as CL
 from app import mentor_bastion_rules as BR
@@ -55,16 +56,21 @@ def _need_auth() -> Exception:
                    can_connect_personal=True, can_renew_default=False)
 
 
-async def _call(real: Actor, op) -> CL.Reply:
-    """Jedno wywołanie Klipoteki osobistym kontem. Odmowa portalu wraca z polskim komunikatem i kluczem `portal_error`."""
+async def _call(real: Actor, op, *, prefetch: bool = False) -> CL.Reply:
+    """Jedno wywołanie Klipoteki osobistym kontem. Odmowa portalu wraca z polskim komunikatem i kluczem `portal_error`.
+    `prefetch`: jak w Wideotece (w przerwie po 429 od razu 429, najwyżej jedno naraz)."""
     _need_scope()
     client = MB._client()
+    if prefetch and S.prefetch_blocked(real.judge_id):
+        raise MB.berr(429, "BASTION_RATE_LIMITED", BR.MSG_RATE_LIMITED)
     try:
-        reply = await op(client, "personal", real.judge_id)
+        with S.span("portal"):
+            async with S.gate(real.judge_id, prefetch):
+                reply = await op(client, "personal", real.judge_id)
     except CL.ConnectorUnavailable as exc:
         raise MB._unavailable(exc.reason) from exc
     if reply.status == 200:
-        await MB.apply_verdict("personal", real.judge_id, BR.PlaybackVerdict("ok", "OK"))
+        await MB.verdict_ok("personal", real.judge_id)
         return reply
     code = str(reply.body.get("error") or reply.body.get("code") or "")
     detail = reply.body.get("detail")
@@ -75,6 +81,7 @@ async def _call(real: Actor, op) -> CL.Reply:
             await MB.apply_verdict("personal", real.judge_id, BR.PlaybackVerdict("auth_required", code))
         raise _need_auth()
     if code == "BASTION_RATE_LIMITED" or reply.status == 429:
+        S.note_rate_limited(real.judge_id)
         raise MB.berr(429, "BASTION_RATE_LIMITED", BR.MSG_RATE_LIMITED)
     if code == "BASTION_RESOURCE_FORBIDDEN":
         raise MB.berr(403, code, "To konto Bastionu nie ma dostępu do tego klipu.")
@@ -108,29 +115,76 @@ async def _remember(judge_id: str, rows: List[Dict[str, Any]], *, full_section: 
         logger.warning("klipoteka: zapis stanu nieudany", exc_info=True)
 
 
+# Szybkość (27.12.2026, `app/bastion_speed.py`, docs/mentor-panel.md §22): lista z pamięci procesu (krótko, odświeżenie w
+# tle), kontekst klipu najwyżej 60 s; każdy zapis czyści listy osoby i ten klip u wszystkich. `BASTION_FAST=0` = jak dawniej.
+
+
+def _cache_info(state: str, age: float) -> Dict[str, Any]:
+    return {"state": state, "age_s": round(age, 1)}
+
+
+async def _list_body(real: Actor, query: Dict[str, Any], after=None, *, fresh: bool = False) -> Tuple[Dict[str, Any], str, float]:
+    """Surowa lista portalu: `(body, cache, age_s)` (cache = off | miss | hit | stale). `after(body)` po każdym
+    pobraniu z portalu (także odświeżeniu w tle) - zapis stanu dla pary; odczyt z pamięci niczego nie zapisuje."""
+    _need_scope()
+
+    async def fetch(key=None) -> Dict[str, Any]:
+        stamp = S.CL_LISTS.stamp(key) if key else None
+        reply = await _call(real, lambda cl, s, o: cl.cl_list(s, o, query))
+        if key is not None:
+            S.CL_LISTS.put(key, reply.body, stamp=stamp)
+        if after is not None:
+            await after(reply.body)
+        return reply.body
+
+    if not S.fast_on():
+        return await fetch(), "off", 0.0
+    cfg = S.load_config()
+    key = S.list_key("cl", real.judge_id, "personal", query)
+    if not fresh:
+        hit, state, age = S.CL_LISTS.get(key, cfg.list_fresh_s, cfg.list_stale_s)
+        if state == "fresh":
+            return hit, "hit", age
+        if state == "stale":
+            S.FLIGHT.start(key + S.CL_LISTS.stamp(key), lambda: fetch(key), label="klip_list")
+            return hit, "stale", age
+    return await S.FLIGHT.run(key + S.CL_LISTS.stamp(key), lambda: fetch(key)), "miss", 0.0
+
+
 @router.get("/bastion/clips")
 async def klip_list(response: Response, section: str = "", season_id: Optional[int] = None, q: str = "", offset: int = 0,
                     limit: int = 50, my_task: List[str] = Query(default=[]), done_state: List[str] = Query(default=[]),
                     situation_type: List[str] = Query(default=[]), video_tags: List[str] = Query(default=[]),
-                    real: Actor = Depends(base_actor)):
-    """Lista Klipoteki: `{sections[{key,label,count}], seasons, season_id, items[], paging}`. Wiersz ma `my_status`
-    (todo / with_pair / sent / done) i `state_label` jak w portalu."""
+                    fresh: bool = False, real: Actor = Depends(base_actor)):
+    """Lista Klipoteki: `{sections[{key,label,count}], seasons, season_id, items[], paging, cache}`. Wiersz ma `my_status`
+    (todo / with_pair / sent / done) i `state_label` jak w portalu. `fresh=true` omija pamięć serwera."""
     response.headers["Cache-Control"] = "no-store"
-    try:
-        query = KR.list_query(section, season_id, q, offset, limit, my_task, done_state, situation_type, video_tags)
-    except KR.KlipRuleError as exc:
-        raise C.err(exc.status, exc.code, exc.message) from exc
-    reply = await _call(real, lambda cl, s, o: cl.cl_list(s, o, query))
-    view = KR.list_view(reply.body)
-    await _decorate(real.judge_id, view["items"])
-    full = not q and not offset and not (my_task or done_state or situation_type or video_tags) and len(view["items"]) < limit
-    await _remember(real.judge_id, [r for r in view["items"] if r.get("review_state")], full_section=not section and full)
-    turn = next((s["count"] for s in view["sections"] if s["key"] == "my_action"), None)
-    if section == "my_action" and full:
-        await _settle_todo(real.judge_id, [r["clip_id"] for r in view["items"]])
-    elif turn == 0:
-        await _settle_todo(real.judge_id, [])
-    return {**view, "connection_scope": "personal"}
+    with S.timed("klip_list", real.judge_id) as t:
+        try:
+            query = KR.list_query(section, season_id, q, offset, limit, my_task, done_state, situation_type, video_tags)
+        except KR.KlipRuleError as exc:
+            raise C.err(exc.status, exc.code, exc.message) from exc
+        judge = real.judge_id
+        filtered = bool(q or offset or my_task or done_state or situation_type or video_tags)
+
+        async def after(body: Dict[str, Any]) -> None:
+            items = KR.list_view(body)["items"]
+            full = not filtered and len(items) < limit
+            mine = [r for r in items if r.get("review_state")]
+            await S.defer(judge, "klipoteka-stan", lambda: _remember(judge, mine, full_section=not section and full))
+            turn = next((s["count"] for s in KR.list_view(body)["sections"] if s["key"] == "my_action"), None)
+            if section == "my_action" and full:
+                ids = [r["clip_id"] for r in items]
+                await S.defer(judge, "klipoteka-moja-kolej", lambda: _settle_todo(judge, ids))
+            elif turn == 0:
+                await S.defer(judge, "klipoteka-moja-kolej", lambda: _settle_todo(judge, []))
+
+        body, state, age = await _list_body(real, query, after, fresh=fresh)
+        t.note(cache=state)
+        view = KR.list_view(body)
+        with S.span("db"):
+            await _decorate(judge, view["items"])
+        return {**view, "connection_scope": "personal", "cache": _cache_info(state, age)}
 
 
 async def _settle_todo(judge_id: str, my_turn: List[int]) -> None:
@@ -170,8 +224,8 @@ async def klip_match(response: Response, game_code: str = "", real: Actor = Depe
     code = KR.norm_game_code(game_code)
     if not code:
         raise C.err(422, "BAD_QUERY", KR.MSG_BAD_QUERY)
-    reply = await _call(real, lambda cl, s, o: cl.cl_list(s, o, KR.list_query("", None, code, 0, 100, [], [], [], [])))
-    found = KR.of_match(KR.list_view(reply.body)["items"], code)
+    first, _state, _age = await _list_body(real, KR.list_query("", None, code, 0, 100, [], [], [], []))
+    found = KR.of_match(KR.list_view(first)["items"], code)
     #: Odczyt jest wiarygodny (wolno uzgodnic stan pary), gdy wyszukiwanie cos trafilo albo przejrzano cala liste.
     complete = bool(found)
     page = 0
@@ -185,9 +239,12 @@ async def klip_match(response: Response, game_code: str = "", real: Actor = Depe
             break
         page += 1
     await _decorate(real.judge_id, found)
-    await _remember(real.judge_id, [r for r in found if r.get("review_state")], full_section=False)
+    judge = real.judge_id
+    mine = [r for r in found if r.get("review_state")]
+    await S.defer(judge, "klipoteka-stan", lambda: _remember(judge, mine, full_section=False))
     if complete:
-        await _drop_stale_of_match(real.judge_id, code, [r["clip_id"] for r in found])
+        keep = [r["clip_id"] for r in found]
+        await S.defer(judge, "klipoteka-mecz", lambda: _drop_stale_of_match(judge, code, keep))
     return {"game_code": code, "items": found, "connection_scope": "personal"}
 
 
@@ -202,27 +259,85 @@ async def klip_index(response: Response, real: Actor = Depends(base_actor)):
     return {"matches": KR.index_view(rows)}
 
 
-async def _context(real: Actor, clip_id: int) -> Dict[str, Any]:
+async def _context_body(real: Actor, clip_id: int, *, fresh: bool = False, prefetch: bool = False) -> Tuple[Dict[str, Any], str]:
+    """Surowy kontekst klipu: `(body, cache)`. Pamięć per osoba, najwyżej `BASTION_KLIP_CTX_TTL_S` (60 s) i nie dłużej
+    niż ważność adresu filmu; zapis kogokolwiek przy tym klipie (w tej instancji) ją czyści."""
+    def op(cl, s, o):
+        return cl.cl_context(s, o, clip_id)
+
+    if not S.fast_on():
+        return (await _call(real, op, prefetch=prefetch)).body, "off"
+    _need_scope()
+    cfg = S.load_config()
+    key = S.item_key("cl_ctx", real.judge_id, "personal", clip_id)
+    if not fresh:
+        hit, state, _age = S.CL_CTX.get(key, cfg.klip_ctx_ttl_s)
+        if state == "fresh":
+            return hit, "hit"
+
+    async def fetch() -> Dict[str, Any]:
+        stamp = S.CL_CTX.stamp(key)
+        reply = await _call(real, op, prefetch=prefetch)
+        video = reply.body.get("video") if isinstance(reply.body.get("video"), dict) else {}
+        S.CL_CTX.put(key, reply.body, stamp=stamp,
+                     max_age_s=S.embed_ttl(video.get("embed_url"), cfg.klip_ctx_ttl_s, margin_s=cfg.embed_margin_s))
+        return reply.body
+
+    return await S.FLIGHT.run(key + S.CL_CTX.stamp(key), fetch), "miss"
+
+
+async def _context(real: Actor, clip_id: int, *, fresh: bool = False, prefetch: bool = False) -> Dict[str, Any]:
     if not 0 < clip_id < 10**12:
         raise C.err(404, "CL_NOT_FOUND", KR.MSG_NOT_FOUND)
-    reply = await _call(real, lambda cl, s, o: cl.cl_context(s, o, clip_id))
-    ctx = KR.context_view(reply.body)
+    body, state = await _context_body(real, clip_id, fresh=fresh, prefetch=prefetch)
+    S.note(cache=state)
+    ctx = KR.context_view(body)
+    judge = real.judge_id
     if ctx.get("superseded_by"):
         # Stara wersja klipu (nowa ma inny clip_id): nie zostaje w indeksie obok nowej.
-        try:
-            await C.database.execute(delete(KS).where(and_(KS.c.judge_id == real.judge_id, KS.c.clip_id == clip_id)))
-        except Exception:  # noqa: BLE001 - stan dla pary to dodatek
-            logger.warning("klipoteka: usuniecie starej wersji nieudane", exc_info=True)
-    ctx["match_view"] = await _match_view(real.judge_id, clip_id, reply.body)
-    await _store_preview(real.judge_id, clip_id, ctx)
+        await S.defer(judge, "klipoteka-stara-wersja", lambda: _drop_old_version(judge, clip_id))
+    with S.span("db"):
+        ctx["match_view"] = await _match_view(judge, clip_id, body)
+    if state != "hit":
+        snapshot = dict(ctx)
+        await S.defer(judge, "klipoteka-podglad", lambda: _store_preview(judge, clip_id, snapshot))
     return {**ctx, "can_edit": KR.can_edit(ctx), "connection_scope": "personal"}
 
 
+async def _drop_old_version(judge_id: str, clip_id: int) -> None:
+    try:
+        await C.database.execute(delete(KS).where(and_(KS.c.judge_id == judge_id, KS.c.clip_id == clip_id)))
+    except Exception:  # noqa: BLE001 - stan dla pary to dodatek
+        logger.warning("klipoteka: usuniecie starej wersji nieudane", exc_info=True)
+
+
+async def _context_checked(real: Actor, clip_id: int, ok) -> Dict[str, Any]:
+    """Kontekst do sprawdzenia przed zapisem: z pamięci (to, co osoba właśnie widzi), a gdy nie przechodzi `ok` -
+    jeszcze raz prosto z portalu, zanim odmówimy. Portal i tak sprawdza zapis sam."""
+    ctx = await _context(real, clip_id)
+    if not ok(ctx) and S.fast_on():
+        ctx = await _context(real, clip_id, fresh=True)
+    return ctx
+
+
+def _forget_after_write(judge_id: str, *clip_ids: int) -> None:
+    """Zapis w Klipotece: listy osoby i kontekst tych klipów (u wszystkich, także partnera z pary) znikają z pamięci."""
+    if not S.fast_on():
+        return
+    S.CL_LISTS.forget_judge(judge_id)
+    for cid in clip_ids:
+        if cid:
+            S.CL_CTX.forget_item(int(cid))
+
+
 @router.get("/bastion/clips/{clip_id}")
-async def klip_context(clip_id: int, response: Response, real: Actor = Depends(base_actor)):
-    """Klip: arkusz delegata, film (`embed_url`, czasowy, tylko tutaj), mój formularz, moja ocena, para, inne oceny."""
+async def klip_context(clip_id: int, response: Response, prefetch: bool = False, real: Actor = Depends(base_actor)):
+    """Klip: arkusz delegata, film (`embed_url`, czasowy, tylko tutaj), mój formularz, moja ocena, para, inne oceny.
+    `prefetch=true` = wczytanie z wyprzedzeniem (najwyżej jedno naraz, w przerwie po 429 od razu 429)."""
     response.headers["Cache-Control"] = "no-store"
-    return await _context(real, clip_id)
+    with S.timed("klip_context", real.judge_id) as t:
+        t.note(prefetch=1 if prefetch else None)
+        return await _context(real, clip_id, prefetch=prefetch)
 
 
 class ReviewBody(BaseModel):
@@ -239,22 +354,27 @@ class ReviewBody(BaseModel):
 
 
 async def _after_write(real: Actor, clip_id: int, result: Dict[str, Any], what: str) -> Dict[str, Any]:
-    ctx = await _context(real, clip_id)
+    _forget_after_write(real.judge_id, clip_id)
+    ctx = await _context(real, clip_id, fresh=True)
     logger.info("klipoteka: %s judge=%s clip=%s status=%s", what, real.judge_id, clip_id, result.get("status"))
+    await S.defer(real.judge_id, "klipoteka-stan-po-zapisie", lambda: _status_after_write(real.judge_id, clip_id, ctx))
+    return {"result": {"status": result.get("status") if result.get("status") in ("DRAFT", "FINAL", "PROPOSED") else None,
+                       "updated": bool(result.get("updated")), "reclip_pending": bool(result.get("reclip_pending"))},
+            "clip": ctx}
+
+
+async def _status_after_write(judge_id: str, clip_id: int, ctx: Dict[str, Any]) -> None:
     try:
-        mine = await C.one(select(KS).where(KS.c.judge_id == real.judge_id, KS.c.clip_id == clip_id))
+        mine = await C.one(select(KS).where(KS.c.judge_id == judge_id, KS.c.clip_id == clip_id))
         if mine:
             er = ctx.get("existing_review") or {}
             pen = (ctx.get("pair") or {}).get("pen")
             status = "with_pair" if pen == "partner" else ("sent" if er.get("status") == "FINAL" else "todo")
-            await C.database.execute(KS.update().where(KS.c.judge_id == real.judge_id, KS.c.clip_id == clip_id)
+            await C.database.execute(KS.update().where(KS.c.judge_id == judge_id, KS.c.clip_id == clip_id)
                                      .values(my_status=status, my_task=None if status != "todo" else mine.get("my_task"),
                                              updated_at=C.now()))
     except Exception:  # noqa: BLE001
         logger.warning("klipoteka: stan po zapisie nieudany", exc_info=True)
-    return {"result": {"status": result.get("status") if result.get("status") in ("DRAFT", "FINAL", "PROPOSED") else None,
-                       "updated": bool(result.get("updated")), "reclip_pending": bool(result.get("reclip_pending"))},
-            "clip": ctx}
 
 
 @router.post("/bastion/clips/{clip_id}/review")
@@ -262,15 +382,16 @@ async def klip_review(clip_id: int, body: ReviewBody, response: Response, real: 
     """ZAPIS w Bastionie: ocena wstępna. `mode`: draft (szkic, można zmienić), submit (wysłanie do oceny, blokuje),
     propose (do uzgodnienia w parze). Zwraca `{result:{status}, clip}` - klip odczytany po zapisie."""
     response.headers["Cache-Control"] = "no-store"
-    ctx = await _context(real, clip_id)
+    ctx = await _context_checked(real, clip_id, lambda c: c.get("review_form") == "nominee")
     if ctx.get("review_form") != "nominee":
         raise C.err(403, "CL_NO_FORM", "Ten klip nie czeka na Twoją ocenę.")
     try:
         payload = KR.review_body(clip_id, body.model_dump(), range_asked=bool(ctx.get("range_asked")))
     except KR.KlipRuleError as exc:
         raise C.err(exc.status, exc.code, exc.message) from exc
-    reply = await _call(real, lambda cl, s, o: cl.cl_write(s, o, "review", payload))
-    return await _after_write(real, clip_id, reply.body, f"ocena:{body.mode}")
+    with S.timed("klip_review", real.judge_id):
+        reply = await _call(real, lambda cl, s, o: cl.cl_write(s, o, "review", payload))
+        return await _after_write(real, clip_id, reply.body, f"ocena:{body.mode}")
 
 
 class AgreeBody(BaseModel):
@@ -295,16 +416,18 @@ async def klip_agree(clip_id: int, body: AgreeBody, response: Response, real: Ac
         if body.situationType not in KR.SITUATION:
             raise C.err(422, "CL_INVALID", "Nieznany typ sytuacji.")
         payload["situationType"] = body.situationType
-    reply = await _call(real, lambda cl, s, o: cl.cl_write(s, o, "agree", payload))
-    return await _after_write(real, clip_id, {"status": "FINAL", **reply.body}, "zgoda")
+    with S.timed("klip_agree", real.judge_id):
+        reply = await _call(real, lambda cl, s, o: cl.cl_write(s, o, "agree", payload))
+        return await _after_write(real, clip_id, {"status": "FINAL", **reply.body}, "zgoda")
 
 
 @router.post("/bastion/clips/{clip_id}/push")
 async def klip_push(clip_id: int, response: Response, real: Actor = Depends(base_actor)):
     """ZAPIS w Bastionie: moja propozycja idzie dalej bez uzgodnienia w parze."""
     response.headers["Cache-Control"] = "no-store"
-    reply = await _call(real, lambda cl, s, o: cl.cl_write(s, o, "push", {"clip_id": clip_id}))
-    return await _after_write(real, clip_id, {"status": "FINAL", **reply.body}, "bez-uzgodnienia")
+    with S.timed("klip_push", real.judge_id):
+        reply = await _call(real, lambda cl, s, o: cl.cl_write(s, o, "push", {"clip_id": clip_id}))
+        return await _after_write(real, clip_id, {"status": "FINAL", **reply.body}, "bez-uzgodnienia")
 
 
 # ─── Ponowne cięcie (07.12.2026) ────────────────────────────────────────────
@@ -317,7 +440,9 @@ async def _reclip_source(real: Actor, clip_id: int, body: Optional[Dict[str, Any
     if not 0 < clip_id < 10**12:
         raise C.err(404, "CL_NOT_FOUND", KR.MSG_NOT_FOUND)
     if body is None:
-        body = (await _call(real, lambda cl, s, o: cl.cl_context(s, o, clip_id))).body
+        body, _state = await _context_body(real, clip_id)
+        if not (KR.context_view(body).get("can_reclip") and KR.source_item(body)) and S.fast_on():
+            body, _state = await _context_body(real, clip_id, fresh=True)  # z pamięci nie przeszło: portal decyduje
     ctx = KR.context_view(body)
     item = KR.source_item(body)
     if not ctx.get("can_reclip") or not item:
@@ -357,14 +482,18 @@ async def klip_source(clip_id: int, response: Response, pair_id: str = "", real:
     czasowy. `proel` (lekka podpowiedź, może być null): zdarzenia protokołu wokół czasu z arkusza i - gdy para ma
     to nagranie w pokoju meczu - jego synchronizacja; klient liczy z tego sekundę filmu tą samą arytmetyką co pokój."""
     response.headers["Cache-Control"] = "no-store"
-    raw = await _call(real, lambda cl, s, o: cl.cl_context(s, o, clip_id)) if 0 < clip_id < 10**12 else None
-    ctx, item = await _reclip_source(real, clip_id, raw.body if raw else None)
+    raw = None
+    if 0 < clip_id < 10**12:
+        raw = (await _context_body(real, clip_id))[0]
+        if not (KR.context_view(raw).get("can_reclip") and KR.source_item(raw)) and S.fast_on():
+            raw = (await _context_body(real, clip_id, fresh=True))[0]
+    ctx, item = await _reclip_source(real, clip_id, raw)
     reply = await _call(real, lambda cl, s, o: cl.playback(s, o, item))
     embed = reply.body.get("embed_url")
     if not isinstance(embed, str) or not embed.startswith("https://"):
         raise MB._unavailable("no_embed")
     dur = KR._i(reply.body.get("duration_s"))
-    proel = await _proel_hint(real, pair_id, item, ctx, raw.body if raw else {})
+    proel = await _proel_hint(real, pair_id, item, ctx, raw or {})
     return {"clip_id": clip_id, "clip_code": ctx.get("clip_code"), "embed_url": embed,
             "duration_s": dur if dur and dur > 0 else None, "range": ctx.get("range"), "proel": proel,
             "connection_scope": "personal"}
@@ -394,9 +523,11 @@ async def klip_reclip(clip_id: int, body: ReclipBody, response: Response, real: 
             payload = None  # szkic niekompletny - cięcie i tak idzie (strona portalu pyta wtedy o zgodę)
         if payload:
             await _call(real, lambda cl, s, o: cl.cl_write(s, o, "review", payload))
+            _forget_after_write(real.judge_id, clip_id)
     reply = await _call(real, lambda cl, s, o: cl.cl_write(s, o, "reclip", {"clip_id": clip_id, "bunny_item_id": item,
                                                                          "start_s": start, "end_s": end}))
     out = KR.reclip_result(reply.body)
+    _forget_after_write(real.judge_id, clip_id, (out or {}).get("clip_id") or 0)
     logger.info("klipoteka: ciecie judge=%s clip=%s -> %s (%s-%s s)", real.judge_id, clip_id,
                 out and out.get("clip_id"), start, end)
     if not out:
@@ -551,16 +682,24 @@ async def _decorate(judge_id: str, items: List[Dict[str, Any]]) -> None:
             fetched = R.aware(row["fetched_at"]) if row.get("fetched_at") else None
             if row.get("status") == "ready" and (fetched is None or (now - fetched).total_seconds() > KR.PREVIEW_TTL_S):
                 stale.append(cid)
+        if missing or stale:
+            await S.defer(judge_id, "klipoteka-kolejka-podgladow", lambda: _queue_previews(judge_id, missing[:200], stale, now))
+    except Exception:  # noqa: BLE001
+        logger.warning("klipoteka: podglądy listy nieudane", exc_info=True)
+
+
+async def _queue_previews(judge_id: str, missing: List[int], stale: List[int], now: Any) -> None:
+    """Brakujące i stare skróty kafli -> kolejka w tle (po odpowiedzi listy)."""
+    try:
         if missing:
             await C.database.execute_many(KP.insert(), [{"judge_id": judge_id, "clip_id": c, "status": "pending", "updated_at": now}
-                                                        for c in missing[:200]])
+                                                        for c in missing])
         if stale:
             await C.database.execute(update(KP).where(KP.c.judge_id == judge_id, KP.c.clip_id.in_(stale))
                                      .values(status="pending", attempts=0, next_attempt_at=None))
-        if missing or stale:
-            _wake_worker()
+        _wake_worker()
     except Exception:  # noqa: BLE001
-        logger.warning("klipoteka: podglądy listy nieudane", exc_info=True)
+        logger.warning("klipoteka: kolejka podglądów nieudana", exc_info=True)
 
 
 def _wake_worker() -> None:

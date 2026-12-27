@@ -18,15 +18,16 @@ import os
 import tempfile
 import time
 from datetime import timedelta
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select, update
 
+from app import bastion_speed as S
 from app import mentor_bastion as MB
 from app import mentor_bastion_client as CL
 from app import mentor_bastion_rules as BR
@@ -71,20 +72,26 @@ def _need_auth(real: Actor, tried: List[str]) -> Exception:
                    can_renew_default=False)
 
 
-async def _call(real: Actor, op) -> Tuple[CL.Reply, str]:
+async def _call(real: Actor, op, *, prefetch: bool = False) -> Tuple[CL.Reply, str]:
     """Wywołanie Wideoteki po kolei na kontach z `_scopes`. Brak połączenia albo wygasła sesja = następne konto;
-    każdy inny wynik (także odmowa portalu) jest ostateczny - nie mieszamy kont w jednej operacji."""
+    każdy inny wynik (także odmowa portalu) jest ostateczny - nie mieszamy kont w jednej operacji.
+    `prefetch` (wczytywanie z wyprzedzeniem): w przerwie po 429 tej osoby od razu 429, najwyżej jedno naraz."""
     client = MB._client()
     tried: List[str] = []
-    for scope in _scopes(real):
+    scopes = _scopes(real)
+    if prefetch and S.prefetch_blocked(real.judge_id):
+        raise MB.berr(429, "BASTION_RATE_LIMITED", BR.MSG_RATE_LIMITED)
+    for scope in scopes:
         owner = MB._scope_judge(scope, real)
         try:
-            reply = await op(client, scope, owner)
+            with S.span("portal"):
+                async with S.gate(real.judge_id, prefetch):
+                    reply = await op(client, scope, owner)
         except CL.ConnectorUnavailable as exc:
             raise MB._unavailable(exc.reason) from exc
         code = str(reply.body.get("error") or reply.body.get("code") or "")
         if reply.status == 200:
-            await MB.apply_verdict(scope, owner, BR.PlaybackVerdict("ok", "OK"))
+            await MB.verdict_ok(scope, owner)
             return reply, scope
         if code in ("BASTION_NOT_CONNECTED", "BASTION_AUTH_REQUIRED"):
             if code == "BASTION_AUTH_REQUIRED":
@@ -92,6 +99,7 @@ async def _call(real: Actor, op) -> Tuple[CL.Reply, str]:
             tried.append(scope)
             continue
         if code == "BASTION_RATE_LIMITED" or reply.status == 429:
+            S.note_rate_limited(real.judge_id)
             raise MB.berr(429, "BASTION_RATE_LIMITED", BR.MSG_RATE_LIMITED)
         if code == "BASTION_RESOURCE_FORBIDDEN":
             raise MB.berr(403, code, "To konto Bastionu nie ma dostępu do Wideoteki.")
@@ -119,29 +127,89 @@ def _frame_url(real: Actor, scope: str):
 
 
 # ─── Lista, podsumowanie, klip ──────────────────────────────────────────────
+# Szybkość (27.12.2026, `app/bastion_speed.py`, docs/mentor-panel.md §22): odpowiedzi portalu z pamięci procesu
+# (lista krótko + odświeżenie w tle, klip osoby dłużej), zapisy w bazie po odpowiedzi. `BASTION_FAST=0` = jak dawniej.
+
+
+def _unfiltered(query: Mapping[str, Any]) -> bool:
+    return set(query) <= {"tab"}
+
+
+def _cache_info(state: str, age: float) -> Dict[str, Any]:
+    return {"state": state, "age_s": round(age, 1)}
+
+
+def _embed(body: Mapping[str, Any]) -> Optional[str]:
+    video = body.get("video") if isinstance(body.get("video"), Mapping) else {}
+    url = video.get("embed_url")
+    return url if isinstance(url, str) else None
+
+
+async def _list_body(real: Actor, query: Dict[str, Any], *, fresh: bool = False) -> Tuple[Dict[str, Any], str, str, float]:
+    """Surowa lista portalu: `(body, scope, cache, age_s)`, `cache` = off | miss | hit | stale (z pamięci, odświeżenie
+    już leci w tle). `fresh=True` zawsze pyta portal. Każde pobranie zapisuje liczby osoby (`_after_list_fetch`)."""
+    scopes = _scopes(real)
+    if not S.fast_on():
+        body, scope = await _list_fetch(real, query, None)
+        return body, scope, "off", 0.0
+    cfg = S.load_config()
+    key = S.list_key("vl", real.judge_id, scopes, query)
+    if not fresh:
+        hit, state, age = S.VL_LISTS.get(key, cfg.list_fresh_s, cfg.list_stale_s)
+        if state == "fresh":
+            return hit[0], hit[1], "hit", age
+        if state == "stale":
+            S.FLIGHT.start(key + S.VL_LISTS.stamp(key), lambda: _list_fetch(real, query, key), label="vl_list")
+            return hit[0], hit[1], "stale", age
+    body, scope = await S.FLIGHT.run(key + S.VL_LISTS.stamp(key), lambda: _list_fetch(real, query, key))
+    return body, scope, "miss", 0.0
+
+
+async def _list_fetch(real: Actor, query: Dict[str, Any], key: Optional[Tuple[Any, ...]]) -> Tuple[Dict[str, Any], str]:
+    stamp = S.VL_LISTS.stamp(key) if key else None
+    reply, scope = await _call(real, lambda cl, s, o: cl.vl_list(s, o, query))
+    if key is not None:
+        S.VL_LISTS.put(key, (reply.body, scope), stamp=stamp)
+    await _after_list_fetch(real.judge_id, query, reply.body)
+    return reply.body, scope
+
+
+async def _after_list_fetch(judge_id: str, query: Mapping[str, Any], body: Dict[str, Any]) -> None:
+    """Świeży odczyt z portalu (nie z pamięci): pełne „Rozwiązane” = dziennik i liczby osoby (jak podsumowanie),
+    inna lista bez filtrów = liczby wyścigu. Odczyt z pamięci niczego nie zapisuje - jego dane zapisano przy pobraniu."""
+    if dict(query) == {"tab": "solved"}:
+        view = VR.list_view(body)
+        stats = VR.stats(view["items"])
+        await S.defer(judge_id, "dziennik", lambda: _sync_activity(judge_id, view["items"], view["counts"], stats))
+    elif _unfiltered(query):
+        counts = VR.list_view(body)["counts"]
+        await S.defer(judge_id, "liczby-wyscigu", lambda: _sync_counts(judge_id, counts))
 
 
 @router.get("/bastion/video-library")
 async def vl_list(response: Response, tab: str = "todo", season_id: Optional[int] = None, q: str = "",
                   favourite: bool = False, quiz: List[str] = Query(default=[]), video_tags: List[str] = Query(default=[]),
-                  educational_level: List[str] = Query(default=[]), real: Actor = Depends(base_actor)):
-    """Lista Wideoteki: `{tab, counts:{todo,solved}, filters, items[], connection_scope}`. Filtry Quiz/tagi/poziom
+                  educational_level: List[str] = Query(default=[]), fresh: bool = False, real: Actor = Depends(base_actor)):
+    """Lista Wideoteki: `{tab, counts:{todo,solved}, filters, items[], connection_scope, cache}`. Filtry Quiz/tagi/poziom
     tylko w zakładce Rozwiązane (jak w portalu). Wiersz ma dodatki kafla z pamięci podręcznej (pytanie, odpowiedzi
     do wyboru, tematy, miniatura); `q` szuka w BAZIE: kody, drużyny, pytanie, odpowiedzi, a w rozwiązanych także
-    wykładnia i prawidłowa decyzja (`match` mówi, gdzie trafiło)."""
+    wykładnia i prawidłowa decyzja (`match` mówi, gdzie trafiło). `fresh=true` omija pamięć (pociągnij, by odświeżyć)."""
     response.headers["Cache-Control"] = "no-store"
-    try:
-        query = VR.list_query(tab, season_id, "", favourite, quiz, video_tags, educational_level)
-        VR.list_query(tab, None, q, False, [], [], [])  # ta sama walidacja frazy
-    except VR.VlRuleError as exc:
-        raise C.err(exc.status, exc.code, exc.message) from exc
-    reply, scope = await _call(real, lambda cl, s, o: cl.vl_list(s, o, query))
-    view = VR.list_view(reply.body)
-    await _race_open(real.judge_id, "vl_open", {"tab": tab, "filtered": bool(season_id or favourite or quiz or video_tags or educational_level or q)})
-    if season_id is None and not favourite and not quiz and not video_tags and not educational_level:
-        await _sync_counts(real.judge_id, view["counts"])
-    view["items"] = await _tiles(real, view["items"], solved=tab == "solved", q=q)
-    return {**view, "connection_scope": scope}
+    with S.timed("vl_list", real.judge_id) as t:
+        try:
+            query = VR.list_query(tab, season_id, "", favourite, quiz, video_tags, educational_level)
+            VR.list_query(tab, None, q, False, [], [], [])  # ta sama walidacja frazy
+        except VR.VlRuleError as exc:
+            raise C.err(exc.status, exc.code, exc.message) from exc
+        body, scope, state, age = await _list_body(real, query, fresh=fresh)
+        t.note(cache=state, tab=tab)
+        view = VR.list_view(body)
+        filtered = bool(season_id or favourite or quiz or video_tags or educational_level or q)
+        await S.defer(real.judge_id, "zdarzenie-wyscigu", lambda: _race_open(real.judge_id, "vl_open", {"tab": tab, "filtered": filtered}))
+        with S.span("db"):
+            view["items"] = await _tiles(real, view["items"], solved=tab == "solved", q=q)
+        t.note(items=len(view["items"]))
+        return {**view, "connection_scope": scope, "cache": _cache_info(state, age)}
 
 
 async def _cache_rows(ids: Iterable[int]) -> Dict[int, Dict[str, Any]]:
@@ -155,12 +223,12 @@ async def _cache_rows(ids: Iterable[int]) -> Dict[int, Dict[str, Any]]:
 
 async def _tiles(real: Actor, items: List[Dict[str, Any]], *, solved: bool, q: str) -> List[Dict[str, Any]]:
     """Kafle + wyszukiwanie. Brakujące klipy trafiają do kolejki pamięci podręcznej (pobierze je pętla w tle osobistym
-    połączeniem tej osoby). Błąd pamięci podręcznej nigdy nie psuje listy."""
+    połączeniem tej osoby; dopisanie do kolejki po odpowiedzi). Błąd pamięci podręcznej nigdy nie psuje listy."""
     try:
         cache = await _cache_rows(r["clip_id"] for r in items)
-        missing = [r for r in items if r["clip_id"] not in cache]
+        missing = [r for r in items if r["clip_id"] not in cache][:60]
         if missing:
-            await _enqueue(real.judge_id, missing[:60])
+            await S.defer(real.judge_id, "kolejka-kafli", lambda: _enqueue(real.judge_id, missing))
     except Exception:  # noqa: BLE001
         logger.warning("wideoteka: pamięć podręczna kafli", exc_info=True)
         cache = {}
@@ -177,15 +245,20 @@ async def _tiles(real: Actor, items: List[Dict[str, Any]], *, solved: bool, q: s
 
 
 async def _enqueue(judge_id: str, rows: List[Dict[str, Any]]) -> None:
+    """Klipy bez wpisu w pamięci podręcznej -> kolejka. Jedno zapytanie dla wszystkich; gdy ktoś równolegle dodał
+    któryś klip (unikalny `clip_id`), po jednym jak dawniej."""
     now = C.now()
-    for r in rows:
-        try:
-            await C.database.execute(VC.insert().values(
-                clip_id=int(r["clip_id"]), clip_code=r.get("clip_code"), game_code=r.get("game_code"), date=r.get("date"),
-                home_team=r.get("home_team"), away_team=r.get("away_team"), info_status="pending", thumb_status="pending",
-                attempts=0, requested_by=judge_id, created_at=now, updated_at=now))
-        except Exception:  # noqa: BLE001 - wyścig: ktoś już dodał
-            pass
+    values = [dict(clip_id=int(r["clip_id"]), clip_code=r.get("clip_code"), game_code=r.get("game_code"), date=r.get("date"),
+                   home_team=r.get("home_team"), away_team=r.get("away_team"), info_status="pending", thumb_status="pending",
+                   attempts=0, requested_by=judge_id, created_at=now, updated_at=now) for r in rows]
+    try:
+        await C.database.execute_many(VC.insert(), values)
+    except Exception:  # noqa: BLE001 - wyścig: ktoś już dodał któryś z klipów
+        for v in values:
+            try:
+                await C.database.execute(VC.insert().values(**v))
+            except Exception:  # noqa: BLE001
+                pass
     wake()
 
 
@@ -264,25 +337,89 @@ async def _heatmap(judge_id: str) -> Dict[str, Any]:
     return {**VR.heatmap(rows, _today()), "tracking_since": MB._iso((since or {}).get("created_at"))}
 
 
+async def _activity_rows(judge_id: str) -> List[Dict[str, Any]]:
+    with S.span("db"):
+        return await C.rows(select(VA.c.clip_id, VA.c.day, VA.c.hits, VA.c.marks, VA.c.created_at).where(VA.c.judge_id == judge_id))
+
+
+def _heatmap_now(items: List[Dict[str, Any]], rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Mapa aktywności bez czekania na zapis dziennika (tryb szybki): wpisy z bazy + to, co dopisze `_sync_activity`
+    z tej samej listy (ta sama reguła `activity_plan`) - wynik jak `_heatmap` po zapisie."""
+    known = {int(r["clip_id"]): r for r in rows}
+    plan = VR.activity_plan(known, items, _today())
+    entries = [r for r in rows if r.get("day") is not None] + [p for p in plan if p.get("day") is not None]
+    stamps = [R.aware(r["created_at"]) for r in rows if r.get("created_at")]
+    since = min(stamps) if stamps else (C.now() if plan else None)
+    return {**VR.heatmap(entries, _today()), "tracking_since": MB._iso(since)}
+
+
 @router.get("/bastion/video-library/summary")
-async def vl_summary(response: Response, real: Actor = Depends(base_actor)):
-    """Skuteczność z rozwiązanych (bez filtrów): `{counts, stats, activity, connection_scope}`. `activity` to mapa dni
-    (jak w GitHubie) z dziennika BAZY - portal nie podaje dnia rozwiązania, więc dziennik liczy od pierwszego odczytu."""
+async def vl_summary(response: Response, fresh: bool = False, real: Actor = Depends(base_actor)):
+    """Skuteczność z rozwiązanych (bez filtrów): `{counts, stats, activity, connection_scope, cache}`. `activity` to mapa
+    dni (jak w GitHubie) z dziennika BAZY - portal nie podaje dnia rozwiązania, więc dziennik liczy od pierwszego odczytu."""
     response.headers["Cache-Control"] = "no-store"
-    reply, scope = await _call(real, lambda cl, s, o: cl.vl_list(s, o, {"tab": "solved"}))
-    await _race_open(real.judge_id, "summary_open")
-    view, stats, _ = await store_summary(real.judge_id, reply.body)
-    return {"counts": view["counts"], "stats": stats, "activity": await _heatmap(real.judge_id), "connection_scope": scope}
+    with S.timed("vl_summary", real.judge_id) as t:
+        rows: Optional[List[Dict[str, Any]]] = None
+        if S.fast_on():
+            (body, scope, state, age), rows = await asyncio.gather(_list_body(real, {"tab": "solved"}, fresh=fresh),
+                                                                   _activity_rows(real.judge_id))
+        else:
+            body, scope, state, age = await _list_body(real, {"tab": "solved"})
+        t.note(cache=state)
+        await S.defer(real.judge_id, "zdarzenie-wyscigu", lambda: _race_open(real.judge_id, "summary_open"))
+        view = VR.list_view(body)
+        stats = VR.stats(view["items"])
+        if rows is not None:
+            activity = _heatmap_now(view["items"], rows)
+        else:
+            with S.span("db"):
+                activity = await _heatmap(real.judge_id)
+        return {"counts": view["counts"], "stats": stats, "activity": activity, "connection_scope": scope,
+                "cache": _cache_info(state, age)}
 
 
-async def _clip(real: Actor, clip_id: int) -> Dict[str, Any]:
+async def _clip_body(real: Actor, clip_id: int, *, prefetch: bool = False, fresh: bool = False) -> Tuple[Dict[str, Any], str, str]:
+    """Surowy klip portalu: `(body, scope, cache)`. Pamięć per osoba (klucz z `judge_id`): przed odpowiedzią to klip bez
+    klucza, po odpowiedzi - wynik i wykładnia TEJ osoby; nigdy nie trafia do innej osoby."""
+    scopes = _scopes(real)
+
+    def op(cl, s, o):
+        return cl.vl_clip(s, o, clip_id)
+
+    if not S.fast_on():
+        reply, scope = await _call(real, op, prefetch=prefetch)
+        return reply.body, scope, "off"
+    cfg = S.load_config()
+    key = S.item_key("vl_clip", real.judge_id, scopes, clip_id)
+    if not fresh:
+        hit, state, _age = S.VL_CLIPS.get(key, cfg.vl_clip_ttl_s)
+        if state == "fresh":
+            return hit[0], hit[1], "hit"
+
+    async def fetch() -> Tuple[Dict[str, Any], str]:
+        stamp = S.VL_CLIPS.stamp(key)
+        reply, scope = await _call(real, op, prefetch=prefetch)
+        if reply.status == 200:
+            S.VL_CLIPS.put(key, (reply.body, scope), stamp=stamp,
+                           max_age_s=S.embed_ttl(_embed(reply.body), cfg.vl_clip_ttl_s, margin_s=cfg.embed_margin_s))
+        return reply.body, scope
+
+    body, scope = await S.FLIGHT.run(key + S.VL_CLIPS.stamp(key), fetch)
+    return body, scope, "miss"
+
+
+async def _clip(real: Actor, clip_id: int, *, prefetch: bool = False, fresh: bool = False) -> Dict[str, Any]:
     if not 0 < clip_id < 10**12:
         raise C.err(404, "VL_NOT_FOUND", VR.MSG_NOT_FOUND)
-    reply, scope = await _call(real, lambda cl, s, o: cl.vl_clip(s, o, clip_id))
-    view = VR.clip_view(reply.body, _frame_url(real, scope))
-    await _store_clip(real, view)
-    await _record_answers(real.judge_id, view)
-    await _race_clip(real.judge_id, view, answered_now=False)
+    body, scope, state = await _clip_body(real, clip_id, prefetch=prefetch, fresh=fresh)
+    S.note(cache=state)
+    view = VR.clip_view(body, _frame_url(real, scope))
+    judge = real.judge_id
+    if state != "hit":  # odczyt z pamięci: te dane zapisano już przy pobraniu
+        await S.defer(judge, "pamiec-klipu", lambda: _store_clip(real, view))
+        await S.defer(judge, "odpowiedzi-osoby", lambda: _record_answers(judge, view))
+    # Wczytanie z wyprzedzeniem to nie otwarcie klipu: bez zdarzenia `clip_open` (klient woła potem trasę bez `prefetch`).
+    await S.defer(judge, "wyscig-klip", lambda: _race_clip(judge, view, answered_now=False, event=not prefetch))
     return {**view, "connection_scope": scope}
 
 
@@ -293,10 +430,10 @@ async def _race_open(judge_id: str, kind: str, payload: Optional[Dict[str, Any]]
     await RC.record_open(judge_id, kind, payload)
 
 
-async def _race_clip(judge_id: str, view: Dict[str, Any], *, answered_now: bool) -> None:
+async def _race_clip(judge_id: str, view: Dict[str, Any], *, answered_now: bool, event: bool = True) -> None:
     from app import mentor_race as RC
 
-    await RC.on_clip(judge_id, view, answered_now=answered_now)
+    await RC.on_clip(judge_id, view, answered_now=answered_now, event=event)
 
 
 async def _record_answers(judge_id: str, view: Dict[str, Any]) -> None:
@@ -306,36 +443,110 @@ async def _record_answers(judge_id: str, view: Dict[str, Any]) -> None:
 
 
 @router.get("/bastion/video-library/clips/{clip_id}")
-async def vl_clip(clip_id: int, response: Response, real: Actor = Depends(base_actor)):
+async def vl_clip(clip_id: int, response: Response, prefetch: bool = False, real: Actor = Depends(base_actor)):
     """Klip: przed odpowiedzią pytanie i odpowiedzi bez klucza; po odpowiedzi `results` (z `state`), `score`, `reveal`.
-    `embed_url` (Bunny, czasowy) tylko tutaj, `no-store`, nigdy w bazie ani logach."""
+    `embed_url` (Bunny, czasowy) tylko tutaj, `no-store`, nigdy w bazie ani logach. `prefetch=true` = wczytanie z
+    wyprzedzeniem (bez zdarzenia otwarcia w wyścigu, najwyżej jedno naraz, w przerwie po 429 od razu 429)."""
     response.headers["Cache-Control"] = "no-store"
-    return await _clip(real, clip_id)
+    with S.timed("vl_clip", real.judge_id) as t:
+        t.note(prefetch=1 if prefetch else None)
+        return await _clip(real, clip_id, prefetch=prefetch)
+
+
+@router.get("/bastion/video-library/clips")
+async def vl_clips(response: Response, ids: str = "", real: Actor = Depends(base_actor)):
+    """Wczytanie z wyprzedzeniem do 3 klipów jednym żądaniem (`ids=1,2`): `{clips:[{clip_id, ok:true, clip} |
+    {clip_id, ok:false, status, code}]}`. Klip jak w `GET .../clips/{id}?prefetch=true` (bez zdarzenia otwarcia).
+    Po 409/429/503 pozostałe klipy dostają ten sam błąd bez pytania portalu."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        wanted = S.parse_ids(ids, 3)
+    except ValueError as exc:
+        raise C.err(422, "BAD_QUERY", "Podaj od 1 do 3 numerów klipów (ids=1,2,3).") from exc
+    with S.timed("vl_clips", real.judge_id) as t:
+        t.note(n=len(wanted))
+        out: List[Dict[str, Any]] = []
+        stop: Optional[Dict[str, Any]] = None
+        for cid in wanted:
+            if stop:
+                out.append({"clip_id": cid, "ok": False, **stop})
+                continue
+            try:
+                out.append({"clip_id": cid, "ok": True, "clip": await _clip(real, cid, prefetch=True)})
+            except HTTPException as exc:
+                detail = exc.detail if isinstance(exc.detail, dict) else {}
+                err = {"status": exc.status_code, "code": str(detail.get("code") or "ERROR")}
+                out.append({"clip_id": cid, "ok": False, **err})
+                if exc.status_code in (409, 429, 503) or err["code"] in ("BASTION_DISABLED", "BASTION_SCOPE_DISABLED"):
+                    stop = err
+        return {"clips": out}
 
 
 class AnswerBody(BaseModel):
     selected: List[int] = Field(default_factory=list)
 
 
+def _after_write(real: Actor, clip_id: int) -> None:
+    """Zapis osoby w portalu (odpowiedź, gwiazdka): jej listy i ten klip znikają z pamięci (także pobrania w locie)."""
+    if S.fast_on():
+        S.VL_LISTS.forget_judge(real.judge_id)
+        S.VL_CLIPS.forget_item(clip_id, real.judge_id)
+
+
+def _after_answer_cache(real: Actor, clip_id: int, scope: str, answer_body: Optional[Dict[str, Any]]) -> Optional[Dict[str, int]]:
+    """Po odpowiedzi: listy osoby wypadają z pamięci, a znana lista „Do rozwiązania” zostaje poprawiona (bez klipu,
+    liczniki -1/+1, ten sam wiek) - następne wejście jest natychmiastowe i zgodne. Zwraca te liczniki albo None,
+    gdy listy w pamięci nie było (klient odświeża wtedy sam). Klip po odpowiedzi trafia do pamięci tej osoby."""
+    if not S.fast_on():
+        return None
+    try:
+        cfg = S.load_config()
+        scopes = _scopes(real)
+        judge = real.judge_id
+        todo_key = S.list_key("vl", judge, scopes, {"tab": "todo"})
+        hit, _state, _age = S.VL_LISTS.get(todo_key, cfg.list_stale_s)
+        at = S.VL_LISTS.stored_at(todo_key)
+        patched = S.patch_answered(hit[0], clip_id) if hit else None
+        _after_write(real, clip_id)
+        counts = None
+        if patched is not None:
+            S.VL_LISTS.put(todo_key, (patched, hit[1]), at=at)
+            counts = VR.list_view(patched)["counts"]
+        if answer_body is not None and answer_body.get("solved") and _embed(answer_body):
+            S.VL_CLIPS.put(S.item_key("vl_clip", judge, scopes, clip_id), (answer_body, scope),
+                           max_age_s=S.embed_ttl(_embed(answer_body), cfg.vl_clip_ttl_s, margin_s=cfg.embed_margin_s))
+        return counts
+    except Exception:  # noqa: BLE001 - pamięć to dodatek
+        logger.warning("wideoteka: pamięć po odpowiedzi", exc_info=True)
+        _after_write(real, clip_id)
+        return None
+
+
 @router.post("/bastion/video-library/clips/{clip_id}/answer")
 async def vl_answer(clip_id: int, body: AnswerBody, response: Response, real: Actor = Depends(base_actor)):
-    """ZAPIS w Bastionie, jednorazowy. Zwraca klip po odpowiedzi; gdy odpowiedziano już wcześniej (np. w portalu),
-    zwraca bieżący stan klipu z `already_answered: true` zamiast błędu."""
+    """ZAPIS w Bastionie, jednorazowy (nigdy z pamięci). Zwraca klip po odpowiedzi; gdy odpowiedziano już wcześniej
+    (np. w portalu), zwraca bieżący stan klipu z `already_answered: true` zamiast błędu. `counts` = liczniki zakładek
+    po odpowiedzi (lista „Do rozwiązania” w pamięci serwera bez tego klipu) albo null, gdy serwer ich nie zna."""
     response.headers["Cache-Control"] = "no-store"
-    try:
-        selected = VR.check_selected(body.selected)
-    except VR.VlRuleError as exc:
-        raise C.err(exc.status, exc.code, exc.message) from exc
-    reply, scope = await _call(real, lambda cl, s, o: cl.vl_answer(s, o, clip_id, selected))
-    if reply.status != 200:  # VL_ALREADY_ANSWERED
-        return {**await _clip(real, clip_id), "already_answered": True}
-    logger.info("wideoteka: odpowiedz judge=%s scope=%s clip=%s", real.judge_id, scope, clip_id)
-    view = VR.clip_view(reply.body, _frame_url(real, scope))
-    await _store_clip(real, view)
-    await _record_answers(real.judge_id, view)
-    await _race_clip(real.judge_id, view, answered_now=True)
-    await _log_answer(real.judge_id, clip_id, view.get("score"))
-    return {**view, "connection_scope": scope, "already_answered": False}
+    with S.timed("vl_answer", real.judge_id) as t:
+        try:
+            selected = VR.check_selected(body.selected)
+        except VR.VlRuleError as exc:
+            raise C.err(exc.status, exc.code, exc.message) from exc
+        reply, scope = await _call(real, lambda cl, s, o: cl.vl_answer(s, o, clip_id, selected))
+        if reply.status != 200:  # VL_ALREADY_ANSWERED
+            t.note(already=1)
+            counts = _after_answer_cache(real, clip_id, scope, None)
+            return {**await _clip(real, clip_id, fresh=True), "already_answered": True, "counts": counts}
+        logger.info("wideoteka: odpowiedz judge=%s scope=%s clip=%s", real.judge_id, scope, clip_id)
+        counts = _after_answer_cache(real, clip_id, scope, reply.body)
+        view = VR.clip_view(reply.body, _frame_url(real, scope))
+        judge = real.judge_id
+        await S.defer(judge, "pamiec-klipu", lambda: _store_clip(real, view))
+        await S.defer(judge, "odpowiedzi-osoby", lambda: _record_answers(judge, view))
+        await S.defer(judge, "wyscig-odpowiedz", lambda: _race_clip(judge, view, answered_now=True))
+        await S.defer(judge, "dziennik-odpowiedz", lambda: _log_answer(judge, clip_id, view.get("score")))
+        return {**view, "connection_scope": scope, "already_answered": False, "counts": counts}
 
 
 async def _log_answer(judge_id: str, clip_id: int, score: Optional[Dict[str, int]]) -> None:
@@ -360,8 +571,10 @@ class FavouriteBody(BaseModel):
 @router.post("/bastion/video-library/clips/{clip_id}/favourite")
 async def vl_favourite(clip_id: int, body: FavouriteBody, response: Response, real: Actor = Depends(base_actor)):
     response.headers["Cache-Control"] = "no-store"
-    _, scope = await _call(real, lambda cl, s, o: cl.vl_favourite(s, o, clip_id, body.favourite))
-    return {"ok": True, "favourite": body.favourite, "connection_scope": scope}
+    with S.timed("vl_favourite", real.judge_id):
+        _, scope = await _call(real, lambda cl, s, o: cl.vl_favourite(s, o, clip_id, body.favourite))
+        _after_write(real, clip_id)
+        return {"ok": True, "favourite": body.favourite, "connection_scope": scope}
 
 
 @router.get("/bastion/video-library/frame")

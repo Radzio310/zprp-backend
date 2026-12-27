@@ -1009,6 +1009,9 @@ Gotowy nowy film zestawienia odkłada starsze gotowe/nieudane/wygasłe filmy teg
 
 ## 19. Wideoteka Bastionu (06.12.2026, za flagą `BASTION_ENABLED`)
 
+> Szybkość (27.12.2026): pamięć odpowiedzi portalu, praca po odpowiedzi, `prefetch`, `counts` po odpowiedzi,
+> `cache` i pomiar - §22.
+
 Sekcja `video_library` portalu Handball Bastion: oficjalne wykładnie KS ZPRP; każdy klip ma quiz (zaznacz wszystkie
 prawidłowe odpowiedzi, odpowiada się RAZ), po odpowiedzi wynik i wykładnia. Kod: `app/mentor_vl.py`, `app/mentor_vl_rules.py`,
 tabela `mentor_vl_shares` (`app/mentor_vl_tables.py`), connector `bastion_connector/connector/video_library.py`.
@@ -1169,3 +1172,88 @@ użytkownikiem (`bastion_actor`): panel (web, aplikacja), ogólny ekran Handball
   zapisane odpowiedzi), z przyciskami „Rozwiąż klip” i „Pokaż mimo to”.
 - **Przeniesienie poleceń**: przy pierwszym odczycie pary każde `mentor_vl_shares` staje się dyskusją (notatka albo
   „Klip #KOD do wspólnego omówienia.” = pierwsza wiadomość autora z datą polecenia), wiersz polecenia znika.
+
+## 22. Szybkość Wideoteki i Klipoteki (27.12.2026, `app/bastion_speed.py`)
+
+Cel: wejście w Wideotekę/Klipotekę, otwarcie klipu i „Sprawdź” bez zbędnego czekania. Kształty odpowiedzi z §19-20 bez
+zmian; doszły tylko pola i parametry opcjonalne (niżej). Wyłącznik awaryjny: `BASTION_FAST=0` (zmienna Railway, bez
+wdrożenia) = wszystko jak przed 27.12.2026 (bez pamięci odpowiedzi, zapisy przed odpowiedzią).
+
+**Co było wolne (kod przed zmianą).** Każde żądanie = auth (2 zapytania) + connector (nowy kontekst Playwright i nowe
+połączenie TLS do portalu przy KAŻDYM wywołaniu) + seria zapisów w bazie PRZED odpowiedzią: `apply_verdict` (2-3 zapytania
+przy każdym udanym odczycie), zdarzenie wyścigu, `_sync_counts` (2), na liście do 60 pojedynczych INSERT-ów kolejki kafli;
+przy klipie `_store_clip` (2-3), `_record_answers` (2), `on_clip` (1-4); po odpowiedzi to samo + `_log_answer` (2-3), czyli
+~10-14 zapytań po potwierdzeniu portalu. Klipoteka: zapis oceny = 3 wywołania portalu po kolei (kontekst, zapis, kontekst),
+lista = do 4 zapisów stanu pary przed odpowiedzią. Nic nie było pamiętane: powrót do listy, druga zakładka, Lekcja dnia
+i ponowne otwarcie klipu zawsze pytały portal.
+
+**Pamięć odpowiedzi portalu** (w procesie, klucz zawsze z `judge_id` osoby; nigdy w bazie ani w logach, bo zawiera
+czasowy `embed_url`):
+- Listy (`GET /bastion/video-library`, `/summary`, Lekcja dnia, `GET /bastion/clips`, pierwsza strona `/clips/match`),
+  klucz = osoba + konta + zapytanie portalu (fraza `q` Wideoteki szuka w BAZIE, więc nie jest częścią klucza).
+  Do `BASTION_LIST_FRESH_S` (20 s) z pamięci; do `BASTION_LIST_STALE_S` (90 s, maks. 120) z pamięci i odświeżenie w tle
+  (`cache.state = "stale"`); starsze = portal. Równoległe identyczne żądania = jedno wywołanie portalu.
+  Dodatki kafli (pytanie, miniatura, tematy, podglądy, herby) zawsze liczone świeżo z bazy.
+- Klip Wideoteki (`GET .../clips/{id}`): surowa odpowiedź portalu tej osoby, `BASTION_VL_CLIP_TTL_S` (600 s, maks. 1800),
+  nigdy dłużej niż `expires` z adresu filmu minus 5 min. Przed odpowiedzią to klip BEZ klucza (portal go nie wysyła),
+  po odpowiedzi - wynik i wykładnia TEJ osoby; innej osobie nigdy (osobny klucz, osobne wywołanie jej kontem). Podpisy
+  klatek liczone przy każdej odpowiedzi od nowa.
+- Kontekst Klipoteki (`GET /bastion/clips/{id}`): `BASTION_KLIP_CTX_TTL_S` (60 s, maks. 300) - zmienia go także para.
+- Nigdy z pamięci: odpowiedź na quiz, gwiazdka, zapisy Klipoteki, kontekst czytany PO zapisie, „już odpowiedziano”.
+
+**Unieważnianie.** Odpowiedź / gwiazdka w Wideotece: wszystkie listy osoby i ten klip osoby wypadają (także pobrania, które
+właśnie lecą - pokolenia w `TTLCache`). Znana lista „Do rozwiązania” zostaje poprawiona (bez klipu, `todo-1`,
+`solved+1`, ten sam wiek), więc powrót do listy jest natychmiastowy i zgodny; „Rozwiązane”/podsumowanie idą do portalu.
+Zapis Klipoteki (ocena, zgoda, bez uzgodnienia, cięcie): listy osoby i kontekst klipu u WSZYSTKICH osób (partner z pary).
+Utrata sesji, rozłączenie albo nowa sesja Bastionu (`_set_connection`): cała pamięć osoby znika.
+`fresh=true` na listach/podsumowaniu omija pamięć (pociągnij, by odświeżyć).
+
+**Kilka instancji (Railway).** Pamięć jest w procesie: zapis czyści instancję, która go obsłużyła. Inna instancja może
+oddać listę sprzed zapisu najdłużej przez okno nieświeżości (90 s; i tak odświeża ją w tle) albo klip przed odpowiedzią
+do 10 min - wtedy ponowna odpowiedź dostaje z portalu 409 i trasa zwraca świeży klip z `already_answered: true`.
+Wykładnia nie może trafić do innej osoby na żadnej instancji (klucz z osobą).
+
+**Praca po odpowiedzi.** Zapisy, których odpowiedź nie potrzebuje, idą do osobnego zadania (`Deferred`): werdykt „sesja
+żyje” (najwyżej co 30 s na połączenie), zdarzenia wyścigu (`vl_open`, `summary_open`, `clip_open`, `clip_answer`),
+liczby i dziennik osoby, pamięć kafli, odpowiedzi osoby, wpis dziennika po odpowiedzi, kolejka kafli (jednym INSERT-em),
+stan Klipoteki dla pary, podglądy. Po kolei w obrębie osoby (kolejność zgłoszeń), błąd zawsze w logu
+(`bastion-szybkosc: praca po odpowiedzi <nazwa> nieudana`), przerwanie też (`... przerwana - nie zapisano`); przy
+zamknięciu procesu `DEFER.drain(5 s)`. Reguły zapisów bez zmian. Różnice: każde świeże pobranie pełnej listy
+„Rozwiązane” (także z `vl_list?tab=solved`) zapisuje dziennik i liczby jak podsumowanie (`_sync_activity`); odczyt z
+pamięci niczego nie zapisuje (zapisano przy pobraniu), zdarzenie wejścia w wyścigu zapisuje się zawsze. Podsumowanie
+liczy mapę aktywności w pamięci (wpisy z bazy + ten sam `activity_plan`), więc nie czeka na zapis dziennika.
+
+**Wczytywanie z wyprzedzeniem (klienci: 2 następne klipy).**
+- `GET /bastion/video-library/clips/{id}?prefetch=1` - odpowiedź identyczna, ale BEZ zdarzenia `clip_open` w wyścigu
+  (wybór i trafność rozwiązanego klipu zapisują się jak przy odczycie, kafel też). Prawdziwe otwarcie = ta sama trasa bez
+  `prefetch` (z pamięci, natychmiast) - dopiero ono zapisuje `clip_open`.
+- `GET /bastion/clips/{id}?prefetch=1` (Klipoteka) - to samo; Klipoteka nie ma zdarzeń otwarcia w BAZIE. Jeśli portal sam
+  oznacza klip jako przeczytany przy `clip-context` (znaczniki `new`/`unread` listy), tego nie da się ominąć: zrobi to
+  już wczytanie z wyprzedzeniem (otwarcie w ciągu 60 s idzie z pamięci, bez drugiego wywołania).
+- `GET /bastion/video-library/clips?ids=1691,1692` (do 3) -> `{clips:[{clip_id, ok:true, clip:<jak GET klipu>} |
+  {clip_id, ok:false, status, code}]}`, semantyka `prefetch`. Po 409/429/503 pozostałe dostają ten sam błąd bez portalu.
+  Złe `ids` = 422 `BAD_QUERY`.
+- Limity na osobę (wspólne dla Wideoteki i Klipoteki): najwyżej `BASTION_JUDGE_CALLS` (4) równoległe wywołania portalu,
+  z tego najwyżej 1 wczytanie z wyprzedzeniem. Po 429 portalu tej osoby wczytywanie z wyprzedzeniem przez
+  `BASTION_PREFETCH_COOLDOWN_S` (30 s) dostaje od razu 429 `BASTION_RATE_LIMITED` bez wołania portalu; działania osoby
+  idą normalnie.
+
+**Nowe pola (opcjonalne).**
+- `cache: {state: "off"|"miss"|"hit"|"stale", age_s}` w liście Wideoteki, podsumowaniu i liście Klipoteki. `stale` =
+  dane do 90 s, serwer już odświeża; klient, który chce najświeższych, może po ~2 s zapytać ponownie (trafi w odświeżone).
+- `counts: {todo, solved} | null` w `POST .../clips/{id}/answer` (także przy `already_answered`): liczniki zakładek po
+  odpowiedzi z poprawionej listy „Do rozwiązania” w pamięci serwera; null, gdy serwer jej nie zna (klient odświeża sam).
+
+**Pomiar.** Każda trasa Wideoteki/Klipoteki loguje jedną linię
+`bastion-czas route=vl_list judge=101 total_ms=812 db_ms=15 portal_ms=790 cache=miss items=120 tab=todo`
+(etapy: `portal` = connector z czekaniem na limit osoby, `db` = odczyty potrzebne do odpowiedzi; `status=` przy błędzie).
+Zbiorczo: `GET /admin/loop-lag` -> `routes.top_by_total` ma wiersze `[bastion] <trasa>` i `[bastion] <trasa>.<etap>`.
+Praca po odpowiedzi dłuższa niż 1 s: `bastion-szybkosc: praca po odpowiedzi <nazwa> trwala N ms`.
+
+**Connector (bez zmian, wdraża się osobno).** Każde wywołanie Wideoteki/Klipoteki otwiera nowy
+`APIRequestContext` Playwright z zapisanego stanu (odszyfrowanie pliku) i nowe połączenie TLS do portalu, a potem czyta
+`storage_state()` do porównania - ok. 100 ms narzutu na wywołanie. Następny krok: kontekst na połączenie trzymany ~60 s
+(zamykany przy odnowie, imporcie i rozłączeniu, zapis rotacji ciasteczek pod lockiem) - wymaga ostrożnego wdrożenia.
+
+Testy: `tests/test_bastion_speed.py` (reguły), `tests/test_bastion_speed_routes.py` (trasy w trybie szybkim); pozostałe
+testy tras działają z `BASTION_FAST=0` (`tests/mentor_panel_support.py`).
