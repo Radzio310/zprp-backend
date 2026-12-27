@@ -232,7 +232,8 @@ def metric_compare(values: Sequence[Optional[float]], mine: Optional[float], per
     if mine is not None:
         m = float(mine)
         out.update({"mine": round(m, 1), "place": 1 + sum(1 for v in vals if v > m),
-                    "better_than_pct": int(round(100 * sum(1 for v in vals if v < m) / len(vals))), "bucket": bucket(m)})
+                    # Odsetek INNYCH osób (bez mnie) z gorszym wynikiem: pierwszy z 18 = lepiej niż 100%, nie 94%.
+                    "better_than_pct": int(round(100 * sum(1 for v in vals if v < m) / max(1, len(vals) - 1))), "bucket": bucket(m)})
     return out
 
 

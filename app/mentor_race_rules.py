@@ -603,7 +603,7 @@ MIN_COMPARE = 3
 
 def field_compare(values: Sequence[int], mine: int) -> Optional[Dict[str, Any]]:
     """Zestawienie osoby z uczestnikami za tydzień. `values` = wyniki WSZYSTKICH uczestników (razem z moim). Miejsce ex aequo
-    (remis = wspólne miejsce), `better_than_pct` = % uczestników z gorszym wynikiem (całkowity), `solved_avg` = średnia (1 miejsce
+    (remis = wspólne miejsce), `better_than_pct` = % INNYCH uczestników (bez mnie) z gorszym wynikiem (całkowity; pierwszy = 100), `solved_avg` = średnia (1 miejsce
     po przecinku). Poniżej `MIN_COMPARE` uczestników `None`, żeby nie dało się rozpoznać osób."""
     vals = [int(v or 0) for v in values]
     n = len(vals)
@@ -611,7 +611,7 @@ def field_compare(values: Sequence[int], mine: int) -> Optional[Dict[str, Any]]:
         return None
     mine = int(mine or 0)
     worse = sum(1 for v in vals if v < mine)
-    return {"place": 1 + sum(1 for v in vals if v > mine), "of": n, "better_than_pct": int(round(100 * worse / n)),
+    return {"place": 1 + sum(1 for v in vals if v > mine), "of": n, "better_than_pct": int(round(100 * worse / (n - 1))),
             "solved_avg": round(sum(vals) / n, 1)}
 
 

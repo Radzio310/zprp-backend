@@ -101,7 +101,7 @@ def test_person_metrics_rate_needs_minimum():
 def test_metric_compare_place_buckets_and_min_field():
     assert JR.metric_compare([50, 60], 50, True) is None
     c = JR.metric_compare([50, 60, 95, None], 60, True)
-    assert c["of"] == 3 and c["place"] == 2 and c["better_than_pct"] == 33 and c["top"] == 95.0
+    assert c["of"] == 3 and c["place"] == 2 and c["better_than_pct"] == 50 and c["top"] == 95.0
     assert sum(c["buckets"]) == 3 and c["bucket"] == 6 and c["median"] == 60.0
     assert JR.metric_compare([1, 2, 3], None, False)["mine"] is None
 

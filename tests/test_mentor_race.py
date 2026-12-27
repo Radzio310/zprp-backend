@@ -387,7 +387,7 @@ def test_tydzien_bez_zgody_dziala_a_porownanie_tylko_ze_zgoda_i_od_trzech_osob(e
     solo, seen, two, three = env.run(go)
     assert solo["opted_in"] is False and solo["compare"] is None and solo["solved"] == 0 and seen["week_start"] == "2026-12-07"
     assert two["opted_in"] is True and two["compare"] is None
-    assert three["compare"] == {"place": 1, "of": 3, "better_than_pct": 67, "solved_avg": 1.0}
+    assert three["compare"] == {"place": 1, "of": 3, "better_than_pct": 100, "solved_avg": 1.0}
 
 
 def test_start_dolaczenie_z_zerem_i_z_rozwiazanymi_a_ponowne_dolaczenie_go_nie_rusza(env):

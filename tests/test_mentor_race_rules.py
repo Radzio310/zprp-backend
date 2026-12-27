@@ -233,11 +233,11 @@ def test_polszczyzna_tekstow():
 
 def test_zestawienie_z_uczestnikami_miejsce_procent_i_progi():
     assert RR.field_compare([5, 3], 5) is None and RR.field_compare([5], 5) is None and RR.field_compare([], 0) is None
-    assert RR.field_compare([4, 2, 1], 4) == {"place": 1, "of": 3, "better_than_pct": 67, "solved_avg": 2.3}
+    assert RR.field_compare([4, 2, 1], 4) == {"place": 1, "of": 3, "better_than_pct": 100, "solved_avg": 2.3}
     last = RR.field_compare([4, 2, 1], 1)
     assert last["place"] == 3 and last["better_than_pct"] == 0
     tie = RR.field_compare([5, 5, 2, 0], 5)  # remis ex aequo: wspólne 1. miejsce
-    assert tie["place"] == 1 and tie["better_than_pct"] == 50
+    assert tie["place"] == 1 and tie["better_than_pct"] == 67
     assert RR.field_compare([5, 5, 2, 0], 2)["place"] == 3  # po remisie na 1. następne jest 3.
     big = [10] * 3 + [6] * 33 + [0] * 1  # 37 osób
     assert RR.field_compare(big, 6) == {"place": 4, "of": 37, "better_than_pct": 3, "solved_avg": 6.2}
