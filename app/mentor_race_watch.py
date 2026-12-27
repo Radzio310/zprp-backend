@@ -2,7 +2,8 @@
 
 Co `BASTION_RACE_REMIND_SECONDS` (domyślnie 20 min) pętla przegląda uczestników z włączonymi przypomnieniami i wysyła
 push osobie, której wolno (reguły: `mentor_race_rules.pick_reminder`): okno 16-20 czasu polskiego, nie w dniu aktywności,
-najwyżej 3 na tydzień ISO, co najmniej 1 dzień przerwy, tylko gdy coś czeka. Każda wysyłka trafia do dziennika
+najwyżej 3 na tydzień ISO, co najmniej 1 dzień przerwy, tylko gdy coś czeka; nie w dniu zamrożonym (wszystko
+rozwiązane), a seria i aktywność liczą też klipy rozwiązane w portalu. Każda wysyłka trafia do dziennika
 `mentor_race_reminders` (limity i wykrywanie nowych klipów). Nic tu nie woła Bastionu.
 Push: `type=handball_bastion`, `target=race|wideoteka`, osobny klucz preferencji `handballBastionRace`.
 """
@@ -93,10 +94,14 @@ async def remind_once(now: Optional[dt.datetime] = None, send=None) -> List[Dict
                 tot = RR.week_totals(st["rows"], prev_start)
                 row = RR.place_of(prev_board, j)
                 wk = {**tot, "place": row["place"] if row else None}
+            # Moja seria jak na ekranie głównym (27.12.2026): klipy rozwiązane gdziekolwiek (też w portalu) i dni
+            # zamrożone („wszystko rozwiązane”). Rozwiązanie dziś poza BAZĄ też liczy się jako aktywność.
+            my = await RC._my_days(j, st, today)
             ctx = {
                 "now": now, "judge_id": j, "solved": st["solved"], "todo": st["todo"],
-                "prev_todo": logs[0]["todo"] if logs else None, "active_today": active,
-                "streak_current": st["rec"]["day_streak"]["current"],
+                "prev_todo": logs[0]["todo"] if logs else None, "active_today": active or my["today"] > 0,
+                "today_frozen": my["today_frozen"],
+                "streak_current": my["cal"]["current"],
                 "next_missing": nxt["missing"] if nxt else None, "next_label": nxt["label"] if nxt else None,
                 "week_gap": week_gap, "sent_this_week": sum(1 for d in days if d and d >= week_start),
                 "last_sent_day": max((d for d in days if d), default=None), "sent_today": today in days,

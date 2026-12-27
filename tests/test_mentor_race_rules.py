@@ -136,6 +136,16 @@ def test_przypomnienie_tresc_wedlug_sytuacji():
                                  "tag": "handball-bastion-race", "notificationTag": "handball-bastion-race"}
 
 
+def test_przypomnienie_w_dniu_zamrozonym_milczy():
+    # wszystko rozwiązane: ani „seria w zagrożeniu”, ani zachęta - nawet przy nieświeżym liczniku todo
+    assert RR.pick_reminder(_ctx(today_frozen=True, streak_current=5)) is None
+    assert RR.pick_reminder(_ctx(today_frozen=True)) is None
+    # poniedziałkowe podsumowanie tygodnia zostaje
+    mon = dt.datetime(2026, 12, 14, 19, 55, tzinfo=RR.WARSAW)
+    wk = RR.pick_reminder(_ctx(now=mon, today_frozen=True, week_summary={"solved": 4, "accuracy": 0.8, "place": 2}))
+    assert wk and wk["kind"] == "week"
+
+
 @pytest.mark.parametrize("patch", [
     {"active_today": True}, {"sent_today": True}, {"sent_this_week": 3}, {"todo": 0},
     {"last_sent_day": dt.date(2026, 12, 9)},

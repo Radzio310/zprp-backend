@@ -515,7 +515,7 @@ def pick_hour(judge_id: str, day: dt.date) -> int:
 def pick_reminder(ctx: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     """Czy i co przypomnieć. `ctx`: now (aware), judge_id, solved, todo, prev_todo (z ostatniego przypomnienia albo None),
     active_today, streak_current, next_missing, next_label, week_gap (ile brakuje do podium tygodnia albo None),
-    sent_this_week, last_sent_day (date albo None), sent_today.
+    sent_this_week, last_sent_day (date albo None), sent_today, today_frozen (dziś wszystko rozwiązane).
     Zasady: okno 16-20 czasu polskiego i godzina osoby, nie w dniu aktywności, najwyżej 3 na tydzień ISO, co najmniej
     1 dzień przerwy, tylko gdy coś czeka. Treść wg priorytetu: zagrożona seria, brakuje do etapu, do podium, nowe klipy, ogólna.
     Wynik: `{kind, target, title, body}` albo None."""
@@ -523,6 +523,9 @@ def pick_reminder(ctx: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     today = now.date()
     if ctx.get("active_today") or ctx.get("sent_today"):
         return None
+    # Dzień zamrożony (27.12.2026): wszystko rozwiązane, nie ma czego przypominać ani czego bronić - nawet gdy licznik
+    # `todo` z ostatniego odczytu jest jeszcze nieświeży. Poniedziałkowe podsumowanie tygodnia zostaje.
+    frozen = bool(ctx.get("today_frozen"))
     if int(ctx.get("sent_this_week") or 0) >= WEEK_REMIND_MAX:
         return None
     last = ctx.get("last_sent_day")
@@ -534,7 +537,7 @@ def pick_reminder(ctx: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     wk = ctx.get("week_summary")
     if today.weekday() == 0 and isinstance(wk, Mapping) and int(wk.get("solved") or 0) > 0:
         return week_reminder(wk)
-    if todo <= 0:
+    if todo <= 0 or frozen:
         return None
     streak = int(ctx.get("streak_current") or 0)
     if streak >= 2:

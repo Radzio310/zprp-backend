@@ -609,3 +609,25 @@ def test_ekran_glowny_dni_wszystko_rozwiazane_pod_lodem(env):
     assert [bool(g.get("all_done")) for g in week] == [False, False, True, True, False, False, True]
     assert all(g.get("frozen") is True for g in week if g["state"] == "frozen")
     assert (home["streak"], home["best_streak"], home["today_solved"], home["today_frozen"]) == (3, 3, 0, True)
+
+
+def test_przypomnienia_pomijaja_dzien_zamrozony_i_rozwiazanie_w_portalu(env):
+    sent = []
+
+    async def fake_send(judge, reminder):
+        sent.append((judge, reminder["kind"]))
+        return True
+
+    now = dt.datetime(2026, 12, 10, 19, 30, tzinfo=RR.WARSAW)
+    today = dt.date(2026, 12, 10)
+
+    async def go():
+        for who in (A, B):
+            await join(env, who, reminders=True)
+            await stats(env, who, 30, 12, 20, 30)  # licznik todo jeszcze nieświeży (12)
+        await env.ins("mentor_vl_done_days", judge_id=A, day=today, created_at=now)  # A: dziś wszystko rozwiązane
+        await env.ins("mentor_vl_activity", judge_id=B, clip_id=77, day=today, hits=1, marks=1, source="sync",
+                      created_at=now)  # B: klip rozwiązany dziś w portalu Bastionu
+        return await env.race_watch.remind_once(now, send=fake_send)
+
+    assert env.run(go) == [] and sent == []
