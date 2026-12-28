@@ -187,14 +187,15 @@ def is_children_competition(code: Any) -> bool:
 def is_regional_youth_competition(code: Any) -> bool:
     """
     Mlodzicy regionalni: czlon numeru „MłMR" / „MłKR" (takze z rocznikiem,
-    „MłM1213R", i z numerem grupy po literze R).
+    „MłM1213R", i z numerem grupy po literze R) oraz makroregion pisany
+    osobna litera: „MłKMR" / „MłMMR" (turniej w Chorzowie z 20.12.2026).
 
     Rozpoznajemy po CALYM czlonie miedzy ukosnikami, a nie przez
     `competition_prefix`: ten szuka podciagu i „MLKR" zamienia w zwykle
     „MLK" - litera R, ktora odroznia rozgrywki regionalne, ginie.
     """
     return any(
-        re.fullmatch(r"ML[MK](1213)?R\d*", part)
+        re.fullmatch(r"ML[MK](1213)?M?R\d*", part)
         for part in code_key(code).split("/")
     )
 

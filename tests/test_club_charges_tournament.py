@@ -164,3 +164,31 @@ def test_regular_match_is_not_a_tournament():
     rows = run([crew("d:1", "11", "Sparta Katowice - MKS Start Michałkowice", code="S/MłM/3")])
     assert rows["d:1"].tournament_key == ""
     assert rows["d:1"].club_id == "80"
+
+
+def test_makroregion_MlKMR_to_turniej_z_jednym_platnikiem():
+    """Chorzów 20.12.2026: „K/MłKMR/7-12" rozeszło się na trzy kluby zamiast na gospodarza."""
+    ruch = TeamRef(team_id="1", club_id="4771", name="Akademia Handballu Ruch Chorzów I", category="Młodzik")
+    zgoda = TeamRef(team_id="2", club_id="1126", name="KS Zgoda Ruda Śląska", category="Młodzik")
+    kielce = TeamRef(team_id="3", club_id="4831", name="UKS SMS Wybicki II Kielce", category="Młodzik")
+    teams = (ruch, zgoda, kielce)
+    games = (
+        ("d:7", "Akademia Handballu Ruch Chorzów I - KS Zgoda Ruda Śląska"),
+        ("d:8", "UKS SMS Wybicki Kielce II - SKS Kusy I Kraków"),
+        ("d:9", "KS Zgoda Ruda Śląska - SKS Kusy I Kraków"),
+        ("d:12", "SKS Kusy I Kraków - Akademia Handballu Ruch Chorzów I"),
+    )
+    rows = build_charges(
+        [
+            crew(key, "J1", names, hour=9 + i, code=f"K/MłKMR/{key[2:]}", day=date(2026, 12, 20),
+                 hall='Kompleks Sportowy "HAJDUKI"', city="Chorzów")
+            for i, (key, names) in enumerate(games)
+        ],
+        hosts={},
+        teams_by_key={team_key(t.name): t for t in teams},
+        teams_by_id={t.team_id: t for t in teams},
+        key_of=team_key,
+    )
+    assert {row.club_id for row in rows} == {"4771"}
+    assert {row.tournament_host for row in rows} == {HOST_HALL_CITY}
+    assert {row.status for row in rows} == {CHARGED}

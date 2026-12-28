@@ -351,7 +351,7 @@ def test_turniej_liczy_polski_dzien_a_nie_UTC():
 
 
 def test_rozpoznanie_mlodzikow_regionalnych():
-    for code in ("S/MłMR/16", "S/MłKR/2", "S/MłM1213R/3", "MłKR2/7"):
+    for code in ("S/MłMR/16", "S/MłKR/2", "S/MłM1213R/3", "MłKR2/7", "K/MłKMR/7", "K/MłMMR/1"):
         assert R.is_regional_youth_competition(code), code
         assert R.shares_trip_travel(code), code
     for code in ("S/MłM/16", "S/MłK1213/2", "S/JMM/1", "MPJMM/19", "S/DZK/1"):
