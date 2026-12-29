@@ -21,6 +21,14 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/badges", tags=["Badges"])
 
 
+def _refuse_reserved(name: Any) -> None:
+    """„Kurs” jest etapem na liście Młodych (`app/young_stage.py`), nie odznaką."""
+    from app.young_stage import RESERVED_MSG, is_course_badge
+
+    if is_course_badge(name):
+        raise HTTPException(status_code=409, detail=RESERVED_MSG)
+
+
 def _parse_json(raw: Any):
     if raw is None:
         return {}
@@ -39,6 +47,7 @@ async def create_badge(req: CreateBadgeRequest):
     - name: unikalna nazwa
     - meta_json: dowolny JSON
     """
+    _refuse_reserved(req.name)
     now = datetime.now(timezone.utc)
 
     try:
@@ -102,6 +111,7 @@ async def patch_badge(badge_id: int, body: UpdateBadgeRequest):
 
     update_data: Dict[str, Any] = {}
     if body.name is not None:
+        _refuse_reserved(body.name)
         update_data["name"] = body.name.strip()
     if body.meta_json is not None:
         update_data["meta_json"] = body.meta_json
@@ -141,6 +151,7 @@ async def put_badge(badge_id: int, req: CreateBadgeRequest):
     """
     PUT = pełna aktualizacja (wymaga istnienia zasobu).
     """
+    _refuse_reserved(req.name)
     existing = await database.fetch_one(select(badges).where(badges.c.id == badge_id))
     if not existing:
         raise HTTPException(status_code=404, detail="Nie znaleziono badge'a")

@@ -195,6 +195,9 @@ def decide(
 # przeglądarkę, kalendarz albo cudzy serwer, które bronią się same (token
 # albo kod w adresie, własny sekret) albo są drzwiami wejściowymi.
 OPEN_PATHS: Tuple[str, ...] = (
+    # Edytor certyfikatów kursu: strona z linku; każda trasa danych żąda tokenu linku albo JWT.
+    "/certyfikat",
+    "/course-cert",
     "/mail-assets",
     "/province/alerts/logo",
     "/mentor-panel/auth/qr",

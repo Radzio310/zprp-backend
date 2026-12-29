@@ -448,6 +448,12 @@ async def _order_badges(row, names: List[str], young: bool, jwt: dict) -> Dict[s
 
 async def _upsert_judge_badges(nr: str, full_name: str, province: str, names: List[str]) -> None:
     """Rejestr sędziów okręgu (`province_judges`): dopisuje badge, istniejących nie rusza."""
+    from app.young_stage import is_course_badge, put_on_course
+
+    # Badge „Kurs” to dziś etap na liście Młodych (`app/young_stage.py`).
+    if any(is_course_badge(n) for n in names):
+        await put_on_course(nr, full_name, province)
+        names = [n for n in names if not is_course_badge(n)]
     existing = await database.fetch_one(select(province_judges).where(province_judges.c.judge_id == nr))
     now = _dt.datetime.now(_dt.timezone.utc)
     if existing:

@@ -17,6 +17,7 @@ from app.db import (
 from app.deps import get_optional_jwt_payload
 from app.province_access import MASTER_TEACH
 from app.province_guard import actor_judge_id, ensure_province_write
+from app.young_stage import clean_stage
 from app.schemas import (
     CreateYoungRefereeRequest,
     UpdateYoungRefereeRequest,
@@ -166,6 +167,8 @@ async def create_young_referee(
         "base_judge_id": req.base_judge_id,
         "province": province,
         "is_active": req.is_active,
+        "stage": clean_stage(req.stage),
+        "stage_at": datetime.now(timezone.utc),
     }
 
     insert_stmt = insert(young_referees).values(**values)
@@ -185,6 +188,7 @@ async def create_young_referee(
         base_judge_id=row["base_judge_id"],
         province=row["province"],
         is_active=bool(row["is_active"]),
+        stage=clean_stage(row["stage"]),
     )
 
 
@@ -197,6 +201,7 @@ async def list_young_referees(
     province: Optional[str] = None,
     active: Optional[bool] = None,
     base_judge_id: Optional[str] = None,
+    stage: Optional[str] = None,
 ):
     q = select(young_referees)
 
@@ -204,6 +209,8 @@ async def list_young_referees(
         q = q.where(young_referees.c.province == _normalize_province(province))
     if active is not None:
         q = q.where(young_referees.c.is_active == active)
+    if stage:
+        q = q.where(young_referees.c.stage == clean_stage(stage))
     if base_judge_id:
         q = q.where(young_referees.c.base_judge_id == base_judge_id)
 
@@ -217,6 +224,7 @@ async def list_young_referees(
             base_judge_id=r["base_judge_id"],
             province=r["province"],
             is_active=bool(r["is_active"]),
+            stage=clean_stage(r["stage"]),
         )
         for r in rows
     ]
@@ -241,6 +249,7 @@ async def get_young_referee(referee_id: int):
         base_judge_id=row["base_judge_id"],
         province=row["province"],
         is_active=bool(row["is_active"]),
+        stage=clean_stage(row["stage"]),
     )
 
 
@@ -288,6 +297,10 @@ async def update_young_referee(
         values["province"] = _normalize_province(req.province)
     if req.is_active is not None:
         values["is_active"] = req.is_active
+    # Awans z kursu (albo powrót na kurs). Starsza aplikacja etapu nie wysyła.
+    if req.stage is not None and clean_stage(req.stage) != clean_stage(row["stage"]):
+        values["stage"] = clean_stage(req.stage)
+        values["stage_at"] = datetime.now(timezone.utc)
 
     if values:
         upd = (
@@ -307,6 +320,7 @@ async def update_young_referee(
         base_judge_id=row["base_judge_id"],
         province=row["province"],
         is_active=bool(row["is_active"]),
+        stage=clean_stage(row["stage"]),
     )
 
 

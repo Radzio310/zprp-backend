@@ -1,0 +1,42 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { DESIGNS, FORMATS, fill, newScene, reformat, roster, personData, rangeDate, districtPalette } from "../app/course_cert_page/scena.js";
+
+const V = { kurs: "kurs na sędziego", numer: "{nr}/{rok}", data: "2027-02-20", od: "2027-02-05", do: "2027-02-14", miejsce: "Katowice", own: [{ key: "Godziny", value: "40" }] };
+const ona = personData({ first: "Anna", last: "Kowalska", nr: "7" }), on = personData({ first: "Jan", last: "Nowak", nr: "8" });
+
+test("pola i formy zależne od osoby", () => {
+  assert.equal(fill("{osoba} {ukończył|ukończyła} {kurs}", V, ona).text, "Anna Kowalska ukończyła kurs na sędziego");
+  assert.equal(fill("{Pan|Pani} {osoba:dopełniacz}", V, on).text, "Pan Jana Nowaka");
+  assert.equal(fill("Nr {numer}, {data}", V, ona).text, "Nr 7/2027, 20 lutego 2027 r.");
+  assert.equal(fill("{miejsce}, {termin}; {godziny} h", V, ona).text, "Katowice, 5–14 lutego 2027 r.; 40 h");
+  assert.equal(fill("{nieznane}", V, ona).text, "{nieznane}");
+});
+test("puste pole nie zostawia śmieci, a podgląd je pokazuje", () => {
+  const p = { numer: "{nr}/{rok}", own: [] };
+  assert.equal(fill("{edycja}\n{miejsce}, {termin}", p, ona).text, "");
+  assert.equal(fill("Nr {numer}  ·  {data}", p, ona).text, "Nr 7");
+  assert.equal(fill("{edycja}", p, ona, true).text, "‹edycja›");
+  assert.deepEqual(fill("{numer}", p, ona).missing, ["rok"]);
+});
+test("terminy", () => {
+  assert.equal(rangeDate("2027-01-30", "2027-02-02"), "30 stycznia – 2 lutego 2027 r.");
+  assert.equal(rangeDate("2027-02-05", ""), "5 lutego 2027 r.");
+  assert.equal(rangeDate("2026-12-30", "2027-01-02"), "30 grudnia 2026 r. – 2 stycznia 2027 r.");
+});
+test("każdy układ mieści się na kartce w każdym formacie", () => {
+  const palette = districtPalette(["#EEB90A", "#005CA3"]);
+  for (const d of DESIGNS) for (const f of FORMATS) {
+    const s = newScene({ design: d.id, fmt: f.id, palette, vars: V });
+    for (const e of s.elements) {
+      assert.ok([e.x, e.y, e.w, e.h].every(Number.isFinite), `${d.id}/${f.id}/${e.name}`);
+      assert.ok(e.x >= -0.5 && e.y >= -0.5 && e.x + e.w <= f.w + 0.5 && e.y + e.h <= f.h + 0.5, `${d.id}/${f.id}/${e.name} poza kartką`);
+    }
+    if (d.id !== "pusty") { const moved = reformat({ ...s, touched: true }, f.id === "a4p" ? "a4l" : "a4p"); assert.equal(moved.elements.length, s.elements.length); }
+  }
+});
+test("lista osób: odznaczeni, dopisani i numeracja", () => {
+  const people = [{ id: "1", first: "A", last: "X", course: true }, { id: "2", first: "B", last: "Y", course: true }, { id: "3", first: "C", last: "Z" }];
+  const s = { people: { off: ["1"], on: ["3"], first: 10, over: { 3: { nr: "99" } }, guests: [{ id: "g", first: "D", last: "W" }] } };
+  assert.deepEqual(roster(s, people).map((p) => [p.id, p.nr]), [["2", "10"], ["3", "99"], ["g", "12"]]);
+});

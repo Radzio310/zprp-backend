@@ -44,8 +44,13 @@ async def _roster(provinces: List[str]) -> Dict[str, Any]:
     rows = await database.fetch_all(select(province_judges.c.judge_id, province_judges.c.full_name, province_judges.c.province,
                                            province_judges.c.badges, province_judges.c.photo_url)
                                     .where(province_judges.c.province.in_(names)))
-    young = {S._s(r["base_judge_id"]) for r in await database.fetch_all(
-        select(young_referees.c.base_judge_id).where(and_(young_referees.c.province.in_(names), young_referees.c.is_active.is_(True))))}
+    from app.young_stage import COURSE, COURSE_BADGE
+
+    young_rows = await database.fetch_all(
+        select(young_referees.c.base_judge_id, young_referees.c.stage)
+        .where(and_(young_referees.c.province.in_(names), young_referees.c.is_active.is_(True))))
+    young = {S._s(r["base_judge_id"]) for r in young_rows}
+    course = {S._s(r["base_judge_id"]) for r in young_rows if r["stage"] == COURSE}
     keys = {name_key(r["full_name"]): S._s(r["judge_id"]) for r in rows}
     grades: Dict[str, List[str]] = {}
     if keys:
@@ -61,6 +66,8 @@ async def _roster(provinces: List[str]) -> Dict[str, Any]:
         if not jid:
             continue
         badges = list(dict.fromkeys(badge_names(r["badges"])))
+        if jid in course:
+            badges.append(COURSE_BADGE)
         if jid in young:
             badges.append(PR.YOUNG_DISTRICT_BADGE)
         people[jid] = {"name": S._s(r["full_name"]), "province": display(r["province"]) or S._s(r["province"]),

@@ -55,6 +55,7 @@ from app.db import (
 from app.match_market import Actor, market_actor
 from app.push.push import send_push_to_judges
 from app.settlement_province import display, spellings
+from app.young_stage import COURSE, COURSE_BADGE
 from app.schemas import (
     CreateProvinceEventRequest,
     ListProvinceEventsResponse,
@@ -196,13 +197,17 @@ async def _judges(province: str) -> List[Dict[str, Any]]:
     # Dzięki temu ten sam filtr steruje feedem, pushami, RSVP, kodem obecności
     # i PDF-em, zamiast rozjeżdżać się w pięciu osobnych miejscach.
     young_rows = await database.fetch_all(
-        select(young_referees.c.base_judge_id)
+        select(young_referees.c.base_judge_id, young_referees.c.stage)
         .where(young_referees.c.province.in_(_names(province)))
         .where(young_referees.c.is_active.is_(True))
     )
     young_ids = {_s(row["base_judge_id"]) for row in young_rows if _s(row["base_judge_id"])}
+    course = {_s(row["base_judge_id"]) for row in young_rows if row["stage"] == COURSE}
     for judge in judges:
         badges = list(dict.fromkeys(R.badge_names(judge.get("badges"))))
+        # Kurs sędziowski to etap Młodych (`app/young_stage.py`), adresowany jak odznaka.
+        if _s(judge.get("judge_id")) in course:
+            badges.append(COURSE_BADGE)
         if _s(judge.get("judge_id")) in young_ids:
             badges.append(R.YOUNG_DISTRICT_BADGE)
         judge["badges"] = list(dict.fromkeys(badges))

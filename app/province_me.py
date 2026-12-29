@@ -126,6 +126,10 @@ async def get_profile(province: str = Query(""), payload: dict = Depends(get_jwt
     own = _s(row.get("province")) or _s((vip or {}).get("province"))
     chosen = display(province or own) if (province or own) else ""
     badges = badge_names(row.get("badges")) if row else []
+    if judge_id:
+        from app.young_stage import course_ids, with_course
+
+        badges = with_course(badges, judge_id in await course_ids([judge_id]))
     return {
         "province": chosen,
         "judge_id": judge_id or None,

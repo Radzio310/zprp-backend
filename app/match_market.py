@@ -239,7 +239,19 @@ async def market_actor(payload: Dict[str, Any] = Depends(get_jwt_payload)) -> Ac
             province_judges.c.badges,
         ).where(province_judges.c.judge_id == judge_id)
     )
-    return Actor(payload, _row(row) if row else None, await is_admin(judge_id))
+    return Actor(payload, (await _with_stage([_row(row)]))[0] if row else None, await is_admin(judge_id))
+
+
+async def _with_stage(cards: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Karty sędziów z wirtualną odznaką kursu (`app/young_stage.py`) - filtry ofert."""
+    from app.young_stage import course_ids, with_course
+
+    try:
+        course = await course_ids([_s(c.get("judge_id")) for c in cards])
+    except Exception:  # noqa: BLE001 - etap nie może położyć giełdy
+        logger.warning("giełda: nie udało się odczytać etapu kursu", exc_info=True)
+        return cards
+    return [{**c, "badges": with_course(c.get("badges"), True)} if _s(c.get("judge_id")) in course else c for c in cards]
 
 
 def _require_province(actor: Actor) -> str:

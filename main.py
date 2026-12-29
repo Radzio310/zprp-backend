@@ -90,6 +90,7 @@ from app.extra_reports import (
     router as extra_report_router,
 )
 from app.young_referees import router as young_referees_router
+from app.course_cert import router as course_cert_router
 from app.young_rating_drafts import router as young_rating_drafts_router
 from app.agent_docs import router as agent_docs_router
 from app.agent_chat import router as agent_chat_router
@@ -539,6 +540,7 @@ app.include_router(sms_config_router)
 app.include_router(sms_config_admin_router)
 app.include_router(young_referees_router)
 app.include_router(young_rating_drafts_router)
+app.include_router(course_cert_router)
 # Wdrożenie okręgu: bazapodreka.app/okreg/start, sejf haseł, ekran admina (27.11.2026).
 from app.district_onboarding import (
     admin_router as district_onboarding_admin_router,
@@ -1328,6 +1330,14 @@ async def startup():
         await _judge_status_seed()
     except Exception:
         logger.exception("Stan początkowy nieaktywnych sędziów nie przeszedł")
+
+    try:
+        # Badge „Kurs🎓” -> etap na liście Młodych (29.12.2026); powtarzalne.
+        from app.young_stage import convert_badges as _convert_course_badge
+
+        await _convert_course_badge()
+    except Exception:
+        logger.exception("Zamiana badge'a Kurs na etap nie przeszła")
 
     try:
         from app.district_forms_service import seed_all_linked_forms as _seed_form_rsvps

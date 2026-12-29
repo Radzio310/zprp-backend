@@ -105,12 +105,19 @@ def env(monkeypatch, tmp_path):
         Column("province", String, primary_key=True), Column("judge_id", String, primary_key=True),
         Column("full_name", String), Column("home_city", String), Column("updated_at", DateTime(timezone=True)),
     )
+    # Etap „kurs” z listy Młodych dokleja się do odznak w /province/me.
+    young_t = Table(
+        "young_referees", metadata,
+        Column("id", String, primary_key=True), Column("base_judge_id", String), Column("stage", String),
+        Column("is_active", Boolean, nullable=False, default=True),
+    )
     url = f"sqlite:///{tmp_path / 'presentation.db'}"
     metadata.create_all(sqlalchemy.create_engine(url))
     fake = types.ModuleType("app.db")
     fake.database = Database(url.replace("sqlite://", "sqlite+aiosqlite://"))
     fake.presentation_state, fake.presentation_ops, fake.presentation_overlay = state_t, ops_t, overlay_t
     fake.province_judge_settings, fake.province_judges, fake.province_settlement_judges = settings_t, judges_t, homes_t
+    fake.young_referees = young_t
     fake.__getattr__ = lambda name: MagicMock()
     monkeypatch.setitem(sys.modules, "app.db", fake)
     for name in [n for n in sys.modules if n.startswith("app.presentation") or n in ("app.province_me", "app.zprp.assignments")]:

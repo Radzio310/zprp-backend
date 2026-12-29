@@ -902,6 +902,8 @@ class CreateYoungRefereeRequest(BaseModel):
     base_judge_id: Optional[str] = None
     province: str                        # np. "ŚLĄSKIE"
     is_active: bool = True
+    #: Etap: "course" (kurs sędziowski) albo "young".
+    stage: Optional[str] = None
 
 
 class UpdateYoungRefereeRequest(BaseModel):
@@ -909,6 +911,7 @@ class UpdateYoungRefereeRequest(BaseModel):
     base_judge_id: Optional[str] = None
     province: Optional[str] = None
     is_active: Optional[bool] = None
+    stage: Optional[str] = None
 
 
 class YoungRefereeItem(BaseModel):
@@ -917,6 +920,7 @@ class YoungRefereeItem(BaseModel):
     base_judge_id: Optional[str] = None
     province: str
     is_active: bool
+    stage: str = "young"
 
 
 class ListYoungRefereesResponse(BaseModel):

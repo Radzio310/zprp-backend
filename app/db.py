@@ -1886,7 +1886,10 @@ young_referees = Table(
     Column("full_name", String, nullable=False),          # imię i nazwisko młodego sędziego
     Column("base_judge_id", String, nullable=True),       # ID bazowe (np. z systemu głównego)
     Column("is_active", Boolean, nullable=False, server_default=text("true")),
-    Column("province", String, nullable=False, index=True)  # województwo jak w innych tabelach
+    Column("province", String, nullable=False, index=True),  # województwo jak w innych tabelach
+    # Etap: "course" (kurs sędziowski) albo "young" - `app/young_stage.py`.
+    Column("stage", String, nullable=False, server_default="young"),
+    Column("stage_at", DateTime(timezone=True), nullable=True),
 )
 
 # 18.4) Oceny młodych sędziów
@@ -4963,6 +4966,8 @@ from app.lineup_read_tables import define_tables as _define_lineup_read_tables
 # Kreator nowych sędziów na baza.zprp.pl - historia założonych osób okręgu (09.11.2026, `app/referee_onboarding_tables.py`, `docs/kreator-nowych-sedziow.md`).
 from app.referee_onboarding_tables import define_tables as _define_referee_onboarding_tables
 (province_referee_onboarding, province_referee_onboarding_badges) = _define_referee_onboarding_tables(metadata)
+from app.course_cert_tables import define_tables as _define_course_cert_tables
+(course_cert_projects, course_cert_assets, course_cert_links, course_cert_jobs) = _define_course_cert_tables(metadata)
 
 # Zapisane stany zakładek „Raporty i podsumowania ZPRP" (10.11.2026, `app/zprp_report_snapshot_tables.py`, `docs/raporty-zprp-zapisany-stan.md`).
 from app.zprp_report_snapshot_tables import define_tables as _define_zprp_report_snapshot_tables
@@ -5574,6 +5579,9 @@ with engine.connect() as _conn:
     # Czas złożenia podpisu - kolumna dołożona 15.09.2026 do tabeli, która
     # istnieje na produkcji od dawna, więc `create_all` sam jej nie doda.
     _conn.execute(text("ALTER TABLE signatures ADD COLUMN IF NOT EXISTS signed_at timestamptz"))
+    # Etap na liście Młodych (29.12.2026): kurs sędziowski albo młody sędzia.
+    _conn.execute(text("ALTER TABLE young_referees ADD COLUMN IF NOT EXISTS stage varchar NOT NULL DEFAULT 'young'"))
+    _conn.execute(text("ALTER TABLE young_referees ADD COLUMN IF NOT EXISTS stage_at timestamptz"))
     _conn.execute(text("ALTER TABLE extra_reports ADD COLUMN IF NOT EXISTS signatures json"))
     _conn.execute(text("ALTER TABLE extra_reports ADD COLUMN IF NOT EXISTS video boolean"))
     _conn.execute(text("ALTER TABLE extra_report_recipients ADD COLUMN IF NOT EXISTS discord_webhook_url varchar"))

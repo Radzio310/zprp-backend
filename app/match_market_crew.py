@@ -173,7 +173,9 @@ async def _judge_cards(ids: List[str]) -> Dict[str, Dict[str, Any]]:
             province_judges.c.province,
         ).where(province_judges.c.judge_id.in_(ids))
     )
-    return {_s(_row(r)["judge_id"]): _row(r) for r in rows}
+    from app.match_market import _with_stage
+
+    return {_s(c["judge_id"]): c for c in await _with_stage([_row(r) for r in rows])}
 
 
 def _person(judge_id: str, cards: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
@@ -382,8 +384,9 @@ async def _eligible_recipients(offer: Dict[str, Any]) -> List[str]:
     except Exception:  # noqa: BLE001
         roster = None
     out: List[str] = []
-    for raw in rows:
-        card = _row(raw)
+    from app.match_market import _with_stage
+
+    for card in await _with_stage([_row(r) for r in rows]):
         jid = _s(card["judge_id"])
         if not jid or jid == _s(offer.get("created_by")):
             continue

@@ -14,6 +14,7 @@ from app.province_judge_status import inactive_by_judge
 from app.province_panel_access import PANEL_PROVINCE_JUDGES
 from app.province_panel_guard import ensure_panel_write
 from app.settlement_province import display, spellings
+from app.young_stage import absorb
 from app.schemas import (
     CreateProvinceJudgeRequest,
     UpdateProvinceJudgeRequest,
@@ -155,7 +156,8 @@ async def upsert_province_judge(
     if existing:
         await _require_write(payload, str(existing["province"]), "Edycja sedziego wojewodzkiego")
     await _require_write(payload, prov, "Edycja sedziego wojewodzkiego")
-    badges = _badges_or_default(req.badges)
+    # „Kurs🎓” ze starszej aplikacji to dziś etap na liście Młodych.
+    badges = await absorb(_badges_or_default(req.badges), judge_id=str(req.judge_id), full_name=req.full_name, province=prov)
     photo_url = _photo_or_none(getattr(req, "photo_url", None))
 
     try:
@@ -249,7 +251,11 @@ async def patch_province_judge(
         update_data["photo_url"] = (body.photo_url or "").strip()
 
     if body.badges is not None:
-        update_data["badges"] = body.badges
+        update_data["badges"] = await absorb(
+            body.badges, judge_id=judge_id,
+            full_name=body.full_name or existing["full_name"],
+            province=update_data.get("province") or str(existing["province"]),
+        )
 
     if not update_data:
         raise HTTPException(status_code=400, detail="Brak pól do aktualizacji")
@@ -280,7 +286,8 @@ async def put_province_judge(
     if existing:
         await _require_write(payload, str(existing["province"]), "Edycja sedziego wojewodzkiego")
     await _require_write(payload, prov, "Edycja sedziego wojewodzkiego")
-    badges = _badges_or_default(req.badges)
+    # „Kurs🎓” ze starszej aplikacji to dziś etap na liście Młodych.
+    badges = await absorb(_badges_or_default(req.badges), judge_id=judge_id, full_name=req.full_name, province=prov)
     photo_url = _photo_or_none(getattr(req, "photo_url", None))
 
     stmt = (
