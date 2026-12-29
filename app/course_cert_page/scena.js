@@ -183,29 +183,62 @@ function left(W, H, o = {}) {
   ];
 }
 
+/**
+ * Pola wolne od grafiki, w ułamkach kartki: [lewa, góra, prawa, dół]. `signs` zawęża podpisy, `seal` przenosi pieczęć
+ * na wstęgę w rogu (podpisy stają wtedy po lewej: obok siebie, a w pionie jeden pod drugim).
+ */
+const ROOM = {
+  linia: { l: [[0.14, 0.085, 0.86, 0.91], { signs: [0.1, 0.56], seal: [0.85, 0.82] }], p: [[0.1, 0.1, 0.9, 0.9], { signs: [0.1, 0.44], seal: [0.76, 0.86] }] },
+  gilosz: { l: [[0.15, 0.165, 0.85, 0.845], { signs: [0.17, 0.83] }], p: [[0.18, 0.13, 0.82, 0.86], {}] },
+  lot: { l: [[0.08, 0.09, 0, 0.93], {}], p: [[0.1, 0.09, 0, 0.88], { stack: true }] },
+  gala: { l: [[0.13, 0.1, 0.87, 0.9], {}], p: [[0.12, 0.1, 0.88, 0.88], {}] },
+  deco: { l: [[0.15, 0.14, 0.85, 0.86], { signs: [0.25, 0.75] }], p: [[0.15, 0.13, 0.85, 0.765], {}] },
+  wstegi: { l: [[0.14, 0.18, 0.86, 0.88], { signs: [0.12, 0.58], seal: [0.87, 0.86] }], p: [[0.1, 0.14, 0.9, 0.87], {}] },
+  siatka: { l: [[0.08, 0.09, 0, 0.89], {}], p: [[0.1, 0.09, 0, 0.8], { stack: true }] },
+  promienie: { l: [[0.13, 0.085, 0.87, 0.88], {}], p: [[0.1, 0.1, 0.9, 0.9], {}] },
+  ukos: { l: [[0.24, 0.09, 0, 0.93], {}], p: [[0.3, 0.09, 0, 0.93], {}] },
+  parkiet: { l: [[0.2, 0.1, 0.8, 0.9], {}], p: [[0.1, 0.19, 0.9, 0.81], {}] },
+  marmur: { l: [[0.13, 0.125, 0.87, 0.875], {}], p: [[0.15, 0.11, 0.85, 0.88], {}] },
+  akwarela: { l: [[0.14, 0.085, 0.86, 0.91], { signs: [0.08, 0.5], seal: [0.86, 0.84] }], p: [[0.1, 0.1, 0.9, 0.88], { signs: [0.08, 0.42], seal: [0.78, 0.86] }] },
+};
+/** Wkłada gotowy układ w wolne pole grafiki; proporcje odstępów zostają, pismo nigdy nie rośnie. */
+function room(id, els, W, H) {
+  const tall = H > W * 1.05, [[l, t, r, b], o] = ROOM[id][tall ? "p" : "l"], y0 = Math.min(...els.map((e) => e.y)), y1 = Math.max(...els.map((e) => e.y + e.h)), S = ((b - t) * H) / (y1 - y0), s = Math.min(1, S), signs = els.filter((e) => e.type === "sign"), stack = o.stack || (o.seal && tall);
+  return els.map((e) => {
+    const n = { ...e, y: t * H + (e.y - y0) * S + (e.type === "sign" || e.name === "Numer i data" ? e.h * (S - s) : 0), h: e.h * s }; if (e.size) n.size = e.size * s;
+    if (e.type === "text") { if (r) { n.x = l * W; n.w = (r - l) * W; } return n; }
+    if (e.type === "sign") {
+      const [a, z] = o.signs || [l, r], i = signs.indexOf(e), span = (z - a) * W;
+      if (r) { n.w = stack ? span : Math.min(e.w * s, span * (o.seal ? 0.46 : 0.36)); n.x = stack || !i ? a * W : z * W - n.w; } else if (stack) n.x = l * W;
+      if (stack) { n.w = Math.max(n.w, W * 0.34); if (!i) n.y -= n.h * 1.02; }
+      return n;
+    }
+    n.w = e.w * s; n.x = r ? e.x + (e.w - n.w) / 2 : e.x; if (!r && e.name === "Organizator") n.x = e.x;
+    if (e.type === "seal" && o.seal) { n.x = o.seal[0] * W - n.w / 2; n.y = o.seal[1] * H - n.h / 2; }
+    return n;
+  });
+}
+const classicIn = (id, o) => (W, H) => room(id, classic(W, H, o), W, H), leftIn = (id, o) => (W, H) => room(id, left(W, H, o), W, H);
+
 export const DESIGNS = [
-  { id: "linia", name: "Linia sześciu metrów", bg: "luki", build: (W, H) => classic(W, H) },
-  { id: "gilosz", name: "Dyplom z giloszem", bg: "gilosz", build: (W, H) => lift(classic(W, H, { font: "playfair", titleSize: 62, nameFont: "vibes", nameWeight: 400, nameSize: 54, pad: 0.15 }), H, 0.93, 0.03) },
-  { id: "lot", name: "Lot piłki", bg: "lot", build: (W, H) => left(W, H, { font: "cormorant", titleSize: 72, nameSize: 46, wide: 0.62 }) },
-  { id: "gala", name: "Gala", bg: "noc", build: (W, H) => lift(classic(W, H, { font: "cormorant", titleFont: "cinzel", titleSize: 56, titleLs: 0.08 }), H, 0.95, 0.025) },
-  { id: "deco", name: "Art déco", bg: "deco", build: (W, H) => lift(classic(W, H, { font: "cormorant", titleFont: "cinzel", titleSize: 54, titleLs: 0.06, orn: "diamond", pad: W > H ? 0.21 : 0.1, nameSize: 42 }), H, W > H ? 0.95 : 0.87, 0.025) },
-  { id: "wstegi", name: "Wstęgi w barwach", bg: "wstegi", build: (W, H) => lift(classic(W, H, { font: "playfair", titleSize: 64, nameSize: 40, titleFoil: false }), H, 0.85, 0.062) },
-  { id: "siatka", name: "W siatce", bg: "siatka", build: (W, H) => left(W, H, { font: "playfair", titleFont: "fontastique", titleSize: 70, nameFont: "allura", nameWeight: 400, nameSize: 56 }) },
-  { id: "promienie", name: "Promienie", bg: "promienie", build: (W, H) => lift(classic(W, H, { font: "playfair", titleFont: "fontastique", titleSize: 72, nameSize: 42, titleFoil: false }), H, 0.9, 0.028) },
-  { id: "ukos", name: "Nowoczesny ukos", bg: "pas", build: (W, H) => left(W, H, { font: "montserrat", titleSize: 50, titleUpper: true, nameSize: 33, body: "montserrat", shift: 0.24, wide: 0.7, tallWide: 0.7 }) },
-  { id: "parkiet", name: "Parkiet", bg: "parkiet", build: (W, H) => inner(classic(W, H, { font: "cormorant", titleFont: "fontastique", titleSize: 72, titleFoil: false }), W, H) },
-  { id: "marmur", name: "Marmur i złoto", bg: "marmur", veil: 0.55, build: (W, H) => lift(classic(W, H, { font: "cormorant", titleFont: "vibes", titleWeight: 400, titleSize: 80, nameFont: "cinzel", nameSize: 33, pad: 0.15 }), H, 0.93, 0.03) },
-  { id: "akwarela", name: "Akwarela", bg: "akwarela", build: (W, H) => classic(W, H, { font: "cormorant", titleFont: "allura", titleWeight: 400, titleSize: 86 }) },
+  { id: "linia", name: "Linia sześciu metrów", bg: "g-linia", build: classicIn("linia") },
+  { id: "gilosz", name: "Dyplom z giloszem", bg: "g-gilosz", build: classicIn("gilosz", { font: "playfair", titleSize: 62, nameFont: "vibes", nameWeight: 400, nameSize: 54 }) },
+  { id: "lot", name: "Lot piłki", bg: "g-lot", build: leftIn("lot", { font: "cormorant", titleSize: 72, nameSize: 46, wide: 0.62, tallWide: 0.62 }) },
+  { id: "gala", name: "Gala", bg: "g-gala", build: classicIn("gala", { font: "cormorant", titleFont: "cinzel", titleSize: 56, titleLs: 0.08 }) },
+  { id: "deco", name: "Art déco", bg: "g-deco", build: classicIn("deco", { font: "cormorant", titleFont: "cinzel", titleSize: 54, titleLs: 0.06, orn: "diamond", nameSize: 42 }) },
+  { id: "wstegi", name: "Wstęgi w barwach", bg: "g-wstegi", build: classicIn("wstegi", { font: "playfair", titleSize: 64, nameSize: 40, titleFoil: false }) },
+  { id: "siatka", name: "W siatce", bg: "g-siatka", build: leftIn("siatka", { font: "playfair", titleFont: "fontastique", titleSize: 70, nameFont: "allura", nameWeight: 400, nameSize: 56, tallWide: 0.64 }) },
+  { id: "promienie", name: "Promienie", bg: "g-promienie", build: classicIn("promienie", { font: "playfair", titleFont: "fontastique", titleSize: 72, nameSize: 42, titleFoil: false }) },
+  { id: "ukos", name: "Nowoczesny ukos", bg: "g-ukos", build: (W, H) => room("ukos", left(W, H, { font: "montserrat", titleSize: 50, titleUpper: true, nameSize: 33, body: "montserrat", shift: H > W * 1.05 ? 0.3 : 0.24, wide: 0.7, tallWide: 0.64 }), W, H) },
+  { id: "parkiet", name: "Parkiet", bg: "g-parkiet", build: classicIn("parkiet", { font: "cormorant", titleFont: "fontastique", titleSize: 72, titleFoil: false }) },
+  { id: "marmur", name: "Marmur i złoto", bg: "g-marmur", build: classicIn("marmur", { font: "cormorant", titleFont: "vibes", titleWeight: 400, titleSize: 70, nameFont: "cinzel", nameSize: 33 }) },
+  { id: "akwarela", name: "Akwarela", bg: "g-akwarela", build: classicIn("akwarela", { font: "cormorant", titleFont: "allura", titleWeight: 400, titleSize: 80 }) },
   { id: "pusty", name: "Czysta kartka", bg: "czysty", build: () => [] },
 ];
-/** Ściśnięcie układu, gdy tło zajmuje dół. */
-function lift(els, H, k, dy) { return els.map((e) => scaleEl({ ...e, y: H * dy + e.y * k + (e.type === "text" ? 0 : 0) }, 1, k)); }
-function inner(els, W, H) { const k = W > H ? 0.8 : 1, q = W > H ? 1 : 0.68, cx = W / 2, cy = H / 2; return els.map((e) => { const s = Math.min(k, q); return { ...scaleEl(e, s, s), x: cx + (e.x - cx) * s, y: cy + (e.y - cy) * s }; }); }
-function scaleEl(e, sx, sy) { const s = Math.min(sx, sy), n = { ...e, w: e.w * (sx === sy ? s : sx), h: e.h * s }; if (n.size) n.size = e.size * s; if (sx !== sy && e.type !== "text" && e.type !== "sign") { n.w = e.w * s; n.x = e.x + (e.w - n.w) / 2; } return n; }
 
 export function newScene({ design = "linia", fmt = "a4l", palette, vars = {} }) {
   const d = DESIGNS.find((x) => x.id === design) || DESIGNS[0], f = format(fmt);
-  return { v: 1, format: f.id, w: f.w, h: f.h, design: d.id, palette, bg: { type: "pattern", id: d.bg, seed: 11, veil: d.veil || 0, opacity: 1, zoom: 1, dx: 0, dy: 0 }, vars, elements: d.build(f.w, f.h), people: { all: true, off: [], over: {}, guests: [], first: 1 } };
+  return { v: 1, format: f.id, w: f.w, h: f.h, design: d.id, palette, bg: { type: "pattern", id: d.bg, seed: 11, veil: 0, opacity: 1, zoom: 1, dx: 0, dy: 0 }, vars, elements: d.build(f.w, f.h), people: { all: true, off: [], over: {}, guests: [], first: 1 } };
 }
 
 /** Zmiana formatu: elementy jadą proporcjonalnie, czcionki wspólną skalą. */

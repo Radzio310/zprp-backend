@@ -2,7 +2,7 @@
 import { h, icon, btn, ibtn, chip, section, field, slider, toggle, segmented, toast, dialog, confirmBox, plural } from "./ui.js";
 import { FORMATS, FONTS, font, FIELDS, TOKENS, PALETTES, DESIGNS, districtPalette, make, color, fill, isDark, personData, roster, format, uid } from "./scena.js";
 import { CASES } from "./odmiana.js";
-import { TLA, drawPattern, mix } from "./tla.js";
+import { TLA, GRAFIKI, tlo, drawPattern, mix } from "./tla.js";
 import { ORNAMENTS } from "./rysuj.js";
 import { api } from "./api.js";
 
@@ -45,13 +45,15 @@ export function bgPanel(ed) {
       toggle("W barwach projektu", draft.colors, (v) => { draft.colors = v; }),
       h("div", { class: "row" }, btn("Namaluj", () => paint(), { kind: "main", ico: "brush", disabled: !left }), current && btn("Popraw to tło", () => paint(current.id), { disabled: !left })),
       h("small", { class: "note" }, left ? `Maluje około minuty. Zostało dziś ${plural(left, "malowanie", "malowania", "malowań")}.` : "Dzisiejszy limit malowania jest wykorzystany.")),
+    section("Gotowe grafiki", h("div", { class: "grid2" }, GRAFIKI.map((t) => { const c = h("canvas"); ed.bgThumb(c, t.id); return h("button", { type: "button", class: `card ${b.type === "pattern" && b.id === t.id ? "on" : ""}`, onClick: () => (ed.scene.touched || ed.scene.design === "pusty" ? ed.commit({ ...ed.scene, bg: { ...ed.scene.bg, type: "pattern", id: t.id, veil: 0, opacity: 1, zoom: 1, dx: 0, dy: 0 } }) : ed.setDesign(t.img)) }, c, h("span", null, t.name)); })),
+      toggle("W barwach projektu", b.tint !== false, (v) => set({ tint: v }), "Wyłącz, żeby wrócić do granatu")),
     section("Twoje grafiki", h("div", { class: "grid2" }, h("button", { type: "button", class: "card up", onClick: () => ed.upload("background") }, icon("upload", 26), h("span", null, "Wgraj grafikę")), images.map((a) => h("div", { class: `card ${b.src === a.url ? "on" : ""}` }, h("button", { type: "button", "aria-label": a.prompt || "Tło", onClick: () => ed.setImageBg(a) }, h("img", { src: a.thumb_url || a.url, alt: "", loading: "lazy" })), ibtn("trash", "Usuń z galerii", () => confirmBox("Usunąć grafikę z galerii?", "Certyfikaty, które już jej używają, zostaną bez zmian.", "Usuń", async () => { try { await api(`/assets/${a.id}`, { method: "DELETE" }); ed.boot.assets = ed.boot.assets.filter((x) => x !== a); ed.refresh(); } catch (e) { toast(e.message); } }, true), { class: "mini" }))))),
     section("Wzory w Twoich barwach", h("div", { class: "grid2" }, TLA.map((t) => h("button", { type: "button", class: `card ${b.type === "pattern" && b.id === t.id ? "on" : ""}`, onClick: () => ed.commit({ ...ed.scene, bg: { ...ed.scene.bg, type: "pattern", id: t.id } }) }, patternThumb(t.id, sc.palette, ratio), h("span", null, t.name))))),
     section("Gładkie", h("div", { class: "swrow" }, pick("Kolor", b.type === "color" ? b.color : sc.palette.paper, (v) => set({ type: "color", color: v }, "bgc")), pick("Przejście", b.type === "color" && b.color2 ? b.color2 : mix(sc.palette.paper, sc.palette.c1, 0.3), (v) => set({ type: "color", color: ed.scene.bg.color || sc.palette.paper, color2: v }, "bgc2")))),
     section("Dopasowanie",
       b.type === "pattern" && ["noc", "parkiet", "marmur", "akwarela"].includes(b.id) && btn("Wylosuj inny wariant", () => set({ seed: 1 + Math.floor(Math.random() * 1e6) }), { ico: "dice" }),
       slider("Rozjaśnienie pod treścią", b.veil || 0, 0, 1, 0.02, (v) => set({ veil: v }, "veil"), (v) => `${Math.round(v * 100)}%`), slider("Krycie tła", b.opacity ?? 1, 0.1, 1, 0.02, (v) => set({ opacity: v }, "bgo"), (v) => `${Math.round(v * 100)}%`),
-      b.type === "image" && [slider("Powiększenie", b.zoom || 1, 1, 3, 0.02, (v) => set({ zoom: v }, "bgz"), (v) => `${Math.round(v * 100)}%`), slider("W poziomie", b.dx || 0, -1, 1, 0.02, (v) => set({ dx: v }, "bgx"), (v) => `${Math.round(v * 100)}`), slider("W pionie", b.dy || 0, -1, 1, 0.02, (v) => set({ dy: v }, "bgy"), (v) => `${Math.round(v * 100)}`), toggle("Tło jest ciemne", b.dark, (v) => set({ dark: v }), "Tekst zmienia się na jasny")]),
+      (b.type === "image" || (b.type === "pattern" && tlo(b.id).img)) && [slider("Powiększenie", b.zoom || 1, 1, 3, 0.02, (v) => set({ zoom: v }, "bgz"), (v) => `${Math.round(v * 100)}%`), slider("W poziomie", b.dx || 0, -1, 1, 0.02, (v) => set({ dx: v }, "bgx"), (v) => `${Math.round(v * 100)}`), slider("W pionie", b.dy || 0, -1, 1, 0.02, (v) => set({ dy: v }, "bgy"), (v) => `${Math.round(v * 100)}`), b.type === "image" && toggle("Tło jest ciemne", b.dark, (v) => set({ dark: v }), "Tekst zmienia się na jasny")]),
   ];
 }
 

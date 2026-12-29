@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { GRAFIKI, tint, tlo } from "../app/course_cert_page/tla.js";
 import { DESIGNS, FORMATS, fill, newScene, reformat, roster, personData, rangeDate, districtPalette } from "../app/course_cert_page/scena.js";
 
 const V = { kurs: "kurs na sędziego", numer: "{nr}/{rok}", data: "2027-02-20", od: "2027-02-05", do: "2027-02-14", miejsce: "Katowice", own: [{ key: "Godziny", value: "40" }] };
@@ -39,4 +41,10 @@ test("lista osób: odznaczeni, dopisani i numeracja", () => {
   const people = [{ id: "1", first: "A", last: "X", course: true }, { id: "2", first: "B", last: "Y", course: true }, { id: "3", first: "C", last: "Z" }];
   const s = { people: { off: ["1"], on: ["3"], first: 10, over: { 3: { nr: "99" } }, guests: [{ id: "g", first: "D", last: "W" }] } };
   assert.deepEqual(roster(s, people).map((p) => [p.id, p.nr]), [["2", "10"], ["3", "99"], ["g", "12"]]);
+});
+test("gotowe grafiki: komplet plików i barwa zamiast granatu", () => {
+  for (const g of GRAFIKI) for (const v of ["l", "p", "l-m", "p-m"]) assert.ok(existsSync(new URL(`../app/course_cert_page/tla/${g.img}-${v}.jpg`, import.meta.url)), `${g.img}-${v}`);
+  for (const d of DESIGNS) assert.equal(tlo(d.bg).id, d.bg);
+  const px = [10, 25, 55, 255, 200, 160, 70, 255, 252, 246, 232, 255]; tint(px, "#056839");
+  assert.ok(px[1] > px[2] && px[1] > px[0]); assert.deepEqual(px.slice(4), [200, 160, 70, 255, 252, 246, 232, 255]);
 });

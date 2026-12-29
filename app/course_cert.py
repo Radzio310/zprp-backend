@@ -506,7 +506,7 @@ _TYPES = {".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2", 
 @lru_cache(maxsize=1)
 def _page() -> str:
     digest = hashlib.sha256()
-    for path in sorted(PAGE_DIR.glob("*.*")):
+    for path in sorted(p for p in PAGE_DIR.rglob("*.*") if p.is_file()):
         digest.update(path.read_bytes())
     return (PAGE_DIR / "index.html").read_text("utf-8").replace("__V__", digest.hexdigest()[:12])
 

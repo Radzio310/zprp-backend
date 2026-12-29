@@ -368,7 +368,21 @@ export const TLA = [
   { id: "pas", name: "Ukos", draw: pas },
   { id: "czysty", name: "Sam papier", draw: czysty },
 ];
-export const tlo = (id) => TLA.find((t) => t.id === id) || TLA[0];
+/** Gotowe grafiki: plik poziomy (-l) i pionowy (-p), miniatura z końcówką -m. Granat przechodzi w barwę projektu. */
+export const GRAFIKI = [["linia", "Linia sześciu metrów"], ["gilosz", "Gilosz"], ["lot", "Lot piłki"], ["gala", "Gala"], ["deco", "Art déco"], ["wstegi", "Wstęgi"], ["siatka", "W siatce"], ["promienie", "Promienie"], ["ukos", "Nowoczesny ukos"], ["parkiet", "Parkiet"], ["marmur", "Marmur i złoto"], ["akwarela", "Akwarela"]].map(([img, name]) => ({ id: `g-${img}`, name, img, dark: img === "gala", draw: czysty }));
+export const tlo = (id) => TLA.find((t) => t.id === id) || GRAFIKI.find((t) => t.id === id) || TLA[0];
+export const grafikaUrl = (def, W, H, small) => new URL(`./tla/${def.img}-${W >= H ? "l" : "p"}${small ? "-m" : ""}.jpg`, import.meta.url).pathname;
+/** Granat grafiki w barwie projektu: światło i cień zostają, złoto i papier nietknięte. */
+export function tint(d, c, dark) {
+  let t = rgb(c), L = (0.21 * t[0] + 0.72 * t[1] + 0.07 * t[2]) / 255; const top = dark ? 0.1 : 0.34;
+  if (L > top) { t = t.map((v) => v * (top / L)); L = top; }
+  const base = dark ? 0.035 : 0.13;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i], b = d[i + 2], w = Math.min(1, (b - r + 1) / 16); if (w <= 0) continue;
+    const l = (0.21 * r + 0.72 * d[i + 1] + 0.07 * b) / 255, k = l < base ? 0.3 + (0.7 * l) / base : 1, q = l < base ? 0 : (l - base) / (1 - base);
+    for (let j = 0; j < 3; j++) { const v = t[j] * k; d[i + j] += (v + (255 - v) * q - d[i + j]) * w; }
+  }
+}
 
 /** Rysuje tło o danym wzorze na płótnie W×H px. */
 export function drawPattern(ctx, W, H, { id, paper: p, gold, c1, c2, seed = 11 }) {

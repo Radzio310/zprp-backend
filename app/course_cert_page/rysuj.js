@@ -2,7 +2,7 @@
  * Jeden rysownik dla podglądu, miniatur i pliku do druku: to, co widać, wychodzi z drukarki.
  * `s` = piksele na milimetr strony.
  */
-import { drawPattern, foil, mix, alpha, ball, tlo as _t } from "./tla.js";
+import { drawPattern, foil, mix, alpha, ball, tlo as _t, grafikaUrl, tint, lum } from "./tla.js";
 import { color, fill, font, isDark } from "./scena.js";
 
 const PT = 0.352778, TAU = Math.PI * 2;
@@ -24,8 +24,9 @@ export function image(src) {
 const srcOf = (e, env) => (e.src === "herb" ? env.crest : e.src);
 
 /** Czeka na kroje i obrazy sceny; zwraca adresy, których nie dało się pobrać. */
-export async function ready(scene, env) {
-  const urls = new Set([scene.bg.type === "image" ? scene.bg.src : "", ...scene.elements.filter((e) => !e.hidden).map((e) => (e.type === "seal" ? (e.center === "herb" ? env.crest : "") : srcOf(e, env)))]);
+export async function ready(scene, env, W = 0) {
+  const g = scene.bg.type === "pattern" && _t(scene.bg.id);
+  const urls = new Set([g && g.img ? grafikaUrl(g, scene.w, scene.h, small(W, (W * scene.h) / scene.w)) : "", scene.bg.type === "image" ? scene.bg.src : "", ...scene.elements.filter((e) => !e.hidden).map((e) => (e.type === "seal" ? (e.center === "herb" ? env.crest : "") : srcOf(e, env)))]);
   urls.delete(""); urls.delete(undefined);
   const list = [...urls], got = await Promise.all(list.map((u) => image(u).ready));
   const fonts = new Set(["geist"]); scene.elements.forEach((e) => { if (e.font) fonts.add(e.font); });
@@ -34,6 +35,15 @@ export async function ready(scene, env) {
 }
 
 // ── tło (z pamięcią podręczną) ─────────────────────────────────────────────
+const small = (W, H) => W > 0 && Math.max(W, H) <= 420;
+const tinted = new Map();
+function grafika(def, W, H, b, p) {
+  const src = grafikaUrl(def, W, H, small(W, H)), it = image(src); if (!it.ok) return null; if (b.tint === false) return it.img;
+  const c = lum(p.c2) < lum(p.c1) ? p.c2 : p.c1, key = `${src}|${c}`, hit = tinted.get(key); if (hit) { tinted.delete(key); tinted.set(key, hit); return hit; }
+  const out = document.createElement("canvas"); out.width = it.img.naturalWidth; out.height = it.img.naturalHeight;
+  const x = out.getContext("2d", { willReadFrequently: true }); x.drawImage(it.img, 0, 0); const d = x.getImageData(0, 0, out.width, out.height); tint(d.data, c, def.dark); x.putImageData(d, 0, 0);
+  tinted.set(key, out); while ([...tinted.keys()].filter((k) => !k.includes("-m.jpg")).length > 3) tinted.delete([...tinted.keys()].find((k) => !k.includes("-m.jpg"))); while (tinted.size > 60) tinted.delete(tinted.keys().next().value); return out;
+}
 const patterns = new Map();
 function patternCanvas(W, H, o) {
   const key = JSON.stringify([W, H, o]); const hit = patterns.get(key); if (hit) { patterns.delete(key); patterns.set(key, hit); return hit; }
@@ -45,8 +55,10 @@ export function background(ctx, scene, W, H, keep = true) {
   ctx.fillStyle = b.type === "color" ? b.color || "#FFFFFF" : dark ? "#0E1A2E" : p.paper; ctx.fillRect(0, 0, W, H);
   ctx.save(); ctx.globalAlpha = b.opacity ?? 1;
   if (b.type === "pattern") {
-    const def = _t(b.id), o = { id: b.id, seed: b.seed, paper: def.dark ? undefined : def.paper || p.paper, gold: p.gold, c1: p.c1, c2: p.c2 };
-    if (keep) ctx.drawImage(patternCanvas(W, H, o), 0, 0); else drawPattern(ctx, W, H, o);
+    const def = _t(b.id);
+    if (def.img) { const g = grafika(def, W, H, b, p); if (g) place(ctx, g, def.img, W, H, b.zoom || 1, b.dx || 0, b.dy || 0); }
+    const o = { id: b.id, seed: b.seed, paper: def.dark ? undefined : def.paper || p.paper, gold: p.gold, c1: p.c1, c2: p.c2 };
+    if (def.img) { /* narysowana wyżej */ } else if (keep) ctx.drawImage(patternCanvas(W, H, o), 0, 0); else drawPattern(ctx, W, H, o);
   } else if (b.type === "image") {
     const it = image(b.src);
     if (it && it.ok) cover(ctx, it.img, 0, 0, W, H, b.zoom || 1, b.dx || 0, b.dy || 0);
@@ -60,8 +72,18 @@ export function background(ctx, scene, W, H, keep = true) {
     g.addColorStop(0, alpha(tint, b.veil)); g.addColorStop(0.55, alpha(tint, b.veil * 0.85)); g.addColorStop(1, alpha(tint, 0)); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
   }
 }
+const FRAMES = ["gilosz", "deco", "marmur"], CROPPED = ["lot", "siatka"];
+/** Grafika na całej kartce: ramki skracamy między narożnikiem a środkiem, piłkę i siatkę tylko kadrujemy, resztę lekko rozciągamy. */
+function place(ctx, img, id, W, H, zoom, dx, dy) {
+  if (CROPPED.includes(id)) return cover(ctx, img, 0, 0, W, H, zoom, dx || -1, dy || (id === "lot" ? 1 : -1));
+  const nw = img.naturalWidth || img.width, nh = img.naturalHeight || img.height, w = W * zoom, h = H * zoom, x = (W - w) / 2 + (dx * (w - W)) / 2, y = (H - h) / 2 + (dy * (h - H)) / 2;
+  ctx.imageSmoothingQuality = "high"; if (!FRAMES.includes(id)) { ctx.drawImage(img, x, y, w, h); return; }
+  const wide = nw > nh, L = wide ? nw : nh, k = wide ? h / nh : w / nw, D = wide ? w : h, src = [0, 0.245, 0.4, 0.6, 0.755, 1].map((v) => v * L), keep = (0.245 * 2 + 0.2) * L * k, gap = Math.max(D * 0.04, (D - keep) / 2), q = Math.min(1, (D - 2 * gap) / keep);
+  const len = [0.245 * L * k * q, gap, 0.2 * L * k * q, gap, 0.245 * L * k * q]; let at = 0;
+  len.forEach((n, i) => { const a = Math.round(at), e = i === 4 ? Math.round(D) : Math.round(at + n); at += n; if (wide) ctx.drawImage(img, src[i], 0, src[i + 1] - src[i], nh, x + a, y, e - a, h); else ctx.drawImage(img, 0, src[i], nw, src[i + 1] - src[i], x, y + a, w, e - a); });
+}
 function cover(ctx, img, x, y, w, h, zoom, dx, dy) {
-  const k = Math.max(w / img.naturalWidth, h / img.naturalHeight) * zoom, iw = img.naturalWidth * k, ih = img.naturalHeight * k;
+  const nw = img.naturalWidth || img.width, nh = img.naturalHeight || img.height, k = Math.max(w / nw, h / nh) * zoom, iw = nw * k, ih = nh * k;
   ctx.imageSmoothingQuality = "high"; ctx.drawImage(img, x + (w - iw) / 2 + (dx * (iw - w)) / 2, y + (h - ih) / 2 + (dy * (ih - h)) / 2, iw, ih);
 }
 function contain(ctx, img, x, y, w, h) {
