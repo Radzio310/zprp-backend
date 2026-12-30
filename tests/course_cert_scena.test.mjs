@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { GRAFIKI, tint, tlo } from "../app/course_cert_page/tla.js";
-import { DESIGNS, FORMATS, fill, newScene, reformat, roster, personData, rangeDate, districtPalette } from "../app/course_cert_page/scena.js";
+import { DESIGNS, FORMATS, fill, voiced, newScene, reformat, roster, personData, rangeDate, districtPalette } from "../app/course_cert_page/scena.js";
 
 const V = { kurs: "kurs na sędziego", numer: "{nr}/{rok}", data: "2027-02-20", od: "2027-02-05", do: "2027-02-14", miejsce: "Katowice", own: [{ key: "Godziny", value: "40" }] };
 const ona = personData({ first: "Anna", last: "Kowalska", nr: "7" }), on = personData({ first: "Jan", last: "Nowak", nr: "8" });
@@ -47,4 +47,18 @@ test("gotowe grafiki: komplet plików i barwa zamiast granatu", () => {
   for (const d of DESIGNS) assert.equal(tlo(d.bg).id, d.bg);
   const px = [10, 25, 55, 255, 200, 160, 70, 255, 252, 246, 232, 255]; tint(px, "#056839");
   assert.ok(px[1] > px[2] && px[1] > px[0]); assert.deepEqual(px.slice(4), [200, 160, 70, 255, 252, 246, 232, 255]);
+});
+test("pismo: Fontastique domyślnie, zmiana w obie strony, dopiski i stare sceny zostają", () => {
+  const palette = districtPalette(["#EEB90A", "#005CA3"]), by = (els, n) => els.find((e) => e.name === n);
+  for (const d of DESIGNS.filter((x) => x.id !== "pusty")) {
+    const s = newScene({ design: d.id, palette, vars: V }), bare = newScene({ design: d.id, palette, vars: V, voice: "wzor" });
+    for (const n of ["Tytuł", "Imię i nazwisko", "Treść"]) assert.equal(by(s.elements, n).font, "fontastique", `${d.id}/${n}`);
+    const back = voiced(s.elements, "wzor", d.id);
+    back.forEach((e, i) => { const { id, size, ...a } = e, { id: _, size: z, ...b } = bare.elements[i]; assert.deepEqual({ ...a, upper: !!a.upper }, { ...b, upper: !!b.upper }); if (z) assert.ok(Math.abs(size - z) < 1e-6); });
+  }
+  const own = { id: "x", type: "text", name: "Akapit", font: "geist", size: 10 };
+  assert.equal(voiced([own], "fontastique", "linia")[0], own);
+  const old = newScene({ design: "gala", palette, vars: V, voice: "wzor" }); delete old.voice;
+  assert.equal(by(reformat(old, "a4p").elements, "Tytuł").font, "cinzel");
+  assert.equal(by(reformat(newScene({ design: "gala", palette, vars: V }), "a4p").elements, "Tytuł").font, "fontastique");
 });

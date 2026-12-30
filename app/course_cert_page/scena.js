@@ -21,16 +21,16 @@ export const FORMATS = [
 export const format = (id) => FORMATS.find((f) => f.id === id) || FORMATS[0];
 
 export const FONTS = [
+  { id: "fontastique", name: "Fontastique", css: "Fontastique PL", weights: [400], sample: "Certyfikat" },
   { id: "cormorant", name: "Cormorant", css: "CC Cormorant", weights: [400, 600, 700], sample: "Certyfikat" },
   { id: "playfair", name: "Playfair", css: "CC Playfair", weights: [400, 700], sample: "Certyfikat" },
   { id: "cinzel", name: "Cinzel", css: "CC Cinzel", weights: [400, 700], sample: "Certyfikat" },
   { id: "vibes", name: "Great Vibes", css: "CC Vibes", weights: [400], script: true, sample: "Certyfikat" },
   { id: "allura", name: "Allura", css: "CC Allura", weights: [400], script: true, sample: "Certyfikat" },
-  { id: "fontastique", name: "Fontastique", css: "Fontastique PL", weights: [400], sample: "Certyfikat" },
   { id: "montserrat", name: "Montserrat", css: "CC Montserrat", weights: [400, 600, 700], sample: "Certyfikat" },
   { id: "geist", name: "Geist", css: "Geist", weights: [400, 500, 700], sample: "Certyfikat" },
 ];
-export const font = (id) => FONTS.find((f) => f.id === id) || FONTS[0];
+export const font = (id) => FONTS.find((f) => f.id === id) || FONTS[1];
 
 let counter = 0;
 export const uid = () => Date.now().toString(36) + (counter++).toString(36) + Math.random().toString(36).slice(2, 6);
@@ -236,9 +236,37 @@ export const DESIGNS = [
   { id: "pusty", name: "Czysta kartka", bg: "czysty", build: () => [] },
 ];
 
-export function newScene({ design = "linia", fmt = "a4l", palette, vars = {} }) {
+/*
+ * Pismo całego certyfikatu: tytuł, nazwisko i treść jednym wyborem. `t`/`n`/`b`/`d` = krój tytułu, nazwiska, treści i drobnych danych.
+ * Fontastique jest domyślne; "wzor" oddaje kroje, z którymi zaprojektowano układ. Napisy dodane ręcznie zostają.
+ */
+export const VOICES = [
+  { id: "fontastique", name: "Fontastique", t: "fontastique", n: "fontastique", b: "fontastique", d: "geist" },
+  { id: "podpis", name: "Fontastique i pismo", t: "fontastique", n: "vibes", b: "fontastique", d: "geist" },
+  { id: "wzor", name: "Z układu" },
+  { id: "klasyczne", name: "Klasyczne", t: "cinzel", n: "cormorant", b: "cormorant", d: "cormorant" },
+  { id: "eleganckie", name: "Eleganckie", t: "playfair", n: "playfair", b: "playfair", d: "playfair" },
+  { id: "odreczne", name: "Odręczne", t: "allura", n: "vibes", b: "cormorant", d: "cormorant" },
+  { id: "nowoczesne", name: "Nowoczesne", t: "montserrat", n: "montserrat", b: "montserrat", d: "montserrat" },
+];
+const ROLE = { "Tytuł": "t", "Imię i nazwisko": "n", "Kto otrzymuje": "b", "Dla kogo": "b", "Treść": "b", "Edycja i termin": "d" };
+/** Ile punktów daje ten sam optyczny rozmiar w każdym kroju. */
+const OPTIC = { cormorant: 1, playfair: 0.86, cinzel: 0.75, vibes: 1.1, allura: 1.16, fontastique: 0.9, montserrat: 0.72, geist: 0.76 };
+export function voiced(elements, voice, design) {
+  const v = VOICES.find((x) => x.id === voice) || VOICES[0], own = v.t ? [] : (DESIGNS.find((d) => d.id === design) || DESIGNS[0]).build(297, 210);
+  return elements.map((e) => {
+    const role = e.type === "text" && ROLE[e.name]; if (!role) return e;
+    const src = own.find((x) => x.name === e.name), to = v.t ? v[role] : src && src.font; if (!to || to === e.font) return e;
+    const f = font(to), want = e.name === "Treść" ? 600 : role === "b" || role === "d" ? 400 : 700, size = e.size * (OPTIC[to] / (OPTIC[e.font] || 1));
+    return { ...e, font: to, size, weight: src ? src.weight : f.weights.includes(want) ? want : f.weights[f.weights.length - 1], ls: src ? src.ls : to === "cinzel" && role === "t" ? 0.06 : 0, upper: src ? src.upper : to === "montserrat" && role === "t" };
+  });
+}
+/** Świeży układ w piśmie sceny. Sceny sprzed wyboru pisma trzymają kroje układu. */
+export const laid = (d, w, h, voice = "wzor") => voiced(d.build(w, h), voice, d.id);
+
+export function newScene({ design = "linia", fmt = "a4l", palette, vars = {}, voice = "fontastique" }) {
   const d = DESIGNS.find((x) => x.id === design) || DESIGNS[0], f = format(fmt);
-  return { v: 1, format: f.id, w: f.w, h: f.h, design: d.id, palette, bg: { type: "pattern", id: d.bg, seed: 11, veil: 0, opacity: 1, zoom: 1, dx: 0, dy: 0 }, vars, elements: d.build(f.w, f.h), people: { all: true, off: [], over: {}, guests: [], first: 1 } };
+  return { v: 1, format: f.id, w: f.w, h: f.h, design: d.id, voice, palette, bg: { type: "pattern", id: d.bg, seed: 11, veil: 0, opacity: 1, zoom: 1, dx: 0, dy: 0 }, vars, elements: laid(d, f.w, f.h, voice), people: { all: true, off: [], over: {}, guests: [], first: 1 } };
 }
 
 /** Zmiana formatu: elementy jadą proporcjonalnie, czcionki wspólną skalą. */
@@ -247,7 +275,7 @@ export function reformat(scene, fmt) {
   const tall = (w, h) => h > w * 1.05;
   // Zmiana orientacji nietkniętego układu: złóż go na nowo, wygląda lepiej niż przeskalowany.
   const d = DESIGNS.find((x) => x.id === scene.design);
-  if (d && !scene.touched && d.id !== "pusty") return { ...scene, format: f.id, w: f.w, h: f.h, elements: d.build(f.w, f.h) };
+  if (d && !scene.touched && d.id !== "pusty") return { ...scene, format: f.id, w: f.w, h: f.h, elements: laid(d, f.w, f.h, scene.voice) };
   const sx = f.w / scene.w, sy = f.h / scene.h, s = tall(f.w, f.h) === tall(scene.w, scene.h) ? Math.min(sx, sy) : Math.min(1.15 * Math.min(sx, sy), Math.max(sx, sy));
   const elements = scene.elements.map((e) => {
     const cx = (e.x + e.w / 2) * sx, cy = (e.y + e.h / 2) * sy, wide = e.type === "text" ? sx : s, n = { ...e, w: e.w * wide, h: e.h * s };
