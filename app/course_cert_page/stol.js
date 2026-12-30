@@ -17,6 +17,8 @@ export function stage(ed) {
     const m = r.width < 640 ? 14 : 44; view.fit = Math.min((r.width - 2 * m) / ed.scene.w, (r.height - 2 * m) / ed.scene.h); if (view.zoom === 1) view.x = view.y = 0; redraw();
   }
   const redraw = () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; draw(); }); } };
+  /** Rysuje od razu: w przejściu między ekranami klatki przeglądarki stoją. */
+  function flush() { layout(); draw(); }
   function draw() {
     const sc = ed.scene; if (!sc || !root.isConnected) return;
     const s = px(), dpr = Math.min(window.devicePixelRatio || 1, 2.5), cap = Math.min(1, 3400 / (Math.max(sc.w, sc.h) * s * dpr)), W = Math.max(1, Math.round(sc.w * s * dpr * cap)), Hh = Math.max(1, Math.round(sc.h * s * dpr * cap));
@@ -108,5 +110,5 @@ export function stage(ed) {
   root.addEventListener("pointerdown", down); root.addEventListener("pointermove", move); root.addEventListener("pointerup", up); root.addEventListener("pointercancel", up);
   root.addEventListener("wheel", (e) => { e.preventDefault(); if (e.ctrlKey || e.metaKey || view.zoom === 1) { if (e.ctrlKey || e.metaKey) zoomAt(view.zoom * Math.exp(-e.deltaY * 0.008), [e.clientX, e.clientY]); } else { view.x -= e.deltaX; view.y -= e.deltaY; clampView(); redraw(); } }, { passive: false });
   new ResizeObserver(layout).observe(root);
-  return { root, redraw, layout, height: (e) => H(e), box, zoom: (k) => { const r = root.getBoundingClientRect(); zoomAt(k ? view.zoom * k : 1, [r.left + r.width / 2, r.top + r.height / 2]); }, busy: () => Boolean(act && act.moved) };
+  return { root, redraw, layout, flush, height: (e) => H(e), box, zoom: (k) => { const r = root.getBoundingClientRect(); zoomAt(k ? view.zoom * k : 1, [r.left + r.width / 2, r.top + r.height / 2]); }, busy: () => Boolean(act && act.moved) };
 }

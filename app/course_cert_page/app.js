@@ -17,30 +17,55 @@ async function start() {
   try { boot = await api("/boot"); } catch (e) { return dead(e.status === 401 ? "Link już nie działa" : "Nie udało się otworzyć edytora", e.message, e.status !== 401); }
   boot.palette = districtPalette(boot.province.colors);
   document.documentElement.style.setProperty("--c1", boot.province.colors[0]); document.documentElement.style.setProperty("--c2", boot.province.colors[1]);
-  post({ type: "ready" });
-  if (boot.project_id && boot.projects.some((p) => p.id === boot.project_id)) return openProject(boot.project_id);
-  home();
+  if (boot.project_id && boot.projects.some((p) => p.id === boot.project_id)) await openProject(boot.project_id); else home();
+  // Aplikacja zdejmuje swoją zasłonę dopiero z gotowego ekranu: kroje i herb już są.
+  await Promise.race([Promise.all([document.fonts.ready, ...[...document.querySelectorAll(".hh img")].map((i) => i.decode().catch(() => {}))]), wait(1500)]); post({ type: "ready" });
 }
-function dead(title, text, again) { app.replaceChildren(h("main", { class: "dead" }, h("div", { class: "arcs" }, h("i"), h("i"), h("i")), h("h1", null, title), h("p", null, text), again && btn("Spróbuj ponownie", () => location.reload(), { kind: "main" }), native() && btn("Wróć do aplikacji", () => post({ type: "close" })))); }
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Zmiana ekranu, w której `from` (miniatura) rośnie w kartkę edytora albo kartka wraca do `to()`. */
+function morph(from, change, to) {
+  if (!document.startViewTransition || matchMedia("(prefers-reduced-motion:reduce)").matches || !(from || to)) return change();
+  if (from) from.style.viewTransitionName = "cert"; let back = null;
+  const t = document.startViewTransition(async () => { if (from) from.style.viewTransitionName = ""; await change(); back = to ? to() : null; if (back) back.style.viewTransitionName = "cert"; });
+  t.finished.finally(() => { if (back) back.style.viewTransitionName = ""; }); t.ready.catch(() => {}); return t.updateCallbackDone.catch(() => {});
+}
+function dead(title, text, again) { post({ type: "ready" }); app.replaceChildren(h("main", { class: "dead" }, h("div", { class: "arcs" }, h("i"), h("i"), h("i")), h("h1", null, title), h("p", null, text), again && btn("Spróbuj ponownie", () => location.reload(), { kind: "main" }), native() && btn("Wróć do aplikacji", () => post({ type: "close" })))); }
 
 const defaults = () => ({ kurs: "kurs na sędziego piłki ręcznej", edycja: "", organizator: boot.province.key === "SLASKIE" ? "Śląski Związek Piłki Ręcznej" : "", miejsce: "", od: "", do: "", data: "", numer: "{nr}/{rok}", own: [] });
 const envFor = (scene, who, preview = true) => ({ vars: scene.vars, who: personData(who), crest: boot.province.crest, preview });
-function paintThumb(canvas, scene, width = 320) { const W = width, Hh = Math.round((width * scene.h) / scene.w); canvas.width = W; canvas.height = Hh; const env = envFor(scene, roster(scene, boot.people)[0]); return ready(scene, env, W).then(() => { drawScene(canvas.getContext("2d"), scene, env, W, Hh, false); canvas.classList.add("in"); }); }
+function paintThumb(canvas, scene, width = 320) { const W = width, Hh = Math.round((width * scene.h) / scene.w); canvas.width = W; canvas.height = Hh; const env = envFor(scene, roster(scene, boot.people)[0]); return ready(scene, env, W).then(() => { drawScene(canvas.getContext("2d"), scene, env, W, Hh, false); canvas.classList.add("in"); canvas.parentNode?.classList.remove("wait"); }); }
+
+/** Żywy nagłówek listy: zwija się z przewijaniem, a pigułki minionych sekcji zapalają się pod paskiem. */
+let onScroll = null, homeY = 0;
+window.addEventListener("scroll", () => onScroll && onScroll(), { passive: true });
+function liveHeader(sub, sections) {
+  const pills = sections.map((s) => h("button", { type: "button", onClick: () => window.scrollTo({ top: s.getBoundingClientRect().top + scrollY - pad() - 108, behavior: "smooth" }) }, s.dataset.name)), rail = h("nav", { class: "hh-rail", "aria-label": "Sekcje" }, pills), pad = () => el.querySelector("h1").offsetTop - 15;
+  const el = h("header", { class: "hh" }, h("div", { class: "hh-bg" }), h("div", { class: "hh-in" }, h("img", { src: boot.province.crest, alt: "" }), h("h1", null, "Certyfikaty kursu"), h("p", null, sub), pills.length > 1 && rail, native() && ibtn("close", "Zamknij", () => post({ type: "close" }), { class: "round" })));
+  let last = -2;
+  onScroll = () => {
+    if (!el.isConnected) return; el.style.setProperty("--k", String(Math.max(0, Math.min(1, scrollY / 56)))); if (pills.length < 2) return;
+    const edge = pad() + 60; let at = -1; sections.forEach((s, i) => { if (s.firstChild.getBoundingClientRect().bottom < edge + (i ? 44 : 0)) at = i; }); if (at === last) return; last = at;
+    el.classList.toggle("railed", at >= 0); pills.forEach((b, i) => { b.classList.toggle("lit", i <= at); b.classList.toggle("now", i === at); }); if (at >= 0) rail.scrollTo({ left: pills[at].offsetLeft - 60, behavior: "smooth" });
+  };
+  requestAnimationFrame(() => onScroll && onScroll()); return el;
+}
 
 async function home() {
   window.onbeforeunload = null; ed.scene = null;
   const main = h("main", { class: "home" }); app.replaceChildren(main); let list = boot.projects;
   const render = () => {
     const mine = list.filter((p) => p.kind === "project"), tpl = list.filter((p) => p.kind === "template"), seasons = [...new Set(tpl.map((p) => p.season || ""))].sort().reverse();
-    const card = (p) => h("article", { class: "proj" }, h("button", { type: "button", class: "proj-o", onClick: () => (p.kind === "template" ? fromTemplate(p) : openProject(p.id)) }, h("div", { class: "proj-t" }, p.thumb ? h("img", { src: p.thumb, alt: "" }) : icon("bg", 34)), h("b", null, p.name), h("small", null, p.kind === "template" ? "Użyj szablonu" : ago(p.updated_at))), ibtn("more", `Więcej: ${p.name}`, () => menu(p)));
-    main.replaceChildren(...[
-      h("header", { class: "home-h" }, native() && ibtn("close", "Zamknij", () => post({ type: "close" })), h("img", { src: boot.province.crest, alt: "" }), h("div", null, h("h1", null, "Certyfikaty kursu"), h("p", null, `${cap(boot.province.name)} · ${plural(boot.people.filter((p) => p.course).length, "osoba", "osoby", "osób")} na kursie`))),
-      mine.length ? h("section", null, h("h2", null, "Twoje certyfikaty"), h("div", { class: "projs" }, mine.map(card))) : null,
-      seasons.map((s) => h("section", null, h("h2", null, s ? `Szablony ${s}` : "Szablony okręgu"), h("div", { class: "projs" }, tpl.filter((p) => (p.season || "") === s).map(card)))),
-      h("section", null, h("h2", null, mine.length || tpl.length ? "Zacznij od nowa" : "Wybierz pierwszy certyfikat"), h("p", { class: "note" }, "Każdy projekt możesz potem zmienić w całości: format, barwy, tło i każdy napis."), h("div", { class: "projs" }, DESIGNS.map((d, i) => { const c = h("canvas"); setTimeout(() => c.isConnected && paintThumb(c, newScene({ design: d.id, palette: boot.palette, vars: defaults() })), 60 + i * 70); return h("article", { class: "proj" }, h("button", { type: "button", class: "proj-o", onClick: () => create(d) }, h("div", { class: "proj-t" }, c), h("b", null, d.name))); }))),
-    ].flat().filter(Boolean));
+    const card = (p) => h("article", { class: "proj", "data-id": p.id }, h("button", { type: "button", class: "proj-o", onClick: (e) => pick(e, (el) => (p.kind === "template" ? fromTemplate(p, el) : openProject(p.id, el))) }, h("div", { class: "proj-t" }, p.thumb ? h("img", { src: p.thumb, alt: "" }) : icon("bg", 34)), h("b", null, p.name), h("small", null, p.kind === "template" ? "Użyj szablonu" : ago(p.updated_at))), ibtn("more", `Więcej: ${p.name}`, () => menu(p)));
+    const parts = [
+      mine.length ? h("section", { "data-name": "Twoje" }, h("h2", null, "Twoje certyfikaty"), h("div", { class: "projs" }, mine.map(card))) : null,
+      seasons.map((s) => h("section", { "data-name": s ? `Szablony ${s}` : "Szablony" }, h("h2", null, s ? `Szablony ${s}` : "Szablony okręgu"), h("div", { class: "projs" }, tpl.filter((p) => (p.season || "") === s).map(card)))),
+      h("section", { "data-name": "Wzory" }, h("h2", null, mine.length || tpl.length ? "Zacznij od nowa" : "Wybierz pierwszy certyfikat"), h("p", { class: "note" }, "Każdy projekt możesz potem zmienić w całości: format, barwy, tło i każdy napis."), h("div", { class: "projs" }, DESIGNS.map((d, i) => { const c = h("canvas"); setTimeout(() => c.isConnected && paintThumb(c, newScene({ design: d.id, palette: boot.palette, vars: defaults() })), 60 + i * 70); return h("article", { class: "proj" }, h("button", { type: "button", class: "proj-o", onClick: (e) => pick(e, (el) => create(d, el)) }, h("div", { class: "proj-t wait" }, c), h("b", null, d.name))); }))),
+    ].flat().filter(Boolean);
+    main.replaceChildren(h("div", { class: "wash" }), liveHeader(`${cap(boot.province.name)} · ${plural(boot.people.filter((p) => p.course).length, "osoba", "osoby", "osób")} na kursie`, parts), ...parts);
   };
-  const reload = async () => { try { boot.projects = list = (await api("/projects")).projects; if (main.isConnected) render(); } catch (e) { toast(e.message); } };
+  let held = false;
+  const pick = async (e, go) => { if (held) return; held = true; const box = e.currentTarget.closest(".proj"); box.classList.add("busy"); await go(box.querySelector(".proj-t img,.proj-t canvas")); held = false; box.classList.remove("busy"); };
+  const reload = async () => { try { const next = (await api("/projects")).projects, same = JSON.stringify(next) === JSON.stringify(list); boot.projects = list = next; if (main.isConnected && !same) render(); } catch (e) { toast(e.message); } };
   const menu = (p) => dialog(p.name, (d) => h("div", { class: "menu" },
     btn(p.kind === "template" ? "Nowy certyfikat z szablonu" : "Otwórz", () => { d.close(); if (p.kind === "template") fromTemplate(p); else openProject(p.id); }, { ico: "next" }), p.kind === "template" && btn("Edytuj szablon", () => { d.close(); openProject(p.id); }, { ico: "edit" }),
     btn("Zmień nazwę", () => { d.close(); rename(p); }, { ico: "edit" }), btn("Zrób kopię", async () => { d.close(); await run(() => api("/projects", { method: "POST", json: { copy_of: p.id, kind: p.kind, name: `${p.name} (kopia)` } })); reload(); }, { ico: "copy" }),
@@ -52,11 +77,11 @@ const cap = (s) => s.charAt(0) + s.slice(1).toLowerCase();
 function ago(iso) { const m = Math.round((Date.now() - new Date(iso)) / 60000); if (m < 2) return "przed chwilą"; if (m < 60) return `${m} min temu`; if (m < 1440) return `${Math.round(m / 60)} godz. temu`; return new Date(iso).toLocaleDateString("pl-PL", { day: "numeric", month: "long", year: "numeric" }); }
 async function run(fn) { try { return await fn(); } catch (e) { toast(e.message); return null; } }
 const year = () => String(new Date().getFullYear());
-async function create(d) { const scene = newScene({ design: d.id, palette: boot.palette, vars: defaults() }); const p = await run(() => api("/projects", { method: "POST", json: { name: `Certyfikat ${d.name}`, scene } })); if (p) enter(p); }
+async function create(d, el) { const scene = newScene({ design: d.id, palette: boot.palette, vars: defaults() }); const p = await run(() => api("/projects", { method: "POST", json: { name: `Certyfikat ${d.name}`, scene } })); if (p) await enter(p, el); }
 const clean = (scene) => ({ ...scene, people: { all: true, off: [], over: {}, guests: [], first: 1 } });
-async function fromTemplate(t) { const src = await run(() => api(`/projects/${t.id}`)); if (!src) return; const p = await run(() => api("/projects", { method: "POST", json: { name: `${t.name} – certyfikaty`, scene: clean(src.scene), thumb: src.thumb } })); if (p) enter(p); }
+async function fromTemplate(t, el) { const src = await run(() => api(`/projects/${t.id}`)); if (!src) return; const p = await run(() => api("/projects", { method: "POST", json: { name: `${t.name} – certyfikaty`, scene: clean(src.scene), thumb: src.thumb } })); if (p) await enter(p, el); }
 function saveTemplate(id, name, done) { dialog("Zapisz jako szablon", (d) => { let n = name, s = year(); return h("form", { onSubmit: async (e) => { e.preventDefault(); d.close(); if (ed.project && ed.project.id === id) await ed.save(); const src = await run(() => api(`/projects/${id}`)); if (src && (await run(() => api("/projects", { method: "POST", json: { kind: "template", name: n, season: s, scene: clean(src.scene), thumb: src.thumb } })))) toast("Szablon jest gotowy. Znajdziesz go na liście certyfikatów."); if (done) done(); } }, h("p", { class: "note" }, "Szablon zapamięta wygląd i treść, bez nazwisk uczestników."), field("Nazwa", n, (v) => { n = v; }), field("Rok albo edycja", s, (v) => { s = v; }), h("div", { class: "row end" }, h("button", { class: "btn main", type: "submit" }, "Zapisz szablon"))); }); }
-async function openProject(id) { const p = await run(() => api(`/projects/${id}`)); if (p) enter(p); else home(); }
+async function openProject(id, el) { const p = await run(() => api(`/projects/${id}`)); if (p) await enter(p, el); else if (!el) home(); }
 
 // ── edytor ─────────────────────────────────────────────────────────────────
 const undo = [], redo = []; let lastKey = "", lastAt = 0, before = null;
@@ -125,19 +150,24 @@ window.addEventListener("online", () => ed.project && save());
 document.addEventListener("visibilitychange", () => { if (document.hidden && ed.project && document.getElementById("saved")?.dataset.s === "edit") save(); });
 
 // ── ekran edytora ──────────────────────────────────────────────────────────
-function enter(p) {
+/** Otwiera projekt; `from` to miniatura, z której wyrasta kartka. */
+function enter(p, from) {
+  homeY = scrollY; return morph(from, async () => { mount(p); await Promise.race([ready(ed.scene, ed.env()), wait(1200)]); if (ed.project === p) table.flush(); });
+}
+function mount(p) {
+  onScroll = null; window.scrollTo(0, 0);
   ed.project = p; ed.scene = p.scene; ed.sel = new Set(); ed.person = ""; undo.length = redo.length = 0; lastKey = "";
   let pending = null; try { pending = JSON.parse(localStorage.getItem(draftKey(p.id)) || "null"); } catch { /* uszkodzony szkic */ }
   const title = h("input", { class: "title", "aria-label": "Nazwa certyfikatu", maxlength: "120" }); title.value = p.name; title.addEventListener("input", () => { p.name = title.value; setSave("edit"); lazySave(); });
   app.replaceChildren(h("div", { class: "ed", id: "ed" },
-    h("header", { class: "top" }, ibtn("back", "Lista certyfikatów", leave), title, h("span", { id: "saved", "data-s": "ok" }, "Zapisano"), h("div", { class: "hist" }, ibtn("undo", "Cofnij (Ctrl+Z)", () => step(undo, redo), { id: "undo", disabled: true }), ibtn("redo", "Ponów (Ctrl+Y)", () => step(redo, undo), { id: "redo", disabled: true })), ibtn("star", "Zapisz jako szablon", () => saveTemplate(p.id, p.name)), btn("Pobierz", exportBox, { kind: "main", ico: "save", "aria-label": "Pobierz certyfikaty" })),
+    h("header", { class: "top" }, ibtn("back", "Lista certyfikatów", leave, { class: "round" }), title, h("span", { id: "saved", "data-s": "ok" }, "Zapisano"), h("div", { class: "hist" }, ibtn("undo", "Cofnij (Ctrl+Z)", () => step(undo, redo), { id: "undo", disabled: true }), ibtn("redo", "Ponów (Ctrl+Y)", () => step(redo, undo), { id: "redo", disabled: true })), ibtn("star", "Zapisz jako szablon", () => saveTemplate(p.id, p.name)), btn("Pobierz", exportBox, { kind: "main", ico: "save", "aria-label": "Pobierz certyfikaty" })),
     h("nav", { class: "rail", "aria-label": "Narzędzia" }, TABS.map(([id, n, ic]) => h("button", { type: "button", "data-t": id, onClick: () => setTab(ed.tab === id && phone() ? "" : id) }, icon(ic, 22), h("span", null, n)))),
     h("aside", { class: "panel", id: "panel" }), h("div", { class: "desk" }, table.root, h("div", { class: "who", id: "who" }), h("div", { class: "zoomer" }, ibtn("down", "Pomniejsz", () => table.zoom(1 / 1.3), { class: "zm" }), h("button", { type: "button", id: "zoom", "data-tip": "Dopasuj do okna", onClick: () => table.zoom(0) }, "100%"), ibtn("up", "Powiększ", () => table.zoom(1.3), { class: "zp" })), h("div", { class: "quick", id: "quick" })), h("aside", { class: "ins", id: "ins" })));
   ed.tab = ""; setTab(phone() ? "" : "look"); paintInspector(); marks(); table.layout(); ready(ed.scene, ed.env()).then(() => { table.redraw(); if (!p.thumb) lazySave(); });
   for (const id of boot.paint.jobs || []) ed.watchJob(id); boot.paint.jobs = [];
   if (pending && JSON.stringify(pending.scene) !== JSON.stringify(p.scene)) { if (pending.rev === p.rev) { undo.push(ed.scene); ed.scene = pending.scene; changed(); table.layout(); ed.refresh(); toast("Odzyskałem niezapisane zmiany.", { label: "Odrzuć", run: () => step(undo, redo) }); } else confirmBox("Są niezapisane zmiany", "Na tym urządzeniu została wersja, która nie dotarła na serwer, a projekt zmienił się od tego czasu. Zapisać ją jako kopię?", "Zapisz kopię", async () => { localStorage.removeItem(draftKey(p.id)); const c = await run(() => api("/projects", { method: "POST", json: { name: `${p.name} (odzyskane)`, scene: pending.scene } })); if (c) enter(c); }); }
 }
-async function leave() { if (document.getElementById("saved").dataset.s !== "ok") await save(); ed.project = null; ed.sel = new Set(); clearToasts(); home(); }
+async function leave() { if (document.getElementById("saved").dataset.s !== "ok") await save(); const id = ed.project.id, hit = boot.projects.find((p) => p.id === id); try { if (hit) hit.thumb = thumbData(); } catch { /* zostaje stara miniatura */ } clearToasts(); const y = homeY; await morph(null, () => { ed.project = null; ed.sel = new Set(); home(); window.scrollTo(0, y); }, () => document.querySelector(`.proj[data-id="${id}"] img`)); }
 function setTab(t) {
   ed.tab = t; const root = document.getElementById("ed"); if (!root) return; root.dataset.tab = t; root.querySelectorAll(".rail button").forEach((b) => { b.classList.toggle("on", b.dataset.t === t); b.setAttribute("aria-pressed", String(b.dataset.t === t)); });
   paintPanel(true); paintInspector(); requestAnimationFrame(() => table.layout());
@@ -147,7 +177,7 @@ function paintPanel(top) {
   const box = document.getElementById("panel"); if (!box) return; const t = TABS.find((x) => x[0] === ed.tab);
   if (ed.tab === "ins") swap(box, [handle("Element"), ...(Panels.inspector(ed) || [])], top); else swap(box, t ? [handle(t[1]), ...t[3](ed)] : [], top);
 }
-const handle = (name) => h("header", { class: "p-h" }, h("h2", null, name), ibtn("close", "Zwiń panel", () => setTab(""), { class: "only-m" }));
+const handle = (name) => h("header", { class: "p-h" }, h("h2", null, name), ibtn("close", "Zwiń panel", () => setTab(""), { class: "only-m round" }));
 function paintInspector() {
   const box = document.getElementById("ins"), q = document.getElementById("quick"); if (!box) return; const sel = ed.selected(); document.getElementById("ed").classList.toggle("has-sel", sel.length > 0);
   if (phone()) { box.replaceChildren(); if (ed.tab === "ins") { if (!sel.length) setTab(""); else paintPanel(); } q.replaceChildren(...(sel.length && ed.tab !== "ins" ? [btn("Edytuj", () => ed.editText(), { ico: "edit", kind: "main" }), ibtn("copy", "Powiel", () => ed.duplicate()), ibtn("up", "Wyżej", () => ed.reorder(1)), ibtn("down", "Niżej", () => ed.reorder(-1)), ibtn("trash", "Usuń", () => ed.remove(), { class: "red" })] : [])); }

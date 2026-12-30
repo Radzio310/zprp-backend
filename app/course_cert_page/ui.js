@@ -54,7 +54,7 @@ const stack = [];
 export const closeTop = () => { const d = stack[stack.length - 1]; if (d) d.close(); return Boolean(d); };
 /** Okno: na telefonie wyjeżdża z dołu, na komputerze stoi na środku. */
 export function dialog(title, build, { wide, onClose } = {}) {
-  const prev = document.activeElement, body = h("div", { class: "dlg-b" }), box = h("div", { class: `dlg ${wide ? "wide" : ""}`, role: "dialog", "aria-modal": "true", "aria-label": title }, h("header", null, h("h2", null, title), ibtn("close", "Zamknij", () => api.close())), body), veil = h("div", { class: "veil", onPointerdown: (e) => { if (e.target === veil) api.close(); } }, box);
+  const prev = document.activeElement, body = h("div", { class: "dlg-b" }), box = h("div", { class: `dlg ${wide ? "wide" : ""}`, role: "dialog", "aria-modal": "true", "aria-label": title }, h("header", null, h("h2", null, title), ibtn("close", "Zamknij", () => api.close(), { class: "round" })), body), veil = h("div", { class: "veil", onPointerdown: (e) => { if (e.target === veil) api.close(); } }, box);
   const api = { body, close() { if (api.dead) return; api.dead = true; stack.splice(stack.indexOf(api), 1); veil.classList.add("bye"); setTimeout(() => veil.remove(), 220); if (prev && prev.focus) prev.focus({ preventScroll: true }); if (onClose) onClose(); }, render() { body.replaceChildren(); add(body, [build(api)]); } };
   clearToasts(); stack.push(api); document.getElementById("layer").append(veil); api.render();
   const f = body.querySelector("input,textarea,button"); if (f && matchMedia("(pointer:fine)").matches) f.focus();
