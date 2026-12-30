@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DESIGNS, FORMATS, newScene, make, districtPalette } from "../app/course_cert_page/scena.js";
-import { ideas, apply, between, movable, zone } from "../app/course_cert_page/ulepsz.js";
+import { reformat, heal, ideas, apply, between, movable, zone } from "../app/course_cert_page/ulepsz.js";
 
 const palette = districtPalette(["#0D4F9E", "#EEB90A"]);
 // Miara bez płótna: szerokość znaku to pół punktu pisma, reszta jak w layoutText.
@@ -46,4 +46,30 @@ test("wstęga jedzie z napisem, ramka zostaje; puste i samotne sceny działają"
 test("obce tło: treść szuka spokoju, a przejście kończy się dokładnie w celu", () => {
   const sc = newScene({ design: "linia", palette }); sc.bg = { type: "image", src: "x" }; const z = zone(sc, (x0) => (x0 < 0.3 ? 0.9 : 0.05)); assert.equal(z.side, "right"); assert.ok(z.x > sc.w * 0.3);
   const next = { ...sc, elements: apply(sc, ideas(sc, measure)[3].moves, measure) }; assert.deepEqual(between(sc, next, 1), next); assert.equal(between(sc, next, 0).elements[2].x, sc.elements[2].x);
+});
+
+test("zmiana formatu: sto przełączeń nie rusza wielkości, a powrót oddaje ten sam układ", () => {
+  for (const d of DESIGNS) for (const touched of [false, true]) {
+    const start = { ...newScene({ design: d.id, palette }), touched }; let sc = start; const seen = {};
+    for (let i = 0; i < 100; i++) { const f = FORMATS[(i * 7 + 1) % FORMATS.length].id; sc = JSON.parse(JSON.stringify(reformat(sc, f, measure))); const now = sc.elements.map((e) => [e.x, e.y, e.w, e.h, e.size]); if (seen[f]) assert.deepEqual(now, seen[f], `${d.id}/${f}`); seen[f] = now; }
+    sc = reformat(sc, "a4l", measure); sc.elements.forEach((e, i) => { for (const k of ["x", "y", "w", "h", "size", "align", "text"]) assert.equal(e[k], start.elements[i][k], `${d.id} ${e.name} ${k}`); });
+  }
+});
+
+test("zmiana formatu z poprawką po drodze też nie kurczy", () => {
+  for (const d of DESIGNS.filter((x) => x.id !== "pusty")) {
+    let sc = { ...newScene({ design: d.id, palette }), touched: true }; const was = sc.elements.find((e) => e.name === "Tytuł").size;
+    for (let i = 0; i < 24; i++) { sc = reformat(sc, i % 2 ? "a4l" : "a4p", measure); sc.elements = sc.elements.map((e) => (e.name === "Treść" ? { ...e, x: e.x + 0.01 } : e)); }
+    const now = sc.elements.find((e) => e.name === "Tytuł").size; assert.ok(now > was * 0.75 && now < was * 1.05, `${d.id} ${was} ${now}`);
+  }
+});
+
+test("przerobiony układ mieści się w każdym formacie", () => {
+  for (const f of FORMATS) for (const d of DESIGNS) { const s = { ...newScene({ design: d.id, palette }), touched: true }, r = reformat(s, f.id, measure); inside(r, r.elements, `${f.id}/${d.id}`); assert.deepEqual(clash(r.elements), [], `${f.id}/${d.id}`); }
+});
+
+test("skurczony projekt wraca do wielkości wzoru, zdrowy zostaje", () => {
+  const s = { ...newScene({ design: "parkiet", palette }), touched: true }; assert.equal(heal(s, measure), s);
+  const small = { ...s, elements: s.elements.map((e) => ({ ...e, size: e.size && e.size * 0.05, h: e.h * 0.05, y: e.y + e.h * 0.475, ...(e.type === "text" ? {} : { w: e.w * 0.05, x: e.x + e.w * 0.475 }) })) }, back = heal(small, measure);
+  back.elements.forEach((e, i) => { if (e.size) assert.ok(Math.abs(e.size / s.elements[i].size - 1) < 0.02, e.name); assert.ok(Math.abs(e.w / s.elements[i].w - 1) < 0.02, e.name); });
 });

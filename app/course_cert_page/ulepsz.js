@@ -3,7 +3,7 @@
  * Układ to łatki { id: { x, y, w, h, size, align } }, więc nakłada się na bieżącą scenę i nie rusza treści, barw ani krojów.
  * `measure(e)` oddaje zmierzony tekst { h, lines } w mm. Zablokowane, ukryte, obrócone i duże (ramki) elementy zostają.
  */
-import { ROOM, OPTIC } from "./scena.js";
+import { DESIGNS, ROOM, OPTIC, format, laid } from "./scena.js";
 
 const r2 = (v) => Math.round(v * 100) / 100, clamp = (v, a, b) => Math.max(a, Math.min(b, v)), tallPage = (sc) => sc.h > sc.w * 1.05;
 const unit = (sc) => Math.min(sc.w / 297, sc.h / 210) * (tallPage(sc) ? 1.22 : 1);
@@ -144,4 +144,44 @@ export function between(a, b, t) {
   if (t >= 1) return b;
   const from = new Map(a.elements.map((e) => [e.id, e])), q = 1 - (1 - t) ** 4, al = (e) => (e.align === "left" ? 0 : e.align === "right" ? 1 : 0.5);
   return { ...b, elements: b.elements.map((e) => { const o = from.get(e.id); if (!o || o === e) return e; const n = { ...e }; for (const p of ["x", "y", "w", "h", "size", "radius"]) if (Number.isFinite(e[p]) && Number.isFinite(o[p])) n[p] = o[p] + (e[p] - o[p]) * q; if (e.type === "text") n.align = al(o) + (al(e) - al(o)) * q; return n; }) };
+}
+
+// ── zmiana formatu ─────────────────────────────────────────────────────────
+const GEO = ["x", "y", "w", "h", "size", "radius"], geo = (e) => GEO.map((k) => (Number.isFinite(e[k]) ? e[k] : null));
+const mark = (els) => { let n = 5381; for (const c of JSON.stringify(els.map((e) => [e.id, geo(e), e.align || ""]))) n = ((n * 33) ^ c.charCodeAt(0)) >>> 0; return n; };
+
+/**
+ * Inny format tej samej kartki. Skala zależy tylko od obu formatów, więc przełączanie w kółko niczego nie zmniejsza,
+ * a powrót do formatu wyjściowego oddaje układ co do milimetra (`base` pamięta go do pierwszej ręcznej zmiany).
+ */
+export function reformat(scene, fmt, measure) {
+  const f = format(fmt); if (f.id === scene.format) return scene;
+  const d = DESIGNS.find((x) => x.id === scene.design), { base: _, ...plain } = scene, to = { ...plain, format: f.id, w: f.w, h: f.h };
+  // Nietknięty układ składa się na nowo: wygląda lepiej niż przeskalowany.
+  if (d && !scene.touched && d.id !== "pusty") return { ...to, elements: laid(d, f.w, f.h, scene.voice) };
+  const old = scene.base && scene.base.key === mark(scene.elements) ? scene.base : null, src = old ? { ...plain, ...format(old.format), format: old.format, elements: scene.elements.map((e) => { const n = { ...e, align: old.at[e.id][1] ?? e.align }; old.at[e.id][0].forEach((v, i) => { if (v !== null) n[GEO[i]] = v; }); return n; }) } : plain;
+  const from = { format: src.format, at: Object.fromEntries(src.elements.map((e) => [e.id, [geo(e), e.align]])) };
+  let elements = src.elements;
+  if (f.id !== src.format) {
+    // Treść przechodzi z wolnego pola grafiki w wolne pole tej samej grafiki w nowym kształcie.
+    const a = zone({ ...src, w: format(src.format).w, h: format(src.format).h }), b = zone(to), s = unit(to) / unit({ w: format(src.format).w, h: format(src.format).h }), kx = b.w / a.w, ky = b.h / a.h, sx = f.w / format(src.format).w, sy = f.h / format(src.format).h;
+    elements = elements.map((e) => {
+      const full = fixed({ ...e, locked: false, rot: 0, hidden: false }, { w: format(src.format).w, h: format(src.format).h }), n = { ...e, w: e.w * (full ? sx : e.type === "text" ? kx : s), h: e.h * (full ? sy : s) };
+      if (e.size) n.size = e.size * s; if (e.radius) n.radius = e.radius * s; const cx = e.x + e.w / 2, cy = e.y + e.h / 2;
+      n.x = (full ? cx * sx : b.x + (cx - a.x) * kx) - n.w / 2; n.y = (full ? cy * sy : b.y + (cy - a.y) * ky) - n.h / 2;
+      if (e.type !== "text" && e.align === "left" && !full) n.x = b.x + (e.x - a.x) * kx; return n;
+    });
+    if (measure) elements = apply({ ...to, elements }, Object.fromEntries(elements.map((e) => [e.id, { x: e.x, y: e.y, w: e.w, h: e.h, size: e.size, align: e.align }])), measure);
+  }
+  return { ...to, elements, base: { ...from, key: mark(elements) } };
+}
+
+/** Projekty zapisane, gdy zmiana formatu kurczyła treść: napisy i znaki wracają do wielkości swojego wzoru. */
+export function heal(scene, measure) {
+  const d = DESIGNS.find((x) => x.id === scene.design); if (!d || d.id === "pusty" || !scene.touched) return scene;
+  const own = new Map(laid(d, scene.w, scene.h, scene.voice).filter((e) => e.type === "text").map((e) => [e.name, e])), q = scene.elements.filter((e) => e.type === "text" && own.has(e.name)).map((e) => own.get(e.name).size / e.size).sort((a, b) => a - b), k = q[q.length >> 1];
+  if (q.length < 3 || !(k > 1.7) || q[0] < 1.35) return scene;
+  // Kurczyło wszystko jednakowo, więc jeden mnożnik oddaje też proporcje ustawione ręcznie.
+  const elements = scene.elements.map((e) => { const n = { ...e, h: e.h * k }; if (e.type !== "text") n.w = e.w * k; if (e.size) n.size = e.size * k; if (e.radius) n.radius = e.radius * k; n.x = e.x + (e.w - n.w) / 2; n.y = e.y + (e.h - n.h) / 2; return n; }), at = { ...scene, elements };
+  delete at.base; at.elements = apply(at, Object.fromEntries(elements.map((e) => [e.id, { x: e.x, y: e.y, w: e.w, h: e.h, size: e.size, align: e.align }])), measure); return at;
 }

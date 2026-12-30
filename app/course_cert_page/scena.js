@@ -269,21 +269,6 @@ export function newScene({ design = "linia", fmt = "a4l", palette, vars = {}, vo
   return { v: 1, format: f.id, w: f.w, h: f.h, design: d.id, voice, palette, bg: { type: "pattern", id: d.bg, seed: 11, veil: 0, opacity: 1, zoom: 1, dx: 0, dy: 0 }, vars, elements: laid(d, f.w, f.h, voice), people: { all: true, off: [], over: {}, guests: [], first: 1 } };
 }
 
-/** Zmiana formatu: elementy jadą proporcjonalnie, czcionki wspólną skalą. */
-export function reformat(scene, fmt) {
-  const f = format(fmt); if (f.id === scene.format) return scene;
-  const tall = (w, h) => h > w * 1.05;
-  // Zmiana orientacji nietkniętego układu: złóż go na nowo, wygląda lepiej niż przeskalowany.
-  const d = DESIGNS.find((x) => x.id === scene.design);
-  if (d && !scene.touched && d.id !== "pusty") return { ...scene, format: f.id, w: f.w, h: f.h, elements: laid(d, f.w, f.h, scene.voice) };
-  const sx = f.w / scene.w, sy = f.h / scene.h, s = tall(f.w, f.h) === tall(scene.w, scene.h) ? Math.min(sx, sy) : Math.min(1.15 * Math.min(sx, sy), Math.max(sx, sy));
-  const elements = scene.elements.map((e) => {
-    const cx = (e.x + e.w / 2) * sx, cy = (e.y + e.h / 2) * sy, wide = e.type === "text" ? sx : s, n = { ...e, w: e.w * wide, h: e.h * s };
-    if (e.size) n.size = e.size * s; n.x = cx - n.w / 2; n.y = cy - n.h / 2; return n;
-  });
-  return { ...scene, format: f.id, w: f.w, h: f.h, elements };
-}
-
 /** Kolor elementu: nazwa z palety („ink”, „gold”…) albo #hex. */
 export function color(scene, c) {
   if (!c) return ""; if (c[0] === "#") return c;

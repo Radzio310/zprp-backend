@@ -220,6 +220,9 @@ def split_name(full_name: Any) -> Tuple[str, str]:
         ahead = words[0].lower() in FIRST_NAMES and words[-1].lower() not in FIRST_NAMES
         upper = [words[-1] if ahead else words[0]]
     first = [w for w in words if w not in upper]
+    # Aplikacja zapisuje pierwsze wpisane słowo wersalikami, więc „Adam Gawor" bywa w bazie jako „ADAM Gawor".
+    if first and all(w.lower() in FIRST_NAMES for w in upper) and not any(w.lower() in FIRST_NAMES for w in first):
+        first, upper = upper, first
 
     def nice(word: str) -> str:
         return "-".join(p[:1].upper() + p[1:].lower() for p in word.split("-"))

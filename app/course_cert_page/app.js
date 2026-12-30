@@ -1,12 +1,12 @@
 /* Edytor certyfikatów kursu: ekran startowy, stan projektu, zapis i eksport. */
 import { api, hasToken } from "./api.js";
 import { h, icon, btn, ibtn, field, toast, clearToasts, dialog, confirmBox, closeTop, debounce, plural } from "./ui.js";
-import { DESIGNS, laid, voiced, format, newScene, reformat, districtPalette, make, roster, personData, fill, uid } from "./scena.js";
-import { drawScene, ready, whenImageLoads, image } from "./rysuj.js";
+import { DESIGNS, laid, voiced, format, newScene, districtPalette, make, roster, personData, fill, uid } from "./scena.js";
+import { drawScene, measurer, ready, whenImageLoads, image } from "./rysuj.js";
 import { png, pdf, deliver, native, post, safeName, pixels } from "./plik.js";
 import { stage } from "./stol.js";
 import * as Panels from "./panele.js";
-import { between } from "./ulepsz.js";
+import { between, reformat, heal } from "./ulepsz.js";
 import { allowVoice, stopVoice } from "./glos.js";
 
 const app = document.getElementById("app"), phone = () => matchMedia("(max-width:820px)").matches;
@@ -114,7 +114,7 @@ const ed = {
   reorder(d) { const els = [...ed.scene.elements], idx = els.map((e, i) => (ed.sel.has(e.id) ? i : -1)).filter((i) => i >= 0); if (d > 0) idx.reverse(); for (const i of idx) { const j = i + d; if (j >= 0 && j < els.length && !ed.sel.has(els[j].id)) [els[i], els[j]] = [els[j], els[i]]; } ed.commit({ ...ed.scene, touched: true, elements: els }); if (ed.tab === "layers") paintPanel(); },
   align(to) { const s = ed.selected(), one = s.length === 1, b = one ? { x: 0, y: 0, w: ed.scene.w, h: ed.scene.h } : table.box(s); ed.patchMany(s.map((e) => { const hh = table.height(e); return [e.id, { al: { x: b.x }, ac: { x: b.x + (b.w - e.w) / 2 }, ar: { x: b.x + b.w - e.w }, at: { y: b.y }, am: { y: b.y + (b.h - hh) / 2 }, ab: { y: b.y + b.h - hh } }[to]]; })); paintInspector(); },
   distribute(ax) { const s = ed.selected(), len = (e) => (ax === "x" ? e.w : table.height(e)), l = [...s].sort((a, b) => a[ax] - b[ax]), a = l[0][ax], z = l[l.length - 1], room = z[ax] + len(z) - a - l.reduce((q, e) => q + len(e), 0), gap = room / (l.length - 1); let at = a; ed.patchMany(l.map((e) => { const r = [e.id, { [ax]: at }]; at += len(e) + gap; return r; })); },
-  setFormat(id) { ed.commit(reformat(ed.scene, id)); ed.sel = new Set(); table.zoom(0); table.layout(); ed.refresh(); },
+  setFormat(id) { ed.commit(reformat(ed.scene, id, measurer(ed.env()))); ed.sel = new Set(); table.zoom(0); table.layout(); ed.refresh(); },
   setVoice(id) { ed.commit({ ...ed.scene, voice: id, elements: voiced(ed.scene.elements, id, ed.scene.design) }); ed.refresh(); ready(ed.scene, ed.env()).then(() => table.redraw()); },
   setDesign(id) { const d = DESIGNS.find((x) => x.id === id), touched = ed.scene.touched; ed.commit({ ...ed.scene, design: id, touched: false, elements: laid(d, ed.scene.w, ed.scene.h, ed.scene.voice), bg: { ...ed.scene.bg, type: "pattern", id: d.bg, veil: 0, opacity: 1, zoom: 1, dx: 0, dy: 0 } }); ed.sel = new Set(); ed.refresh(); if (touched) toast("Układ złożony od nowa.", { label: "Cofnij", run: () => step(undo, redo) }); },
   bgThumb(c, id) { setTimeout(() => c.isConnected && paintThumb(c, { ...ed.scene, elements: [], bg: { ...ed.scene.bg, type: "pattern", id, veil: 0, opacity: 1, zoom: 1, dx: 0, dy: 0 } }, 260), 20); },
@@ -172,6 +172,7 @@ function mount(p) {
     h("nav", { class: "rail", "aria-label": "Narzędzia" }, TABS.map(([id, n, ic]) => h("button", { type: "button", "data-t": id, onClick: () => setTab(ed.tab === id && phone() ? "" : id) }, icon(ic, 22), h("span", null, n)))),
     h("aside", { class: "panel", id: "panel" }), h("div", { class: "desk" }, table.root, h("div", { class: "who", id: "who" }), h("div", { class: "zoomer" }, ibtn("down", "Pomniejsz", () => table.zoom(1 / 1.3), { class: "zm" }), h("button", { type: "button", id: "zoom", "data-tip": "Dopasuj do okna", onClick: () => table.zoom(0) }, "100%"), ibtn("up", "Powiększ", () => table.zoom(1.3), { class: "zp" })), h("div", { class: "quick", id: "quick" })), h("aside", { class: "ins", id: "ins" })));
   ed.tab = ""; setTab(phone() ? "" : "look"); paintInspector(); marks(); table.layout(); ready(ed.scene, ed.env()).then(() => { table.redraw(); if (!p.thumb) lazySave(); });
+  document.fonts.ready.then(() => { if (ed.project !== p) return; const next = heal(ed.scene, measurer(ed.env())); if (next === ed.scene) return; ed.commit(next); table.layout(); ed.refresh(); toast("Przywróciłem wielkość napisów.", { label: "Cofnij", run: () => step(undo, redo) }); });
   for (const id of boot.paint.jobs || []) ed.watchJob(id); boot.paint.jobs = [];
   if (pending && JSON.stringify(pending.scene) !== JSON.stringify(p.scene)) { if (pending.rev === p.rev) { undo.push(ed.scene); ed.scene = pending.scene; changed(); table.layout(); ed.refresh(); toast("Odzyskałem niezapisane zmiany.", { label: "Odrzuć", run: () => step(undo, redo) }); } else confirmBox("Są niezapisane zmiany", "Na tym urządzeniu została wersja, która nie dotarła na serwer, a projekt zmienił się od tego czasu. Zapisać ją jako kopię?", "Zapisz kopię", async () => { localStorage.removeItem(draftKey(p.id)); const c = await run(() => api("/projects", { method: "POST", json: { name: `${p.name} (odzyskane)`, scene: pending.scene } })); if (c) enter(c); }); }
 }

@@ -52,6 +52,8 @@ def test_link_life():
     ("Adam Gawor", ("Adam", "Gawor")),
     ("ADAM GAWOR", ("Adam", "Gawor")),
     ("Anna Maria Kowalska", ("Anna Maria", "Kowalska")),
+    ("ADAM Gawor", ("Adam", "Gawor")),
+    ("MAREK Adam", ("Adam", "Marek")),
     ("Marek Adam", ("Adam", "Marek")),
     ("", ("", "")),
 ])

@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { GRAFIKI, tint, tlo } from "../app/course_cert_page/tla.js";
-import { DESIGNS, FORMATS, fill, voiced, newScene, reformat, roster, personData, rangeDate, districtPalette } from "../app/course_cert_page/scena.js";
+import { DESIGNS, FORMATS, fill, voiced, newScene, roster, personData, rangeDate, districtPalette } from "../app/course_cert_page/scena.js";
+import { reformat } from "../app/course_cert_page/ulepsz.js";
 
 const V = { kurs: "kurs na sędziego", numer: "{nr}/{rok}", data: "2027-02-20", od: "2027-02-05", do: "2027-02-14", miejsce: "Katowice", own: [{ key: "Godziny", value: "40" }] };
 const ona = personData({ first: "Anna", last: "Kowalska", nr: "7" }), on = personData({ first: "Jan", last: "Nowak", nr: "8" });
