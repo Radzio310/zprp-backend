@@ -385,7 +385,8 @@ async def _resolve_km(
     ]
     if not todo:
         return officials
-    central = bool(_s(code)) and R.is_central_level_competition(code)
+    # Własna nazwa („Stolik nr 1") to nie liga - patrz `rate_code`.
+    central = bool(_s(code)) and R.is_central_level_competition(M.rate_code(code))
     _, book = await _distance_book(province)
     index = book.for_day(day)
     national = await load_national_pairs()

@@ -155,6 +155,32 @@ def clean_code(value: Any) -> str:
     return text[:40] or DEFAULT_CODE
 
 
+#: Prawdziwy numer meczu: człony po ukośniku bez spacji i liczba na końcu.
+_MATCH_NUMBER = re.compile(r"[^\s/]+(/[^\s/]+)*/\d+")
+#: Sam skrót rozgrywek („IIM4", „S/JmK", „LCK 12").
+_LEAGUE_ONLY = re.compile(
+    r"([A-Z]{1,2}/)?(MP[A-Z0-9]*|PP[MK]?|SP[MK]|ML[MK](1213)?M?R?|JM[MK]|J[MK]|DZ[MK]|III[MK]|II[MK]|I[MK][A-D]?"
+    r"|LC[MK]?|BS[MK]|OS[MK]|S[MK])\d*( \d+)?"
+)
+
+
+def rate_code(value: Any) -> str:
+    """
+    Numer, po którym wolno rozpoznać ligę: stawkę, zł/km i źródło kilometrów.
+
+    `settlement_rates` szuka skrótu ligi jako PODCIĄGU, a tu człowiek wpisuje
+    dowolną nazwę: „Stolik nr 1" i „10-lecie Górnika" (IK), „Mecz towarzyski"
+    (SK) stawały się meczami centralnymi - 0,80 zł/km i bez tabeli okręgu
+    (zgłoszenie z 30.12.2026). Nazwa, która nie jest numerem, liczy się jak
+    zwykły mecz okręgu (`DEFAULT_CODE`).
+    """
+    text = clean_code(value)
+    folded = re.sub(r"\s*/\s*", "/", R.strip_dia(text).upper().strip())
+    if _MATCH_NUMBER.fullmatch(folded) or _LEAGUE_ONLY.fullmatch(folded):
+        return text
+    return DEFAULT_CODE
+
+
 def club_season(day: Optional[date]) -> str:
     """
     Sezon panelu klubów dla dnia meczu - ta sama granica co
@@ -325,7 +351,7 @@ def default_fee(
     provincial = _content(R.pick_version(list(province_versions or []), day))
     km = float(distance_km or 0)
 
-    text = clean_code(code)
+    text = rate_code(code)
     if text != DEFAULT_CODE:
         hit = R.calculate_gross(
             code=text,
@@ -360,7 +386,7 @@ def km_rate(
     provincial = _content(R.pick_version(list(province_versions or []), day))
     return float(
         R.kilometer_rate(
-            code=clean_code(code),
+            code=rate_code(code),
             province=province,
             province_content=provincial,
             central_book=central,

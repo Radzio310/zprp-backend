@@ -85,6 +85,22 @@ def test_km_rate_is_province_rate_for_sparing():
     assert M.km_rate("SPARING", "SLASKIE", date(2026, 10, 7), central_versions=CENTRAL, province_versions=PROV) == 0.7
 
 
+def test_own_name_is_not_a_central_league():
+    """„Stolik nr 1" i „10-lecie Górnika" niosą „IK", „towarzyski" - „SK"."""
+    day = date(2026, 10, 7)
+    for name in ("Stolik nr 1", "10-lecie Górnika", "Mecz towarzyski", "Kadra wojewódzka", "Liga Śląska",
+                 "SPARING 13.08. Sosnowiec- Ruda Śląska", "Turniej mikołajkowy"):
+        assert M.rate_code(name) == M.DEFAULT_CODE, name
+        assert M.km_rate(name, "SLASKIE", day, central_versions=CENTRAL, province_versions=PROV) == 0.7, name
+        assert M.default_fee(name, M.FIELD, day, central_versions=CENTRAL, province_versions=PROV) == (117, "province")
+
+
+def test_real_match_numbers_keep_their_league():
+    for code in ("IIM4/12", "IKB/3", "IMD", "LCK/5", "LCK 5", "S/JmK/3", "S/JmK", "K/MłKMR/7", "MPJMM/19", "S / IIIM / 4", "S/PPK/2"):
+        assert M.rate_code(code) == M.clean_code(code), code
+    assert M.km_rate("IIM4/12", "SLASKIE", date(2026, 10, 7), central_versions=CENTRAL, province_versions=PROV) == 0.8
+
+
 # -------------------------------------------------------------------- wycena
 
 def _crew():
