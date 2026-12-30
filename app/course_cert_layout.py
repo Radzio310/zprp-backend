@@ -18,6 +18,8 @@ from app.course_cert_rules import Invalid
 logger = logging.getLogger("app.course_cert")
 
 MODEL = "claude-opus-5-6"
+#: Ten sam model, którym działają slajdy „Co nowego": wchodzi, gdy konto nie ma dostępu do domyślnego.
+SPARE = "claude-opus-5-5"
 TIMEOUT_S = 80.0
 MAX_TOKENS = 16000
 MAX_ELEMENTS = 60
@@ -119,14 +121,25 @@ async def suggest(req: Mapping[str, Any], *, client: Any = None) -> List[Dict[st
     content: List[Dict[str, Any]] = [{"type": "text", "text": user_text(req)}]
     if req["image"]:
         content.insert(0, {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": req["image"]}})
-    try:
-        response = await client.beta.messages.create(
-            model=(os.getenv("COURSE_CERT_LAYOUT_MODEL") or MODEL).strip(), max_tokens=MAX_TOKENS,
+    model = (os.getenv("COURSE_CERT_LAYOUT_MODEL") or MODEL).strip()
+
+    async def ask(name: str) -> Any:
+        return await client.beta.messages.create(
+            model=name, max_tokens=MAX_TOKENS,
             thinking={"type": "adaptive"},
             output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}},
             betas=["server-side-fallback-2026-07-01"], fallbacks="default",
             system=SYSTEM, messages=[{"role": "user", "content": content}],
         )
+
+    try:
+        try:
+            response = await ask(model)
+        except (anthropic.BadRequestError, anthropic.PermissionDeniedError, anthropic.NotFoundError) as exc:
+            if model == SPARE:
+                raise
+            logger.warning("certyfikaty: układ AI, model %s odmówił (%s: %s), biorę %s", model, exc.status_code, str(exc)[:300], SPARE)
+            response = await ask(SPARE)
     except anthropic.RateLimitError as exc:
         raise LayoutError("AI ma teraz kolejkę. Spróbuj za chwilę.") from exc
     except anthropic.APIStatusError as exc:
@@ -135,6 +148,7 @@ async def suggest(req: Mapping[str, Any], *, client: Any = None) -> List[Dict[st
     except anthropic.APIConnectionError as exc:
         logger.warning("certyfikaty: układ AI nieosiągalny: %s", type(exc).__name__)
         raise LayoutError("AI teraz nie odpowiada. Gotowe układy działają bez niego.") from exc
+    logger.info("certyfikaty: układ AI gotowy (%s, %s)", getattr(response, "model", ""), response.stop_reason)
     texts = [b.text for b in response.content if getattr(b, "type", None) == "text"]
     if response.stop_reason != "end_turn" or not texts:
         logger.error("certyfikaty: układ AI przerwany (%s)", response.stop_reason)

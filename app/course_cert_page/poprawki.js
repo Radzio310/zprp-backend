@@ -28,7 +28,7 @@ export function fixPanel(ed) {
   const ask = async () => {
     if (S.busy) return; const my = ++S.run; S.busy = true; ed.refresh();
     try {
-      const r = await api("/improve", { method: "POST", json: await request(ed, base, S.wish) }); if (my !== S.run) return;
+      const r = await api("/improve", { method: "POST", again: true, json: await request(ed, base, S.wish) }); if (my !== S.run) return;
       S.ai = r.variants.map((v, i) => ({ ...v, id: `ai${my}-${i}` })); S.busy = false; if (ed.tab !== "fix") { if (ed.scene) toast("AI ułożyło nowe propozycje.", { label: "Zobacz", run: () => ed.open("fix") }); return; }
       ed.refresh(); requestAnimationFrame(() => document.querySelector(".fix .ai")?.scrollIntoView({ block: "center", behavior: "smooth" })); const first = S.ai[0]; if (first && !S.on && same(ed.scene, S.base)) pick(first.id, apply(base, first.moves, m));
     } catch (e) { if (my !== S.run) return; S.busy = false; toast(e.message); if (ed.tab === "fix") ed.refresh(); }

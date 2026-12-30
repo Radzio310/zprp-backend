@@ -52,7 +52,7 @@ async function finish(me) {
   await new Promise((r) => { me.rec.addEventListener("stop", r, { once: true }); try { me.rec.stop(); } catch { r(); } }); hush(me); if (me.phase === "gone") return;
   // Cisza nie leci na serwer: rozpoznawanie mowy zmyśla na niej całe zdania.
   if (me.an && me.peak < 0.02) { away(me); toast("Nic nie usłyszałem. Mów trochę bliżej telefonu."); return; }
-  let text = ""; try { text = (await api("/speech", { method: "POST", body: new Blob(me.parts, { type: me.rec.mimeType || "audio/webm" }) })).text; } catch (e) { if (me.phase !== "gone") { away(me); toast(e.message); } return; }
+  let text = ""; try { text = (await api("/speech", { method: "POST", again: true, body: new Blob(me.parts, { type: me.rec.mimeType || "audio/webm" }) })).text; } catch (e) { if (me.phase !== "gone") { away(me); toast(e.message); } return; }
   if (me.phase === "gone") return; const { el, onText } = me; away(me); if (!text) { toast("Nic nie usłyszałem. Spróbuj jeszcze raz."); return; } write(el, text, onText);
 }
 /** Słowa wchodzą po kolei tam, gdzie kończy się dotychczasowy tekst. */

@@ -280,6 +280,37 @@ def test_layout_model_call(monkeypatch):
         asyncio.run(Y.suggest(Y.clean_request(_layout_body()), client=N(beta=N(messages=N(create=refuse)))))
 
 
+def test_layout_spare_model_over_http():
+    """Prawdziwe SDK, podstawiona sieć: kształt zapytania i przejście na zapasowy model."""
+    import asyncio
+    import json
+
+    import anthropic
+    import httpx2 as httpx
+
+    from app import course_cert_layout as Y
+
+    asked = []
+
+    def answer(request):
+        body = json.loads(request.content)
+        asked.append(body["model"])
+        assert body["fallbacks"] == "default" and body["output_config"]["effort"] == "low"
+        if len(asked) == 1:
+            return httpx.Response(404, json={"type": "error", "error": {"type": "not_found_error", "message": "model"}})
+        text = json.dumps({"variants": [{"name": "A", "why": "b", "moves": [{"id": "e1", "x": 5, "y": 5, "w": 90, "h": 9, "size": 40, "align": "center"}]}]})
+        return httpx.Response(200, json={
+            "id": "m", "type": "message", "role": "assistant", "model": body["model"], "stop_reason": "end_turn", "stop_sequence": None,
+            "content": [{"type": "text", "text": text}], "usage": {"input_tokens": 1, "output_tokens": 1}})
+
+    async def go():
+        async with anthropic.AsyncAnthropic(api_key="x", http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer))) as client:
+            return await Y.suggest(Y.clean_request(_layout_body()), client=client)
+
+    assert asyncio.run(go())[0]["moves"]["a1"]["size"] == 40
+    assert asked == [Y.MODEL, Y.SPARE]
+
+
 def test_speech_hallucinations_are_dropped():
     assert R.clean_speech("Napisy stworzone przez społeczność Amara.org") == ""
     assert R.clean_speech(" Dziękuję za oglądanie. ") == ""
