@@ -187,7 +187,7 @@ function left(W, H, o = {}) {
  * Pola wolne od grafiki, w ułamkach kartki: [lewa, góra, prawa, dół]. `signs` zawęża podpisy, `seal` przenosi pieczęć
  * na wstęgę w rogu (podpisy stają wtedy po lewej: obok siebie, a w pionie jeden pod drugim).
  */
-const ROOM = {
+export const ROOM = {
   linia: { l: [[0.14, 0.085, 0.86, 0.91], { signs: [0.1, 0.56], seal: [0.85, 0.82] }], p: [[0.1, 0.1, 0.9, 0.9], { signs: [0.1, 0.44], seal: [0.76, 0.86] }] },
   gilosz: { l: [[0.15, 0.165, 0.85, 0.845], { signs: [0.17, 0.83] }], p: [[0.18, 0.13, 0.82, 0.86], {}] },
   lot: { l: [[0.08, 0.09, 0, 0.93], {}], p: [[0.1, 0.09, 0, 0.88], { stack: true }] },
@@ -251,7 +251,7 @@ export const VOICES = [
 ];
 const ROLE = { "Tytuł": "t", "Imię i nazwisko": "n", "Kto otrzymuje": "b", "Dla kogo": "b", "Treść": "b", "Edycja i termin": "d" };
 /** Ile punktów daje ten sam optyczny rozmiar w każdym kroju. */
-const OPTIC = { cormorant: 1, playfair: 0.86, cinzel: 0.75, vibes: 1.1, allura: 1.16, fontastique: 0.9, montserrat: 0.72, geist: 0.76 };
+export const OPTIC = { cormorant: 1, playfair: 0.86, cinzel: 0.75, vibes: 1.1, allura: 1.16, fontastique: 0.9, montserrat: 0.72, geist: 0.76 };
 export function voiced(elements, voice, design) {
   const v = VOICES.find((x) => x.id === voice) || VOICES[0], own = v.t ? [] : (DESIGNS.find((d) => d.id === design) || DESIGNS[0]).build(297, 210);
   return elements.map((e) => {

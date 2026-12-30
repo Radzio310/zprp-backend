@@ -5,6 +5,8 @@ import { CASES } from "./odmiana.js";
 import { TLA, GRAFIKI, tlo, drawPattern, mix } from "./tla.js";
 import { ORNAMENTS } from "./rysuj.js";
 import { api } from "./api.js";
+import { voice } from "./glos.js";
+export { fixPanel } from "./poprawki.js";
 
 // Miniatury wzorów liczone raz na paletę i kształt.
 const thumbs = new Map(); const later = []; let working = false;
@@ -40,7 +42,7 @@ export function bgPanel(ed) {
   };
   return [
     P.ready && section("Namaluj tło", ed.jobs.size ? h("div", { class: "job" }, [...ed.jobs.values()].map((j) => h("div", null, h("span", null, j.progress > 0.9 ? "Ostatnie pociągnięcia…" : j.progress > 0.35 ? "Kładę światło i detale…" : "Szkicuję kompozycję…"), h("div", { class: "bar" }, h("i", { style: `width:${Math.round(j.progress * 100)}%` }))))) : null,
-      field("", draft.prompt, (v) => { draft.prompt = v; }, { area: true, rows: 3, ph: "Co ma być na tle? Np. zimowe góry o świcie i złota linia boiska", max: 600 }),
+      field("", draft.prompt, (v) => { draft.prompt = v; }, { area: true, rows: 3, ph: "Co ma być na tle? Np. zimowe góry o świcie i złota linia boiska", max: 600, id: "bg-wish", wrap: (el) => voice(el, "bg", (v) => { draft.prompt = v; }, "Opowiedz, co ma być na tle") }),
       h("div", { class: "chips" }, STYLES.map(([id, n]) => chip(n, draft.style === id, () => { draft.style = id; ed.refresh(); }))),
       h("div", { class: "lbl" }, "Gdzie zostawić miejsce na treść"), segmented(SPACES, draft.space, (v) => { draft.space = v; ed.refresh(); }),
       toggle("W barwach projektu", draft.colors, (v) => { draft.colors = v; }),
@@ -138,7 +140,7 @@ export function inspector(ed) {
   if (!many && e.type === "text") {
     const ta = h("textarea", { id: "ins-text", rows: 3, "aria-label": "Treść" }); ta.value = e.text; ta.addEventListener("input", () => set({ text: ta.value }, "text"));
     const ins = (t) => { const a = ta.selectionStart ?? ta.value.length, b = ta.selectionEnd ?? a; ta.setRangeText(t, a, b, "end"); set({ text: ta.value }); ta.focus(); };
-    out.push(section("Treść", ta, h("details", { class: "tok", open: ed.tokOpen, onToggle: (ev) => { ed.tokOpen = ev.target.open; } }, h("summary", null, "Wstaw pole"), h("div", { class: "chips" }, [...TOKENS, ...(sc.vars.own || []).filter((f) => f.key).map((f) => ({ t: `{${f.key}}`, name: f.key }))].map((t) => chip(t.name, false, () => ins(t.t))), h("small", { class: "note" }, "Własna odmiana przez płeć: {zdobył|zdobyła}")))));
+    out.push(section("Treść", voice(ta, `text-${e.id}`, (v) => ed.patch(e.id, { text: v }), "Podyktuj napis"), h("details", { class: "tok", open: ed.tokOpen, onToggle: (ev) => { ed.tokOpen = ev.target.open; } }, h("summary", null, "Wstaw pole"), h("div", { class: "chips" }, [...TOKENS, ...(sc.vars.own || []).filter((f) => f.key).map((f) => ({ t: `{${f.key}}`, name: f.key }))].map((t) => chip(t.name, false, () => ins(t.t))), h("small", { class: "note" }, "Własna odmiana przez płeć: {zdobył|zdobyła}")))));
   }
   if (sel.every((x) => x.type === "text")) {
     const f = font(e.font);

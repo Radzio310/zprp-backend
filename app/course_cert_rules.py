@@ -186,18 +186,51 @@ def image_request(model: str, prompt: str, shape: str, quality: str) -> Dict[str
     return {"model": model, "prompt": prompt, "size": SIZES[shape], "quality": quality, "n": 1}
 
 
+#: Popularne imiona: rozstrzygają kolejność, gdy zapis nie wyróżnia nazwiska wersalikami.
+FIRST_NAMES = frozenset("""
+adam adrian aleksander aleksy alan albert alfred amadeusz andrzej antoni arkadiusz artur bartłomiej bartosz benedykt
+błażej bogdan bogumił bogusław borys bronisław bruno cezary cyprian cyryl czesław damian daniel dariusz dawid denis
+dominik edmund edward emil eryk eugeniusz fabian feliks filip franciszek fryderyk gabriel grzegorz gustaw henryk hubert
+ignacy igor ireneusz iwo jacek jakub jan janusz jarosław jerzy jeremi jędrzej joachim józef julian juliusz kacper kajetan
+kamil karol kazimierz konrad konstanty kornel krystian krzysztof ksawery leon leonard leszek lech lucjan ludwik łukasz
+maciej maksym maksymilian marceli marcel marcin marek marian mariusz mateusz michał mieczysław mikołaj miłosz mirosław
+nataniel nikodem norbert olaf olgierd oliwier oskar patryk paweł piotr przemysław radosław rafał remigiusz robert roman
+rudolf ryszard sebastian seweryn sławomir stanisław stefan szymon sylwester tadeusz teodor tobiasz tomasz tymon tymoteusz
+wacław waldemar walenty wiesław wiktor wincenty wit witold władysław włodzimierz wojciech zbigniew zdzisław zenon zygmunt
+ada adrianna agata agnieszka alicja aleksandra amelia anastazja aneta angelika aniela anita anna antonina barbara beata
+blanka bogna bogumiła bożena celina cecylia dagmara danuta daria diana dominika dorota edyta eliza elżbieta emilia emma
+ewa ewelina gabriela grażyna halina hanna helena honorata iga ilona inga irena iwona iza izabela jadwiga jagoda janina
+joanna jolanta judyta julia julianna justyna kaja kalina kamila karina karolina katarzyna kinga klaudia klara kornelia
+krystyna laura lena lidia liliana liwia lucyna łucja magda magdalena maja malwina małgorzata maria marianna marika
+marlena marta martyna martina matylda michalina milena monika nadia natalia natasza nela nicole nikola nina oktawia ola
+olga oliwia otylia patrycja paula paulina pola renata róża roksana rozalia sandra sara sonia stanisława stefania sylwia
+teresa urszula wanda weronika wiesława wiktoria wioletta zofia zuzanna żaneta
+""".split())
+
+
 def split_name(full_name: Any) -> Tuple[str, str]:
-    """„KOWALSKI-NOWAK Jan Piotr" -> („Jan Piotr", „Kowalski-Nowak"). Wersaliki = nazwisko."""
+    """„KOWALSKI-NOWAK Jan Piotr" -> („Jan Piotr", „Kowalski-Nowak"). Wersaliki = nazwisko, bez nich rozstrzyga imię."""
     words = " ".join(str(full_name or "").split()).split(" ")
     words = [w for w in words if w]
     if not words:
         return "", ""
     upper = [w for w in words if len(w) > 1 and w == w.upper()]
     if not upper or len(upper) == len(words):
-        upper = [words[0]]
+        # „Adam Gawor": pierwsze słowo jest imieniem, a ostatnie nie. Inaczej nazwisko stoi z przodu.
+        ahead = words[0].lower() in FIRST_NAMES and words[-1].lower() not in FIRST_NAMES
+        upper = [words[-1] if ahead else words[0]]
     first = [w for w in words if w not in upper]
 
     def nice(word: str) -> str:
         return "-".join(p[:1].upper() + p[1:].lower() for p in word.split("-"))
 
     return " ".join(nice(w) for w in first), " ".join(nice(w) for w in upper)
+
+
+#: To Whisper wymyśla na ciszy i szumie.
+_GHOSTS = re.compile(r"amara\.org|^(napisy|dziękuję za (oglądanie|uwagę)|dzięki za oglądanie|zapraszam do subskrybowania)", re.I)
+
+
+def clean_speech(text: Any) -> str:
+    out = " ".join(str(text or "").split())[:1200]
+    return "" if _GHOSTS.search(out) else out

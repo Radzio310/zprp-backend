@@ -6,16 +6,18 @@ import { drawScene, ready, whenImageLoads, image } from "./rysuj.js";
 import { png, pdf, deliver, native, post, safeName, pixels } from "./plik.js";
 import { stage } from "./stol.js";
 import * as Panels from "./panele.js";
+import { between } from "./ulepsz.js";
+import { allowVoice, stopVoice } from "./glos.js";
 
 const app = document.getElementById("app"), phone = () => matchMedia("(max-width:820px)").matches;
-const TABS = [["look", "Wygląd", "look", Panels.lookPanel], ["bg", "Tło", "bg", Panels.bgPanel], ["add", "Dodaj", "plus", Panels.addPanel], ["content", "Treść", "form", Panels.contentPanel], ["people", "Osoby", "people", Panels.peoplePanel], ["layers", "Warstwy", "layers", Panels.layersPanel]];
+const TABS = [["fix", "Ulepsz", "spark", Panels.fixPanel], ["look", "Wygląd", "look", Panels.lookPanel], ["bg", "Tło", "bg", Panels.bgPanel], ["add", "Dodaj", "plus", Panels.addPanel], ["content", "Treść", "form", Panels.contentPanel], ["people", "Osoby", "people", Panels.peoplePanel], ["layers", "Warstwy", "layers", Panels.layersPanel]];
 let boot = null;
 
 // ── start ──────────────────────────────────────────────────────────────────
 async function start() {
   if (!hasToken()) return dead("Ten adres jest niepełny", "Otwórz edytor z aplikacji BAZA albo skopiuj cały link.");
   try { boot = await api("/boot"); } catch (e) { return dead(e.status === 401 ? "Link już nie działa" : "Nie udało się otworzyć edytora", e.message, e.status !== 401); }
-  boot.palette = districtPalette(boot.province.colors);
+  allowVoice(boot.speech); boot.palette = districtPalette(boot.province.colors);
   document.documentElement.style.setProperty("--c1", boot.province.colors[0]); document.documentElement.style.setProperty("--c2", boot.province.colors[1]);
   if (boot.project_id && boot.projects.some((p) => p.id === boot.project_id)) await openProject(boot.project_id); else home();
   // Aplikacja zdejmuje swoją zasłonę dopiero z gotowego ekranu: kroje i herb już są.
@@ -84,6 +86,7 @@ function saveTemplate(id, name, done) { dialog("Zapisz jako szablon", (d) => { l
 async function openProject(id, el) { const p = await run(() => api(`/projects/${id}`)); if (p) await enter(p, el); else if (!el) home(); }
 
 // ── edytor ─────────────────────────────────────────────────────────────────
+let flight = null; const glide = (from) => { if (from && from.format === ed.scene.format && !matchMedia("(prefers-reduced-motion:reduce)").matches) flight = { from, to: ed.scene, at: performance.now() }; table.redraw(); };
 const undo = [], redo = []; let lastKey = "", lastAt = 0, before = null;
 const draftKey = (id) => `cert-draft:${id}`;
 const ed = {
@@ -91,6 +94,10 @@ const ed = {
   env() { const list = roster(ed.scene, boot.people), who = list.find((p) => p.id === ed.person) || list[0] || boot.people.find((p) => p.id === ed.person); return envFor(ed.scene, who); },
   selected: () => (ed.scene ? ed.scene.elements.filter((e) => ed.sel.has(e.id)) : []),
   select(ids) { ed.sel = new Set(ids); paintInspector(); if (ed.tab === "layers") paintPanel(); table.redraw(); },
+  /** Zmiana układu w locie: elementy jadą na nowe miejsca, a w projekcie od razu jest wynik. */
+  fly(next) { const from = ed.view(); ed.sel = new Set(); ed.commit(next); glide(from); paintInspector(); },
+  view() { if (!flight) return ed.scene; const t = (performance.now() - flight.at) / 560; if (flight.to !== ed.scene || t >= 1) { flight = null; return ed.scene; } requestAnimationFrame(() => table.redraw()); return between(flight.from, ed.scene, Math.max(0, t)); },
+  sceneThumb: (c, sc) => paintThumb(c, sc, 260), sampleEnv: () => envFor(ed.scene, { first: "Anna", last: "Kowalska", nr: "1", over: {} }),
   /** Jedyna droga zmiany sceny. `key` skleja kolejne drobne zmiany w jeden krok cofania. */
   commit(next, key = "") {
     const now = Date.now(); if (!(key && key === lastKey && (key === "drag" || now - lastAt < 900))) { undo.push(ed.scene); if (undo.length > 120) undo.shift(); if (key === "drag") before = ed.scene; } redo.length = 0; lastKey = key; lastAt = now; ed.scene = next; changed();
@@ -126,7 +133,7 @@ const ed = {
   save: () => save(),
 };
 const table = stage(ed); whenImageLoads(() => table.redraw());
-function step(from, to) { if (!from.length) return; to.push(ed.scene); ed.scene = from.pop(); lastKey = ""; ed.sel = new Set([...ed.sel].filter((i) => ed.scene.elements.some((e) => e.id === i))); changed(true); table.layout(); ed.refresh(); }
+function step(from, to) { if (!from.length) return; to.push(ed.scene); const was = ed.view(); ed.scene = from.pop(); glide(was); lastKey = ""; ed.sel = new Set([...ed.sel].filter((i) => ed.scene.elements.some((e) => e.id === i))); changed(true); table.layout(); ed.refresh(); }
 function changed(skip) { table.redraw(); marks(); setSave("edit"); try { localStorage.setItem(draftKey(ed.project.id), JSON.stringify({ rev: ed.project.rev, scene: ed.scene })); } catch { /* pamięć przeglądarki pełna */ } if (!skip && ed.tab === "layers" && !table.busy()) lazyPanel(); lazySave(); }
 const lazyPanel = debounce(() => ed.tab === "layers" && paintPanel(), 250);
 function marks() { const u = document.getElementById("undo"), r = document.getElementById("redo"); if (u) u.disabled = !undo.length; if (r) r.disabled = !redo.length; paintPerson(); }
@@ -213,7 +220,7 @@ function exportBox() {
 
 // ── klawiatura i przycisk wstecz ───────────────────────────────────────────
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { if (closeTop()) return; if (ed.scene) { if (ed.sel.size) ed.select([]); document.activeElement?.blur?.(); } return; } if (!ed.scene || document.querySelector(".veil:not(.bye)")) return;
+  if (e.key === "Escape") { if (closeTop() || stopVoice()) return; if (ed.scene) { if (ed.sel.size) ed.select([]); document.activeElement?.blur?.(); } return; } if (!ed.scene || document.querySelector(".veil:not(.bye)")) return;
   const typing = /^(INPUT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== "range" && e.target.type !== "color", mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
   if (mod && k === "s") { e.preventDefault(); save(); return; } if (typing) return;
   if (mod && k === "z") { e.preventDefault(); if (e.shiftKey) step(redo, undo); else step(undo, redo); } else if (mod && k === "y") { e.preventDefault(); step(redo, undo); }
@@ -224,6 +231,6 @@ window.addEventListener("keydown", (e) => {
 });
 let wide = phone(); window.addEventListener("resize", () => { if (phone() !== wide && ed.scene) { wide = phone(); setTab(wide ? "" : "look"); } });
 /** Wstecz z aplikacji: zamyka to, co na wierzchu; na liście oddaje sterowanie aplikacji. */
-window.__certBack = () => { if (closeTop()) return; if (ed.scene && ed.project) { if (phone() && ed.tab) setTab(""); else if (ed.sel.size) ed.select([]); else leave(); } else post({ type: "close" }); };
+window.__certBack = () => { if (closeTop() || stopVoice()) return; if (ed.scene && ed.project) { if (phone() && ed.tab) setTab(""); else if (ed.sel.size) ed.select([]); else leave(); } else post({ type: "close" }); };
 start();
 

@@ -125,7 +125,7 @@ function drawText(ctx, scene, e, env, s) {
   ctx.textBaseline = "alphabetic"; ctx.textAlign = "left";
   if (e.shadow) { ctx.shadowColor = isDark(scene) ? "rgba(0,0,0,.5)" : "rgba(60,36,6,.3)"; ctx.shadowBlur = L.px * 0.06; ctx.shadowOffsetY = L.px * 0.03; }
   L.lines.forEach((line, i) => {
-    const lw = width(ctx, line, L.ls), lx = e.align === "left" ? x : e.align === "right" ? x + w - lw : x + (w - lw) / 2, by = y + i * L.lh + (L.lh - asc - desc) / 2 + asc;
+    const lw = width(ctx, line, L.ls), lx = e.align === "left" ? x : e.align === "right" ? x + w - lw : x + (w - lw) * (typeof e.align === "number" ? e.align : 0.5), by = y + i * L.lh + (L.lh - asc - desc) / 2 + asc;
     ctx.fillStyle = e.foil ? foil(ctx, lx, by - L.px * 0.75, lw, L.px, c, -0.35, isDark(scene) ? 1 : 0.3) : c; put(ctx, line, lx, by, L.ls);
   });
   return L.h / s;
@@ -235,5 +235,17 @@ export function drawElements(ctx, scene, env, s) {
     ctx.restore();
   }
   return heights;
+}
+/** Miara napisów w mm bez rysowania na stole; wyniki pamiętane, bo „Ulepsz" pyta o te same po wiele razy. */
+export function measurer(env) {
+  const ctx = document.createElement("canvas").getContext("2d"), memo = new Map(), s = 4;
+  return (e) => { const key = `${e.id}|${e.size}|${e.w}`, hit = memo.get(key); if (hit) return hit; const L = layoutText(ctx, e, fill(e.text, env.vars, env.who, env.preview).text, s), r = { h: L.h / s, lines: L.lines.length, w: Math.max(...L.lines.map((l) => width(ctx, l, L.ls))) / s }; memo.set(key, r); return r; };
+}
+/** Jak niespokojne jest tło w prostokącie (ułamki kartki): 0 = gładko, 1 = gęsty rysunek. */
+export function quiet(scene, env) {
+  try {
+    const W = 96, H = Math.round((W * scene.h) / scene.w), c = document.createElement("canvas"); c.width = W; c.height = H; const x = c.getContext("2d", { willReadFrequently: true }); background(x, scene, W, H, false); const d = x.getImageData(0, 0, W, H).data, L = new Float32Array(W * H); for (let i = 0; i < L.length; i++) L[i] = (0.21 * d[i * 4] + 0.72 * d[i * 4 + 1] + 0.07 * d[i * 4 + 2]) / 255;
+    return (x0, y0, x1, y1) => { const a = Math.max(1, Math.floor(x0 * W)), b = Math.min(W, Math.ceil(x1 * W)), t = Math.max(1, Math.floor(y0 * H)), z = Math.min(H, Math.ceil(y1 * H)); let edge = 0, n = 0, m = 0, q = 0; for (let j = t; j < z; j++) for (let i = a; i < b; i++) { const v = L[j * W + i]; edge += Math.abs(v - L[j * W + i - 1]) + Math.abs(v - L[(j - 1) * W + i]); m += v; q += v * v; n++; } m /= n; return Math.min(1, (edge / n) * 7 + Math.sqrt(Math.max(0, q / n - m * m)) * 1.6); };
+  } catch { return null; }
 }
 export function drawScene(ctx, scene, env, W, H, keep = true) { background(ctx, scene, W, H, keep); return drawElements(ctx, scene, env, W / scene.w); }

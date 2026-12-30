@@ -20,7 +20,7 @@ export function stage(ed) {
   /** Rysuje od razu: w przejściu między ekranami klatki przeglądarki stoją. */
   function flush() { layout(); draw(); }
   function draw() {
-    const sc = ed.scene; if (!sc || !root.isConnected) return;
+    const sc = ed.scene && ed.view(); if (!sc || !root.isConnected) return;
     const s = px(), dpr = Math.min(window.devicePixelRatio || 1, 2.5), cap = Math.min(1, 3400 / (Math.max(sc.w, sc.h) * s * dpr)), W = Math.max(1, Math.round(sc.w * s * dpr * cap)), Hh = Math.max(1, Math.round(sc.h * s * dpr * cap));
     if (canvas.width !== W || canvas.height !== Hh) { canvas.width = W; canvas.height = Hh; }
     pageEl.style.width = `${sc.w * s}px`; pageEl.style.height = `${sc.h * s}px`; pageEl.style.transform = `translate(-50%,-50%) translate(${view.x}px,${view.y}px)`;

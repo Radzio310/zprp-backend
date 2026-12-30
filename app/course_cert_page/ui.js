@@ -16,7 +16,7 @@ const P = {
   eye: "M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6zM12 14.5a2.5 2.5 0 100-5 2.5 2.5 0 000 5z", off: "M4 4l16 16M9.5 6.4A9 9 0 0112 6c5.500 0 9 6 9 6a16 16 0 01-2.700 3.300M6.300 8.200A16 16 0 003 12s3.500 6 9 6c1.300 0 2.500-.3 3.600-.8", up: "M12 19V6M6 11l6-6 6 6", down: "M12 5v13M6 13l6 6 6-6",
   look: "M4 5h16v14H4zM4 10h16M10 10v9", bg: "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.500 9.500h.01", text: "M5 7V5h14v2M12 5v14M9 19h6", people: "M9 11a3 3 0 100-6 3 3 0 000 6zM3 19c.5-3.500 3-5 6-5s5.500 1.500 6 5M16 5.500a3 3 0 010 5.500M18 14.500c1.700.7 2.700 2.200 3 4.500", layers: "M12 4l9 5-9 5-9-5zM4 13.500l8 4.500 8-4.500", form: "M5 4h14v16H5zM8 9h8M8 13h8M8 17h4",
   save: "M12 4v11M7 11l5 5 5-5M5 20h14", brush: "M14 4l6 6-8 7-5-5zM7 12c-3 1-2 4-4 7 4 1 8 0 9-2", upload: "M12 16V5M7 10l5-5 5 5M5 19h14", check: "M5 12.500l4.500 4.500L19 7.500", warn: "M12 4l9 16H3zM12 10v4M12 17h.01", dice: "M5 5h14v14H5zM9 9h.01M15 9h.01M12 12h.01M9 15h.01M15 15h.01", fit: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
-  al: "M4 4v16M8 8h12M8 15h7", ac: "M12 4v16M6 8h12M8 15h8", ar: "M20 4v16M4 8h12M9 15h7", at: "M4 4h16M9 8v12M15 8v7", am: "M4 12h16M9 6v12M15 8v8", ab: "M4 20h16M9 4v12M15 9v7", tl: "M4 6h16M4 11h10M4 16h13", tc: "M4 6h16M7 11h10M5 16h14", tr: "M4 6h16M10 11h10M7 16h13", star: "M12 4l2.400 5 5.600.8-4 3.900 1 5.500-5-2.600-5 2.600 1-5.500-4-3.900 5.600-.8z", edit: "M5 19l1-4L16.500 4.500l3 3L9 18z",
+  al: "M4 4v16M8 8h12M8 15h7", ac: "M12 4v16M6 8h12M8 15h8", ar: "M20 4v16M4 8h12M9 15h7", at: "M4 4h16M9 8v12M15 8v7", am: "M4 12h16M9 6v12M15 8v8", ab: "M4 20h16M9 4v12M15 9v7", tl: "M4 6h16M4 11h10M4 16h13", tc: "M4 6h16M7 11h10M5 16h14", tr: "M4 6h16M10 11h10M7 16h13", mic: "M12 4a3 3 0 00-3 3v4.500a3 3 0 006 0V7a3 3 0 00-3-3zM6 11.500a6 6 0 0012 0M12 17.500V20.500", spark: "M11 4l1.700 4.800L17.500 10.500l-4.800 1.700L11 17l-1.700-4.800L4.500 10.500l4.800-1.700zM18.500 15l.8 2.200 2.200.8-2.200.8-.8 2.200-.8-2.200-2.200-.8 2.200-.8z", star: "M12 4l2.400 5 5.600.8-4 3.900 1 5.500-5-2.600-5 2.600 1-5.500-4-3.900 5.600-.8z", edit: "M5 19l1-4L16.500 4.500l3 3L9 18z",
 };
 export const icon = (name, size = 20) => { const t = document.createElement("template"); t.innerHTML = `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${name === "more" ? 3 : 1.8}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${P[name]}"/></svg>`; return t.content.firstChild; };
 
@@ -28,7 +28,7 @@ export const section = (title, ...kids) => h("section", { class: "sec" }, title 
 export function field(label, value, onInput, o = {}) {
   const el = o.area ? h("textarea", { rows: o.rows || 2, placeholder: o.ph }) : h("input", { type: o.type || "text", placeholder: o.ph, inputmode: o.mode, maxlength: o.max && String(o.max) });
   el.value = value ?? ""; el.addEventListener("input", () => onInput(el.value)); if (o.id) el.id = o.id; if (o.onDone) el.addEventListener("change", () => o.onDone(el.value));
-  return h("label", { class: "fld" }, label && h("span", null, label), el, o.hint && h("small", null, o.hint));
+  return h(o.wrap ? "div" : "label", { class: "fld" }, label && h("span", null, label), o.wrap ? o.wrap(el) : el, o.hint && h("small", null, o.hint));
 }
 /** Suwak z liczbą. `onChange(v, koniec)` */
 export function slider(label, value, min, max, step, onChange, fmt = (v) => String(Math.round(v * 100) / 100)) {

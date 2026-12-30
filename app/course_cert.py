@@ -18,6 +18,8 @@ Link jest OKRĘGOWY: widzi projekty, szablony i nazwiska osób na kursie w tym o
   POST /course-cert/assets?kind=           wgranie obrazu (surowe bajty w treści)
   DELETE /course-cert/assets/{id}
   POST /course-cert/paint, GET /course-cert/jobs/{id}
+  POST /course-cert/speech                 dyktowanie (surowe nagranie w treści, Whisper w Groq)
+  POST /course-cert/improve                propozycje rozstawienia elementów (Claude)
   GET|POST /course-cert/links, DELETE /course-cert/links/{id}
 """
 from __future__ import annotations
@@ -307,6 +309,8 @@ async def boot(actor: Actor = Depends(_actor)) -> Dict[str, Any]:
         "paint": {"limit": _daily_limit(), "used": await _paint_used(actor.province),
                   "ready": bool(os.getenv("OPENAI_API_KEY")),
                   "jobs": [r["id"] for r in running if _now() - _utc(r["created_at"]) < R.AI_STALE]},
+        "speech": bool(os.getenv("GROQ_API_KEY")),
+        "improve": bool(os.getenv("ANTHROPIC_API_KEY")),
     }
 
 
@@ -454,6 +458,60 @@ async def job_state(job_id: str, actor: Actor = Depends(_actor)) -> Dict[str, An
         asset = await database.fetch_one(select(A).where(A.c.id == row["asset_id"]))
         out["asset"] = _asset(asset) if asset else None
     return out
+
+
+# ── dyktowanie i układ ──────────────────────────────────────────────────────
+
+_calls: Dict[str, List[datetime]] = {}
+
+
+def _within(key: str, limit: int, window: timedelta) -> bool:
+    """Prosty licznik w pamięci: pilnuje rachunku, nie jest rozliczeniem."""
+    now = _now()
+    recent = [t for t in _calls.get(key, []) if now - t < window]
+    _calls[key] = recent
+    if len(recent) >= limit:
+        return False
+    recent.append(now)
+    return True
+
+
+@router.post("/course-cert/speech", summary="Dyktowanie: nagranie na tekst")
+async def speech(request: Request, actor: Actor = Depends(_actor)) -> Dict[str, Any]:
+    from app.mentor_speech import MAX_AUDIO_BYTES, _transcribe, speech_prompt
+
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > MAX_AUDIO_BYTES:
+            raise HTTPException(413, "Nagranie jest za długie. Podyktuj krócej.")
+    if len(raw) < 800:
+        raise HTTPException(400, "Nic nie usłyszałem. Spróbuj jeszcze raz.")
+    if not _within(f"speech:{actor.province}", 60, timedelta(minutes=10)):
+        raise HTTPException(429, "Za dużo nagrań naraz. Odczekaj chwilę.")
+    try:
+        text = await _transcribe(bytes(raw), request.headers.get("content-type"), "pl", speech_prompt([], 400))
+    except HTTPException as exc:
+        raise HTTPException(exc.status_code, "Rozpoznawanie mowy teraz nie działa. Wpisz tekst albo spróbuj za chwilę.") from exc
+    return {"text": R.clean_speech(text)}
+
+
+@router.post("/course-cert/improve", summary="Propozycje układu elementów")
+async def improve(body: Dict[str, Any], actor: Actor = Depends(_actor)) -> Dict[str, Any]:
+    from app import course_cert_layout as Y
+
+    if not os.getenv("ANTHROPIC_API_KEY"):
+        raise HTTPException(503, "Układanie przez AI jest wyłączone.")
+    try:
+        req = Y.clean_request(body)
+    except R.Invalid as exc:
+        raise _bad(exc)
+    if not _within(f"improve:{actor.province}", 40, timedelta(hours=24)):
+        raise HTTPException(429, "Na dziś koniec propozycji AI. Gotowe układy działają dalej.")
+    try:
+        return {"variants": await Y.suggest(req)}
+    except Y.LayoutError as exc:
+        raise HTTPException(502, str(exc)) from exc
 
 
 # ── linki ───────────────────────────────────────────────────────────────────

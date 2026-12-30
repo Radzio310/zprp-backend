@@ -49,6 +49,10 @@ def test_link_life():
     ("Jan KOWALSKI", ("Jan", "Kowalski")),
     ("Kowalski Jan", ("Jan", "Kowalski")),
     ("KOWALSKI JAN", ("Jan", "Kowalski")),
+    ("Adam Gawor", ("Adam", "Gawor")),
+    ("ADAM GAWOR", ("Adam", "Gawor")),
+    ("Anna Maria Kowalska", ("Anna Maria", "Kowalska")),
+    ("Marek Adam", ("Adam", "Marek")),
     ("", ("", "")),
 ])
 def test_split_name(raw, expected):
@@ -222,3 +226,59 @@ async def test_page_served():
         assert (await client.get("/certyfikat/herb/slaskie.png")).status_code == 200
         assert (await client.get("/certyfikat/a/..%2f..%2fdb.py")).status_code == 404
         assert (await client.get("/certyfikat/a/okregi/nie.png")).status_code == 404
+
+
+def _layout_body():
+    return {
+        "page": {"w": 297, "h": 210}, "image": "", "wish": " większe\n nazwisko ",
+        "elements": [{"id": "a1", "type": "text", "name": "Tytuł", "text": "Certyfikat", "x": 10, "y": 20, "w": 200, "h": 30, "size": 60, "align": "center"},
+                     {"id": "b2", "type": "sign", "name": "Podpis", "x": 10, "y": 150, "w": 60, "h": 26, "size": 9, "locked": True}],
+    }
+
+
+def test_layout_request_and_answer_are_cleaned():
+    from app import course_cert_layout as Y
+
+    req = Y.clean_request(_layout_body())
+    assert req["wish"] == "większe nazwisko" and [e["key"] for e in req["elements"]] == ["e1", "e2"]
+    assert '"a1"' not in Y.user_text(req)
+    out = Y.clean_answer({"variants": [
+        {"name": "Oddech", "why": "Więcej miejsca", "moves": [
+            {"id": "e1", "x": 1, "y": 9999, "w": 100, "h": 10, "size": 50, "align": "left"},
+            {"id": "e2", "x": 1, "y": 1, "w": 1, "h": 1, "size": 1, "align": "left"},
+            {"id": "nie ma", "x": 1, "y": 1, "w": 1, "h": 1, "size": 1, "align": "left"}]},
+        {"name": "Pusty", "why": "", "moves": []}]}, req)
+    assert len(out) == 1 and list(out[0]["moves"]) == ["a1"] and out[0]["moves"]["a1"]["y"] == 210
+    with pytest.raises(R.Invalid):
+        Y.clean_request({"page": {"w": 297, "h": 210}, "elements": []})
+
+
+def test_layout_model_call(monkeypatch):
+    import asyncio
+    import json
+    from types import SimpleNamespace as N
+
+    from app import course_cert_layout as Y
+
+    seen = {}
+
+    async def create(**kw):
+        seen.update(kw)
+        answer = {"variants": [{"name": "A", "why": "b", "moves": [{"id": "e1", "x": 5, "y": 5, "w": 90, "h": 9, "size": 40, "align": "center"}]}]}
+        return N(stop_reason="end_turn", content=[N(type="thinking", thinking=""), N(type="text", text=json.dumps(answer))])
+
+    client = N(beta=N(messages=N(create=create)))
+    out = asyncio.run(Y.suggest(Y.clean_request(_layout_body()), client=client))
+    assert out[0]["moves"]["a1"]["size"] == 40 and seen["output_config"]["format"]["type"] == "json_schema"
+
+    async def refuse(**kw):
+        return N(stop_reason="refusal", content=[])
+
+    with pytest.raises(Y.LayoutError):
+        asyncio.run(Y.suggest(Y.clean_request(_layout_body()), client=N(beta=N(messages=N(create=refuse)))))
+
+
+def test_speech_hallucinations_are_dropped():
+    assert R.clean_speech("Napisy stworzone przez społeczność Amara.org") == ""
+    assert R.clean_speech(" Dziękuję za oglądanie. ") == ""
+    assert R.clean_speech("zimowe góry  o świcie") == "zimowe góry o świcie"
