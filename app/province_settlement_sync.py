@@ -31,7 +31,7 @@ from urllib.parse import urlencode
 
 from bs4 import BeautifulSoup
 from httpx import AsyncClient
-from sqlalchemy import and_, delete, insert, select, tuple_, update
+from sqlalchemy import and_, case, delete, func, insert, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app import settlement_origin as O
@@ -912,13 +912,18 @@ async def _store_locked(province, batch, seen, now, scope, current, started_at, 
 
 async def _own_prefixes(province: str) -> set[str]:
     """Przedrostki numerow NASZEGO okregu - z jego terminarza (`settlement_origin`)."""
+    # Baza wyjmuje sam numer: cale `state_json` tysiecy meczow blokowalo petle na kilka sekund.
+    state = province_matches.c.state_json
     rows = await database.fetch_all(
-        select(province_matches.c.match_code, province_matches.c.state_json).where(
-            province_matches.c.province.in_(spellings(province))
-        )
+        select(
+            province_matches.c.match_code,
+            func.jsonb_extract_path_text(state, "RozgrywkiCode").label("code"),
+            # Stan zapisany kiedys jako napis z JSON-em w srodku rozkladamy po staremu.
+            case((func.jsonb_typeof(state) == "string", state.op("#>>")(text("'{}'::text[]")))).label("raw"),
+        ).where(province_matches.c.province.in_(spellings(province)))
     )
-    codes = [_s(_state(row["state_json"]).get("RozgrywkiCode") or row["match_code"]) for row in rows]
-    return O.own_prefixes(codes)
+    codes = [_s(row["code"] or _state(row["raw"]).get("RozgrywkiCode") or row["match_code"]) for row in rows]
+    return await asyncio.to_thread(O.own_prefixes, codes)
 
 
 async def _claim_once(name: str) -> bool:
@@ -1005,7 +1010,9 @@ async def fix_history(province: str, *, own: Optional[set[str]] = None) -> dict:
     )
     now = _now()
     moved = dropped = 0
-    for row in rows:
+    for i, row in enumerate(rows):
+        if i % 100 == 99:
+            await asyncio.sleep(0)  # tysiace wierszy: nie trzymamy petli
         verdict = O.history_fix(
             match_key=row["match_key"],
             match_code=row["match_code"],

@@ -113,6 +113,11 @@ def _watchdog() -> None:
             ep["app"][_app_frames_of_main()] += 1
 
 
+def _top(counter: collections.Counter, default: Any) -> Any:
+    best = counter.copy().most_common(1)
+    return best[0][0] if best else default
+
+
 async def _ticker() -> None:
     last = time.monotonic()
     while True:
@@ -128,15 +133,17 @@ async def _ticker() -> None:
         if lag_ms >= WARN_MS:
             top_stack: tuple[str, ...] = ()
             task = "?"
+            # Kopie: strażnik (inny wątek) mógł dopisać stos, a zadania jeszcze nie. Wyjątek zabijał
+            # monitor na dobre: `busy()` mówiło „zajęty", a strażnik próbkował stos bez końca.
             if ep and ep["stacks"]:
-                top_stack = ep["stacks"].most_common(1)[0][0]
-                task = ep["tasks"].most_common(1)[0][0]
+                top_stack = _top(ep["stacks"], ())
+                task = _top(ep["tasks"], "?")
             spike = {
                 "at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + "Z",
                 "lag_ms": round(lag_ms),
                 "task": task,
                 "stack": list(top_stack),
-                "app": list(ep["app"].most_common(1)[0][0]) if ep and ep.get("app") else [],
+                "app": list(_top(ep["app"], ())) if ep else [],
                 "inflight": ep.get("inflight", []) if ep else [],
             }
             _spikes.append(spike)

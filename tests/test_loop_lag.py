@@ -63,3 +63,11 @@ def test_route_times_use_route_template_only():
     assert names["GET /p/items/{item_id}"]["count"] == 3
     assert "GET (bez trasy)" in names and rep["inflight"] == 0
     assert not any("secret" in r["route"] or "123" in r["route"] for r in rep["top_by_total"])
+
+
+def test_top_survives_half_written_episode():
+    """Strażnik zdążył zapisać stos, ale jeszcze nie zadanie: monitor nie może się wywrócić."""
+    import collections
+
+    assert loop_lag._top(collections.Counter(), "?") == "?"
+    assert loop_lag._top(collections.Counter({"a": 2, "b": 1}), "?") == "a"
