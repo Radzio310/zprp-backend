@@ -175,7 +175,8 @@ async def test_link_opens_only_its_province_and_can_be_revoked(api):
 
 @requires_db
 async def test_upload(api):
-    good = await api.post("/course-cert/assets", params={**Q, "kind": "signature"}, content=_png(mode="RGBA"))
+    good = await api.post("/course-cert/assets", params={**Q, "kind": "signature", "name": " Jan  Testowy "}, content=_png(mode="RGBA"))
+    assert good.json()["prompt"] == "Jan Testowy"
     assert good.json()["url"].endswith(".png") and good.json()["width"] == 400
     assert R._OWN_IMAGE.match(good.json()["url"])
     assert (await api.post("/course-cert/assets", params=Q, content=b"nie obraz")).status_code == 400
@@ -244,13 +245,17 @@ def test_layout_request_and_answer_are_cleaned():
     req = Y.clean_request(_layout_body())
     assert req["wish"] == "większe nazwisko" and [e["key"] for e in req["elements"]] == ["e1", "e2"]
     assert '"a1"' not in Y.user_text(req)
-    out = Y.clean_answer({"variants": [
-        {"name": "Oddech", "why": "Więcej miejsca", "moves": [
-            {"id": "e1", "x": 1, "y": 9999, "w": 100, "h": 10, "size": 50, "align": "left"},
-            {"id": "e2", "x": 1, "y": 1, "w": 1, "h": 1, "size": 1, "align": "left"},
-            {"id": "nie ma", "x": 1, "y": 1, "w": 1, "h": 1, "size": 1, "align": "left"}]},
-        {"name": "Pusty", "why": "", "moves": []}]}, req)
-    assert len(out) == 1 and list(out[0]["moves"]) == ["a1"] and out[0]["moves"]["a1"]["y"] == 210
+    out = Y.clean_answer({"name": "Oddech", "why": "Więcej miejsca", "moves": [
+        {"id": "e1", "x": 1, "y": 9999, "w": 100, "h": 10, "size": 50, "align": "left", "turn": "none"},
+        {"id": "e2", "x": 1, "y": 1, "w": 1, "h": 1, "size": 1, "align": "left", "turn": "up"},
+        {"id": "nie ma", "x": 1, "y": 1, "w": 1, "h": 1, "size": 1, "align": "left", "turn": "none"}]}, req)
+    assert list(out["moves"]) == ["a1"] and out["moves"]["a1"]["y"] == 210 and "rot" not in out["moves"]["a1"]
+    assert Y.clean_answer({"name": "Pusty", "why": "", "moves": []}, req) == {} == Y.clean_answer(None, req)
+    up = Y.clean_answer({"moves": [{"id": "e1", "x": -80, "y": 90, "w": 999, "size": 90, "align": "left", "turn": "up"}]}, req)["moves"]["a1"]
+    assert up["rot"] == -90 and up["x"] == -80 and up["w"] == 210
+    busy = Y.clean_request({**_layout_body(), "busy": ["012345", "zły wiersz", 7], "round": 1})
+    assert busy["busy"] == ["012345"] and "012345" in Y.user_text(busy)
+    assert not set(Y.directions(0)) & set(Y.directions(1)) and Y.directions(2) == Y.directions(0)
     with pytest.raises(R.Invalid):
         Y.clean_request({"page": {"w": 297, "h": 210}, "elements": []})
 
@@ -262,15 +267,20 @@ def test_layout_model_call(monkeypatch):
 
     from app import course_cert_layout as Y
 
-    seen = {}
+    seen, asked = {}, []
 
     async def create(**kw):
         seen.update(kw)
-        answer = {"variants": [{"name": "A", "why": "b", "moves": [{"id": "e1", "x": 5, "y": 5, "w": 90, "h": 9, "size": 40, "align": "center"}]}]}
+        answer = {"name": "A", "why": "b", "moves": [{"id": "e1", "x": 5, "y": 5, "w": 90, "h": 9, "size": 40, "align": "center", "turn": "none"}]}
+        asked.append(kw["messages"][0]["content"][-1]["text"])
+        if len(asked) == 2:
+            return N(stop_reason="refusal", content=[])
         return N(stop_reason="end_turn", content=[N(type="thinking", thinking=""), N(type="text", text=json.dumps(answer))])
 
     client = N(beta=N(messages=N(create=create)))
     out = asyncio.run(Y.suggest(Y.clean_request(_layout_body()), client=client))
+    # Trzy kierunki naraz; odmowa jednego nie zabiera pozostałych.
+    assert len(out) == 2 and len(set(asked)) == 3
     assert out[0]["moves"]["a1"]["size"] == 40 and seen["output_config"]["format"]["type"] == "json_schema"
 
     async def refuse(**kw):
@@ -295,10 +305,10 @@ def test_layout_spare_model_over_http():
     def answer(request):
         body = json.loads(request.content)
         asked.append(body["model"])
-        assert body["fallbacks"] == "default" and body["output_config"]["effort"] == "low"
-        if len(asked) == 1:
+        assert body["fallbacks"] == "default" and body["output_config"]["effort"] == "medium"
+        if body["model"] == Y.MODEL:
             return httpx.Response(404, json={"type": "error", "error": {"type": "not_found_error", "message": "model"}})
-        text = json.dumps({"variants": [{"name": "A", "why": "b", "moves": [{"id": "e1", "x": 5, "y": 5, "w": 90, "h": 9, "size": 40, "align": "center"}]}]})
+        text = json.dumps({"name": "A", "why": "b", "moves": [{"id": "e1", "x": 5, "y": 5, "w": 90, "h": 9, "size": 40, "align": "center", "turn": "none"}]})
         return httpx.Response(200, json={
             "id": "m", "type": "message", "role": "assistant", "model": body["model"], "stop_reason": "end_turn", "stop_sequence": None,
             "content": [{"type": "text", "text": text}], "usage": {"input_tokens": 1, "output_tokens": 1}})
@@ -308,7 +318,7 @@ def test_layout_spare_model_over_http():
             return await Y.suggest(Y.clean_request(_layout_body()), client=client)
 
     assert asyncio.run(go())[0]["moves"]["a1"]["size"] == 40
-    assert asked == [Y.MODEL, Y.SPARE]
+    assert sorted(asked) == sorted([Y.MODEL, Y.SPARE] * 3)
 
 
 def test_speech_hallucinations_are_dropped():

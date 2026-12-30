@@ -295,18 +295,20 @@ async def _paint_used(province: str) -> int:
 async def boot(actor: Actor = Depends(_actor)) -> Dict[str, Any]:
     slug = province_slug(actor.province)
     colors = PROVINCE_COLORS.get(slug, ("#A8823A", "#2B2118"))
-    running = await database.fetch_all(
-        select(J).where(and_(J.c.province == actor.province, J.c.status == "painting")).order_by(J.c.created_at.desc()))
+    running, projects, people, assets, used = await asyncio.gather(
+        database.fetch_all(
+            select(J).where(and_(J.c.province == actor.province, J.c.status == "painting")).order_by(J.c.created_at.desc())),
+        _projects(actor.province), _people(actor.province), _assets(actor.province), _paint_used(actor.province))
     return {
         "province": {
             "key": actor.province, "name": display(actor.province) or actor.province, "colors": list(colors),
             "crest": f"/certyfikat/herb/{slug.lower()}.png",
         },
         "project_id": actor.project_id,
-        "projects": await _projects(actor.province),
-        "people": await _people(actor.province),
-        "assets": await _assets(actor.province),
-        "paint": {"limit": _daily_limit(), "used": await _paint_used(actor.province),
+        "projects": projects,
+        "people": people,
+        "assets": assets,
+        "paint": {"limit": _daily_limit(), "used": used,
                   "ready": bool(os.getenv("OPENAI_API_KEY")),
                   "jobs": [r["id"] for r in running if _now() - _utc(r["created_at"]) < R.AI_STALE]},
         "speech": bool(os.getenv("GROQ_API_KEY")),
@@ -352,7 +354,8 @@ def _store_image(raw: bytes, kind: str) -> Dict[str, Any]:
 
 
 @router.post("/course-cert/assets", summary="Wgraj obraz (tło, grafika, podpis)")
-async def upload_asset(request: Request, kind: str = Query("image"), actor: Actor = Depends(_actor)) -> Dict[str, Any]:
+async def upload_asset(request: Request, kind: str = Query("image"), name: str = Query(""),
+                       actor: Actor = Depends(_actor)) -> Dict[str, Any]:
     if int(request.headers.get("content-length") or 0) > R.MAX_UPLOAD_BYTES:
         raise HTTPException(413, "Plik ma ponad 15 MB.")
     raw = bytearray()
@@ -365,7 +368,9 @@ async def upload_asset(request: Request, kind: str = Query("image"), actor: Acto
         stored = await asyncio.to_thread(_store_image, bytes(raw), kind)
     except R.Invalid as exc:
         raise _bad(exc)
-    row = {**stored, "province": actor.province, "source": "upload", "prompt": None, "created_by": actor.who}
+    row = {**stored, "province": actor.province, "source": "upload",
+           # Podpis pamięta, czyj jest: można go położyć na kolejnym certyfikacie.
+           "prompt": (" ".join(name.split())[:120] or None) if kind == "signature" else None, "created_by": actor.who}
     await database.execute(insert(A).values(**row))
     return _asset(row)
 

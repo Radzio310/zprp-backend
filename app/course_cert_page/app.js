@@ -7,6 +7,7 @@ import { png, pdf, deliver, native, post, safeName, pixels } from "./plik.js";
 import { stage } from "./stol.js";
 import * as Panels from "./panele.js";
 import { between, reformat, heal } from "./ulepsz.js";
+import { signFor } from "./podpis.js";
 import { allowVoice, stopVoice } from "./glos.js";
 
 const app = document.getElementById("app"), phone = () => matchMedia("(max-width:820px)").matches;
@@ -122,6 +123,7 @@ const ed = {
   elementThumb(c, e) { const k = Math.min(130 / e.w, 74 / e.h), x = c.getContext("2d"), one = { ...ed.scene, elements: [{ ...e, x: (150 / k - e.w) / 2, y: (90 / k - e.h) / 2 }] }; import("./rysuj.js").then((m) => m.drawElements(x, one, ed.env(), k)); },
   setImageBg(a) { const it = image(a.url); it.ready.then(() => { let dark = false; try { const c = document.createElement("canvas"); c.width = c.height = 24; const x = c.getContext("2d"); x.drawImage(it.img, 0, 0, 24, 24); const d = x.getImageData(6, 6, 12, 12).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += 0.21 * d[i] + 0.72 * d[i + 1] + 0.07 * d[i + 2]; dark = s / (d.length / 4) < 105; } catch { /* zostaje jasne */ } ed.commit({ ...ed.scene, bg: { ...ed.scene.bg, type: "image", src: a.url, dark, zoom: 1, dx: 0, dy: 0, opacity: 1 } }); ed.refresh(); }); },
   upload(kind, replace) { const i = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp" }); i.addEventListener("change", async () => { const f = i.files[0]; if (!f) return; if (f.size > 15 * 1048576) return toast("Plik ma ponad 15 MB. Zmniejsz go i spróbuj ponownie."); toast("Wgrywam obraz…"); const a = await run(() => api(`/assets?kind=${kind}`, { method: "POST", body: f })); if (!a) return; boot.assets.unshift(a); if (kind === "background") ed.setImageBg(a); else if (replace) ed.patch(replace, { src: a.url }); else ed.addAsset(a); ed.refresh(); toast("Obraz jest na miejscu."); }); i.click(); },
+  sign: (id) => signFor(ed, id),
   watchJob(id) {
     if (ed.jobs.has(id)) return; ed.jobs.set(id, { progress: 0.03 }); if (ed.tab === "bg") paintPanel(true); let miss = 0;
     const tick = async () => { let j; try { j = await api(`/jobs/${id}`); miss = 0; } catch { if (++miss > 8) { ed.jobs.delete(id); return; } setTimeout(tick, 4000); return; }
@@ -176,7 +178,8 @@ function mount(p) {
   for (const id of boot.paint.jobs || []) ed.watchJob(id); boot.paint.jobs = [];
   if (pending && JSON.stringify(pending.scene) !== JSON.stringify(p.scene)) { if (pending.rev === p.rev) { undo.push(ed.scene); ed.scene = pending.scene; changed(); table.layout(); ed.refresh(); toast("Odzyskałem niezapisane zmiany.", { label: "Odrzuć", run: () => step(undo, redo) }); } else confirmBox("Są niezapisane zmiany", "Na tym urządzeniu została wersja, która nie dotarła na serwer, a projekt zmienił się od tego czasu. Zapisać ją jako kopię?", "Zapisz kopię", async () => { localStorage.removeItem(draftKey(p.id)); const c = await run(() => api("/projects", { method: "POST", json: { name: `${p.name} (odzyskane)`, scene: pending.scene } })); if (c) enter(c); }); }
 }
-async function leave() { if (document.getElementById("saved").dataset.s !== "ok") await save(); const id = ed.project.id, hit = boot.projects.find((p) => p.id === id); try { if (hit) hit.thumb = thumbData(); } catch { /* zostaje stara miniatura */ } clearToasts(); const y = homeY; await morph(null, () => { ed.project = null; ed.sel = new Set(); home(); window.scrollTo(0, y); }, () => document.querySelector(`.proj[data-id="${id}"] img`)); }
+async function leave() { if (!ed.project || ed.leaving) return; ed.leaving = true; try { await exit(); } finally { ed.leaving = false; } }
+async function exit() { if (document.getElementById("saved").dataset.s !== "ok") await save(); const id = ed.project.id, hit = boot.projects.find((p) => p.id === id); try { if (hit) hit.thumb = thumbData(); } catch { /* zostaje stara miniatura */ } clearToasts(); const y = homeY; await morph(null, () => { ed.project = null; ed.sel = new Set(); home(); window.scrollTo(0, y); }, () => document.querySelector(`.proj[data-id="${id}"] img`)); }
 function setTab(t) {
   ed.tab = t; const root = document.getElementById("ed"); if (!root) return; root.dataset.tab = t; root.querySelectorAll(".rail button").forEach((b) => { b.classList.toggle("on", b.dataset.t === t); b.setAttribute("aria-pressed", String(b.dataset.t === t)); });
   paintPanel(true); paintInspector(); requestAnimationFrame(() => table.layout());
@@ -189,7 +192,7 @@ function paintPanel(top) {
 const handle = (name) => h("header", { class: "p-h" }, h("h2", null, name), ibtn("close", "Zwiń panel", () => setTab(""), { class: "only-m round" }));
 function paintInspector() {
   const box = document.getElementById("ins"), q = document.getElementById("quick"); if (!box) return; const sel = ed.selected(); document.getElementById("ed").classList.toggle("has-sel", sel.length > 0);
-  if (phone()) { box.replaceChildren(); if (ed.tab === "ins") { if (!sel.length) setTab(""); else paintPanel(); } q.replaceChildren(...(sel.length && ed.tab !== "ins" ? [btn("Edytuj", () => ed.editText(), { ico: "edit", kind: "main" }), ibtn("copy", "Powiel", () => ed.duplicate()), ibtn("up", "Wyżej", () => ed.reorder(1)), ibtn("down", "Niżej", () => ed.reorder(-1)), ibtn("trash", "Usuń", () => ed.remove(), { class: "red" })] : [])); }
+  if (phone()) { box.replaceChildren(); if (ed.tab === "ins") { if (!sel.length) setTab(""); else paintPanel(); } q.replaceChildren(...[sel.length && ed.tab !== "ins" ? [sel.length === 1 && sel[0].type === "sign" ? [btn("Podpisz", () => ed.sign(sel[0].id), { ico: "edit", kind: "main" }), ibtn("form", "Edytuj", () => ed.editText())] : [btn("Edytuj", () => ed.editText(), { ico: "edit", kind: "main" })], ibtn("copy", "Powiel", () => ed.duplicate()), ibtn("up", "Wyżej", () => ed.reorder(1)), ibtn("down", "Niżej", () => ed.reorder(-1)), ibtn("trash", "Usuń", () => ed.remove(), { class: "red" })] : []].flat(3)); }
   else { q.replaceChildren(); swap(box, Panels.inspector(ed)); }
 }
 function paintPerson() {

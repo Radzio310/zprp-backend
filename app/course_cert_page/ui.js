@@ -52,6 +52,11 @@ export const clearToasts = () => document.getElementById("toasts").replaceChildr
 
 const stack = [];
 export const closeTop = () => { const d = stack[stack.length - 1]; if (d) d.close(); return Boolean(d); };
+/** Pełnoekranowa warstwa na stosie okien: gest wstecz zamyka ją jak okno. `guard` może zamknięcie wstrzymać. */
+export function layer(node, { guard, onClose } = {}) {
+  const me = { close() { if (me.dead || (guard && !guard())) return; me.dead = true; stack.splice(stack.indexOf(me), 1); node.classList.add("bye"); setTimeout(() => node.remove(), 220); if (onClose) onClose(); } };
+  clearToasts(); stack.push(me); document.getElementById("layer").append(node); return me;
+}
 /** Okno: na telefonie wyjeżdża z dołu, na komputerze stoi na środku. */
 export function dialog(title, build, { wide, onClose } = {}) {
   const prev = document.activeElement, body = h("div", { class: "dlg-b" }), box = h("div", { class: `dlg ${wide ? "wide" : ""}`, role: "dialog", "aria-modal": "true", "aria-label": title }, h("header", null, h("h2", null, title), ibtn("close", "Zamknij", () => api.close(), { class: "round" })), body), veil = h("div", { class: "veil", onPointerdown: (e) => { if (e.target === veil) api.close(); } }, box);

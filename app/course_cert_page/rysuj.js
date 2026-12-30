@@ -241,11 +241,29 @@ export function measurer(env) {
   const ctx = document.createElement("canvas").getContext("2d"), memo = new Map(), s = 4;
   return (e) => { const key = `${e.id}|${e.size}|${e.w}`, hit = memo.get(key); if (hit) return hit; const L = layoutText(ctx, e, fill(e.text, env.vars, env.who, env.preview).text, s), r = { h: L.h / s, lines: L.lines.length, w: Math.max(...L.lines.map((l) => width(ctx, l, L.ls))) / s }; memo.set(key, r); return r; };
 }
-/** Jak niespokojne jest tło w prostokącie (ułamki kartki): 0 = gładko, 1 = gęsty rysunek. */
+/** Obraz tła sceny gotowy do oglądania? Zanim się wczyta, układy widziałyby pustą kartkę. */
+export function backdrop(scene) {
+  const g = scene.bg.type === "pattern" && _t(scene.bg.id), src = g && g.img ? grafikaUrl(g, scene.w, scene.h, true) : scene.bg.type === "image" ? scene.bg.src : "", it = src ? image(src) : null; return { ok: !it || it.ok || it.failed, ready: it ? it.ready : Promise.resolve(true) };
+}
+/**
+ * Co robi tło w prostokącie (ułamki kartki). `noise` = gęstość rysunku 0..1, `lost` = jaka część pola zlewa się z atramentem.
+ * Sumy narastające, bo układy pytają o tysiące prostokątów.
+ */
 export function quiet(scene, env) {
   try {
-    const W = 96, H = Math.round((W * scene.h) / scene.w), c = document.createElement("canvas"); c.width = W; c.height = H; const x = c.getContext("2d", { willReadFrequently: true }); background(x, scene, W, H, false); const d = x.getImageData(0, 0, W, H).data, L = new Float32Array(W * H); for (let i = 0; i < L.length; i++) L[i] = (0.21 * d[i * 4] + 0.72 * d[i * 4 + 1] + 0.07 * d[i * 4 + 2]) / 255;
-    return (x0, y0, x1, y1) => { const a = Math.max(1, Math.floor(x0 * W)), b = Math.min(W, Math.ceil(x1 * W)), t = Math.max(1, Math.floor(y0 * H)), z = Math.min(H, Math.ceil(y1 * H)); let edge = 0, n = 0, m = 0, q = 0; for (let j = t; j < z; j++) for (let i = a; i < b; i++) { const v = L[j * W + i]; edge += Math.abs(v - L[j * W + i - 1]) + Math.abs(v - L[(j - 1) * W + i]); m += v; q += v * v; n++; } m /= n; return Math.min(1, (edge / n) * 7 + Math.sqrt(Math.max(0, q / n - m * m)) * 1.6); };
+    const W = 96, H = Math.round((W * scene.h) / scene.w), c = document.createElement("canvas"); c.width = W; c.height = H; const x = c.getContext("2d", { willReadFrequently: true }); background(x, scene, W, H, false);
+    const d = x.getImageData(0, 0, W, H).data, L = new Float32Array(W * H), R = new Float32Array(W * H); for (let i = 0; i < L.length; i++) { L[i] = (0.21 * d[i * 4] + 0.72 * d[i * 4 + 1] + 0.07 * d[i * 4 + 2]) / 255; R[i] = L[i] ** 2.2; }
+    return fieldOf(L, R, W, H, lum);
   } catch { return null; }
+}
+export function fieldOf(L, R, W, H, lum) {
+  const table = (f) => { const t = new Float64Array((W + 1) * (H + 1)); for (let j = 0; j < H; j++) { let row = 0; for (let i = 0; i < W; i++) { row += f(j * W + i, i, j); t[(j + 1) * (W + 1) + i + 1] = t[j * (W + 1) + i + 1] + row; } } return (a, b, p, q) => t[q * (W + 1) + p] - t[b * (W + 1) + p] - t[q * (W + 1) + a] + t[b * (W + 1) + a]; };
+  const edge = table((n, i, j) => (i ? Math.abs(L[n] - L[n - 1]) : 0) + (j ? Math.abs(L[n] - L[n - W]) : 0)), one = table((n) => L[n]), two = table((n) => L[n] * L[n]), inks = new Map();
+  const cut = (x0, y0, x1, y1) => { const a = Math.max(0, Math.min(W - 1, Math.floor(x0 * W))), b = Math.max(0, Math.min(H - 1, Math.floor(y0 * H))); return [a, b, Math.max(a + 1, Math.min(W, Math.ceil(x1 * W))), Math.max(b + 1, Math.min(H, Math.ceil(y1 * H)))]; };
+  const noise = (...r) => { const [a, b, p, q] = cut(...r), n = (p - a) * (q - b), m = one(a, b, p, q) / n; return Math.min(1, (edge(a, b, p, q) / n) * 7 + Math.sqrt(Math.max(0, two(a, b, p, q) / n - m * m)) * 1.6); };
+  const lost = (x0, y0, x1, y1, ink) => { if (!ink) return 0; let t = inks.get(ink); if (!t) { const k = lum(ink), con = (v) => (Math.max(v, k) + 0.05) / (Math.min(v, k) + 0.05), typical = con([...R].sort((a, b) => a - b)[R.length >> 1]), need = Math.min(2.6, typical * 0.72); t = table((n) => (con(R[n]) < need ? 1 : 0)); inks.set(ink, t); } const [a, b, p, q] = cut(x0, y0, x1, y1); return t(a, b, p, q) / ((p - a) * (q - b)); };
+  /** Mapa dla AI: cyfry 0-9 w równych polach. */
+  const map = (cols, rows) => Array.from({ length: rows }, (_, j) => Array.from({ length: cols }, (_, i) => Math.min(9, Math.round(noise(i / cols, j / rows, (i + 1) / cols, (j + 1) / rows) * 14))).join(""));
+  return Object.assign((...r) => noise(...r), { noise, lost, map });
 }
 export function drawScene(ctx, scene, env, W, H, keep = true) { background(ctx, scene, W, H, keep); return drawElements(ctx, scene, env, W / scene.w); }

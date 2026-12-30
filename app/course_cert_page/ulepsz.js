@@ -1,13 +1,13 @@
 /*
  * „Ulepsz”: ta sama treść, nowe rozstawienie i rozmiary. Bez DOM-u i sieci.
- * Układ to łatki { id: { x, y, w, h, size, align } }, więc nakłada się na bieżącą scenę i nie rusza treści, barw ani krojów.
+ * Układ to łatki { id: { x, y, w, h, size, align, rot } }, więc nakłada się na bieżącą scenę i nie rusza treści, barw ani krojów.
  * `measure(e)` oddaje zmierzony tekst { h, lines } w mm. Zablokowane, ukryte, obrócone i duże (ramki) elementy zostają.
  */
 import { DESIGNS, ROOM, OPTIC, format, laid } from "./scena.js";
 
 const r2 = (v) => Math.round(v * 100) / 100, clamp = (v, a, b) => Math.max(a, Math.min(b, v)), tallPage = (sc) => sc.h > sc.w * 1.05;
-const unit = (sc) => Math.min(sc.w / 297, sc.h / 210) * (tallPage(sc) ? 1.22 : 1);
-export const fixed = (e, sc) => Boolean(e.locked || e.hidden || e.rot || (["shape", "image"].includes(e.type) && e.w > sc.w * 0.55 && e.h > sc.h * 0.55));
+export const unit = (sc) => Math.min(sc.w / 297, sc.h / 210) * (tallPage(sc) ? 1.22 : 1);
+export const fixed = (e, sc) => Boolean(e.locked || e.hidden || (e.rot && !e.turn) || (["shape", "image"].includes(e.type) && e.w > sc.w * 0.55 && e.h > sc.h * 0.55));
 export const movable = (sc) => sc.elements.filter((e) => !fixed(e, sc));
 
 /** Wolne pole na treść. Gotowe grafiki znają swoje; na obcym tle wygrywa najspokojniejszy fragment (`noise(x0,y0,x1,y1)` 0..1). */
@@ -84,7 +84,7 @@ export function tidy(sc, measure, z) {
 }
 
 /** Wstęga albo ramka pod napisem jedzie razem z nim. */
-function wrapShapes(sc, out, measure) {
+export function wrapShapes(sc, out, measure) {
   const box = (e) => ({ x: e.x, y: e.y, r: e.x + e.w, b: e.y + (e.type === "text" ? measure(e).h : e.h) }), union = (l) => l.reduce((a, b) => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), r: Math.max(a.r, b.r), b: Math.max(a.b, b.b) }));
   for (const s of movable(sc)) {
     if (s.type !== "shape") continue; const inside = sc.elements.filter((e) => { if (e === s || !out[e.id] || e.type === "shape") return false; const b = box(e), cx = (b.x + b.r) / 2, cy = (b.y + b.b) / 2; return cx > s.x && cx < s.x + s.w && cy > s.y && cy < s.y + s.h; }); if (!inside.length) continue;
@@ -97,13 +97,17 @@ function wrapShapes(sc, out, measure) {
 export function apply(sc, patches, measure) {
   const m = Math.min(sc.w, sc.h) * 0.025, by = new Map(sc.elements.map((e) => [e.id, e])), els = sc.elements.map((e) => {
     const p = patches[e.id]; if (!p || fixed(e, sc)) return e; const n = { ...e }, num = (v) => Number.isFinite(v);
-    if (num(p.w)) n.w = clamp(p.w, 4, sc.w); if (num(p.size) && e.size) n.size = clamp(p.size, 5, Math.min(sc.w, sc.h) * 0.9);
+    const turn = Math.abs(p.rot || 0) === 90 ? p.rot : 0; if (turn) { n.rot = turn; n.turn = true; } else if (e.turn) { n.rot = 0; delete n.turn; }
+    if (num(p.w)) n.w = clamp(p.w, 4, turn ? sc.h - 2 * m : sc.w); if (num(p.size) && e.size) n.size = clamp(p.size, 5, Math.min(sc.w, sc.h) * 0.9);
     if (e.type === "image" || e.type === "seal") n.h = (n.w * e.h) / e.w; else if (e.type !== "text" && num(p.h)) n.h = clamp(p.h, 1, sc.h);
     if (e.radius && e.w) n.radius = (e.radius * n.w) / e.w; if (["left", "center", "right", ""].includes(p.align) && (e.type === "text" || e.type === "sign")) n.align = e.type === "text" ? p.align || "center" : p.align === "left" ? "left" : "";
-    if (e.type === "text") n.h = measure(n).h; const hh = n.h; n.x = clamp(num(p.x) ? p.x : e.x, Math.min(m, (sc.w - n.w) / 2), Math.max(sc.w - m - n.w, (sc.w - n.w) / 2)); n.y = clamp(num(p.y) ? p.y : e.y, m, Math.max(m, sc.h - m - hh)); return n;
+    if (e.type === "text") n.h = measure(n).h; const hh = n.h;
+    // Napis pionowy: na kartce ma się zmieścić to, co widać po obrocie.
+    if (turn) { const cx = clamp((num(p.x) ? p.x : e.x) + n.w / 2, m + hh / 2, sc.w - m - hh / 2), cy = clamp((num(p.y) ? p.y : e.y) + hh / 2, m + n.w / 2, sc.h - m - n.w / 2); n.x = cx - n.w / 2; n.y = cy - hh / 2; return n; }
+    n.x = clamp(num(p.x) ? p.x : e.x, Math.min(m, (sc.w - n.w) / 2), Math.max(sc.w - m - n.w, (sc.w - n.w) / 2)); n.y = clamp(num(p.y) ? p.y : e.y, m, Math.max(m, sc.h - m - hh)); return n;
   });
   // Kolizje, których wcześniej nie było: niższy element zjeżdża, a gdy brakuje kartki, cała kolumna się ściska.
-  const solid = els.filter((e) => patches[e.id] && !fixed(by.get(e.id), sc) && e.type !== "shape" && e.type !== "seal"), H = (e) => (e.type === "text" ? measure(e).h : e.h), hit = (a, b) => ink(a, measure).x < ink(b, measure).r - 0.5 && ink(b, measure).x < ink(a, measure).r - 0.5 && a.y < b.y + H(b) - 0.8 && b.y < a.y + H(a) - 0.8;
+  const solid = els.filter((e) => patches[e.id] && !fixed(by.get(e.id), sc) && e.type !== "shape" && e.type !== "seal" && !e.turn), H = (e) => (e.type === "text" ? measure(e).h : e.h), hit = (a, b) => ink(a, measure).x < ink(b, measure).r - 0.5 && ink(b, measure).x < ink(a, measure).r - 0.5 && a.y < b.y + H(b) - 0.8 && b.y < a.y + H(a) - 0.8;
   for (let round = 0; round < 4; round++) {
     solid.sort((a, b) => a.y - b.y); let moved = false;
     for (let i = 0; i < solid.length; i++) for (let j = i + 1; j < solid.length; j++) if (hit(solid[i], solid[j])) { solid[j].y = solid[i].y + H(solid[i]) + 0.8; moved = true; }
@@ -143,7 +147,7 @@ export function ideas(sc, measure, noise) {
 export function between(a, b, t) {
   if (t >= 1) return b;
   const from = new Map(a.elements.map((e) => [e.id, e])), q = 1 - (1 - t) ** 4, al = (e) => (e.align === "left" ? 0 : e.align === "right" ? 1 : 0.5);
-  return { ...b, elements: b.elements.map((e) => { const o = from.get(e.id); if (!o || o === e) return e; const n = { ...e }; for (const p of ["x", "y", "w", "h", "size", "radius"]) if (Number.isFinite(e[p]) && Number.isFinite(o[p])) n[p] = o[p] + (e[p] - o[p]) * q; if (e.type === "text") n.align = al(o) + (al(e) - al(o)) * q; return n; }) };
+  return { ...b, elements: b.elements.map((e) => { const o = from.get(e.id); if (!o || o === e) return e; const n = { ...e }; if ((e.rot || 0) !== (o.rot || 0)) n.rot = (o.rot || 0) + ((e.rot || 0) - (o.rot || 0)) * q; for (const p of ["x", "y", "w", "h", "size", "radius"]) if (Number.isFinite(e[p]) && Number.isFinite(o[p])) n[p] = o[p] + (e[p] - o[p]) * q; if (e.type === "text") n.align = al(o) + (al(e) - al(o)) * q; return n; }) };
 }
 
 // ── zmiana formatu ─────────────────────────────────────────────────────────
@@ -166,12 +170,12 @@ export function reformat(scene, fmt, measure) {
     // Treść przechodzi z wolnego pola grafiki w wolne pole tej samej grafiki w nowym kształcie.
     const a = zone({ ...src, w: format(src.format).w, h: format(src.format).h }), b = zone(to), s = unit(to) / unit({ w: format(src.format).w, h: format(src.format).h }), kx = b.w / a.w, ky = b.h / a.h, sx = f.w / format(src.format).w, sy = f.h / format(src.format).h;
     elements = elements.map((e) => {
-      const full = fixed({ ...e, locked: false, rot: 0, hidden: false }, { w: format(src.format).w, h: format(src.format).h }), n = { ...e, w: e.w * (full ? sx : e.type === "text" ? kx : s), h: e.h * (full ? sy : s) };
+      const full = fixed({ ...e, locked: false, rot: 0, hidden: false }, { w: format(src.format).w, h: format(src.format).h }), n = { ...e, w: e.w * (full ? sx : e.turn ? ky : e.type === "text" ? kx : s), h: e.h * (full ? sy : s) };
       if (e.size) n.size = e.size * s; if (e.radius) n.radius = e.radius * s; const cx = e.x + e.w / 2, cy = e.y + e.h / 2;
       n.x = (full ? cx * sx : b.x + (cx - a.x) * kx) - n.w / 2; n.y = (full ? cy * sy : b.y + (cy - a.y) * ky) - n.h / 2;
       if (e.type !== "text" && e.align === "left" && !full) n.x = b.x + (e.x - a.x) * kx; return n;
     });
-    if (measure) elements = apply({ ...to, elements }, Object.fromEntries(elements.map((e) => [e.id, { x: e.x, y: e.y, w: e.w, h: e.h, size: e.size, align: e.align }])), measure);
+    if (measure) elements = apply({ ...to, elements }, Object.fromEntries(elements.map((e) => [e.id, { x: e.x, y: e.y, w: e.w, h: e.h, size: e.size, align: e.align, rot: e.turn ? e.rot : 0 }])), measure);
   }
   return { ...to, elements, base: { ...from, key: mark(elements) } };
 }
@@ -183,5 +187,5 @@ export function heal(scene, measure) {
   if (q.length < 3 || !(k > 1.7) || q[0] < 1.35) return scene;
   // Kurczyło wszystko jednakowo, więc jeden mnożnik oddaje też proporcje ustawione ręcznie.
   const elements = scene.elements.map((e) => { const n = { ...e, h: e.h * k }; if (e.type !== "text") n.w = e.w * k; if (e.size) n.size = e.size * k; if (e.radius) n.radius = e.radius * k; n.x = e.x + (e.w - n.w) / 2; n.y = e.y + (e.h - n.h) / 2; return n; }), at = { ...scene, elements };
-  delete at.base; at.elements = apply(at, Object.fromEntries(elements.map((e) => [e.id, { x: e.x, y: e.y, w: e.w, h: e.h, size: e.size, align: e.align }])), measure); return at;
+  delete at.base; at.elements = apply(at, Object.fromEntries(elements.map((e) => [e.id, { x: e.x, y: e.y, w: e.w, h: e.h, size: e.size, align: e.align, rot: e.turn ? e.rot : 0 }])), measure); return at;
 }
