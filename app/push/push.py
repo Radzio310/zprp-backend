@@ -258,6 +258,8 @@ def _parse_utc_iso(s: str) -> datetime:
 
 @router.post("/register")
 async def register(req: PushRegisterRequest):
+    if req.paused:
+        return await _pause(req)
     if not req.installation_id or not req.token:
         raise HTTPException(status_code=400, detail="Missing installation_id or token")
 
@@ -274,6 +276,23 @@ async def register(req: PushRegisterRequest):
             push_tokens.c.installation_id != req.installation_id,
         ).values(token="", judge_id=None, province=None, updated_at=_utc_now()))
         return result
+
+
+async def _pause(req: PushRegisterRequest):
+    """BAZA OTA z wyłączonymi powiadomieniami: token instalacji znika z serwera, tożsamość zostaje.
+
+    Kasowanie tokenu po stronie telefonu (Firebase `deleteToken`) nie wystarczało - stary token potrafił dalej
+    przyjmować wysyłki i powiadomienia przychodziły podwójnie. Pusty token pomija każda wysyłka. Czyścimy też wiersze
+    z tym samym tokenem (stare instalacje tej samej paczki na tym telefonie). Włączenie to zwykła rejestracja.
+    """
+    if not req.installation_id:
+        raise HTTPException(status_code=400, detail="Missing installation_id")
+    match = push_tokens.c.installation_id == req.installation_id
+    token = (req.token or "").strip()
+    if token:
+        match = or_(match, and_(push_tokens.c.token == token, push_tokens.c.token_type == req.token_type))
+    await database.execute(update(push_tokens).where(match).values(token="", token_type="paused", updated_at=_utc_now()))
+    return {"ok": True, "paused": True}
 
 
 async def _register(req: PushRegisterRequest):

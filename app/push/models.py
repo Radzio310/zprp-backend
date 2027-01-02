@@ -18,6 +18,9 @@ class PushRegisterRequest(BaseModel):
     identity_known: bool = False
     province: Optional[str] = None
     notification_prefs: Dict[str, Any] = Field(default_factory=dict)
+    # Wyłącznik powiadomień w paczce podglądu „BAZA OTA” (30.12.2026): serwer czyści token tej instalacji (i każdy
+    # wiersz z tym samym tokenem), więc żadna wysyłka tu nie trafi. `token` może wtedy być pusty.
+    paused: bool = False
 
 class PushIdentityRequest(BaseModel):
     installation_id: str
