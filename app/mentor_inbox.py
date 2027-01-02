@@ -332,6 +332,40 @@ async def _thread_items(ctx: Dict[str, Any], me: str, source: str) -> List[Dict[
     return out
 
 
+async def _sheet_items(ctx: Dict[str, Any], me: str) -> List[Dict[str, Any]]:
+    """Nowe oceny mentorów (02.01.2027): opublikowane, nieotwarte przeze mnie - te same, które liczy „nowe” na bilecie
+    pary (`new_sheets`). Wcześniej bilet mówił „4 nowe”, a skrzynka była pusta, bo ocen w niej nie było."""
+    if me not in [R.s(j) for j in ctx.get("judge_ids") or []]:
+        return []
+    unseen = await C.unseen_sheets(ctx["pair_key"], me)
+    if not unseen:
+        return []
+    sheets = [r for r in await C.mentor_sheet_rows(ctx["pair_key"]) if r["id"] in unseen]
+    names = await C.people({R.s(r.get("author_id")) for r in sheets if r.get("author_id")})
+    try:
+        cards = {R.s(c["match_id"]): c for c in await C.pair_match_cards(ctx["judge_ids"])}
+    except Exception:  # noqa: BLE001 - karta meczu to dodatek
+        cards = {}
+    out = []
+    for r in sheets:
+        match_id = R.s(r.get("match_id"))
+        who = C._photo(names, R.s(r.get("author_id"))) if r.get("author_id") else None
+        at = r.get("published_at") or r.get("updated_at") or r.get("created_at")
+        score = " · ".join(x for x in (f"forma {r['letter']}" if r.get("letter") else "",
+                                        f"{float(r['points']):.2f} pkt".replace(".", ",") if r.get("points") is not None else "") if x)
+        out.append({
+            "source": "panel", "kind": "sheet", "pair_id": ctx["pair_id"], "thread_id": None,
+            "target_kind": "sheet", "target_id": r["id"], "title": "Nowa ocena meczu",
+            "match": _match_brief(cards.get(match_id)), "clip": None, "vl": None, "thumb_url": None,
+            "authors": [who] if who else [],
+            "last": {"author": who, "snippet": score, "at": at},
+            "unread_count": 1, "last_at": at,
+            "link": f"{WEB}/{ctx['pair_id']}/mecz/{match_id}",
+            "app": {"pairId": ctx["pair_id"], "matchId": match_id, "sheetId": R.s(r["id"]), "target": "sheet"},
+            "can_mark_seen": True})
+    return out
+
+
 async def _nudge_items(me: str, pair_ids: List[str], source: str) -> List[Dict[str, Any]]:
     area = "vl" if source == "wideoteka" else "klip"
     query = (select(mentor_nudges).where(mentor_nudges.c.to_id == me, mentor_nudges.c.area == area)
@@ -393,6 +427,8 @@ async def inbox(response: Response, pair_id: str = Query("", max_length=80), sou
         for src in ("panel", "wideoteka"):
             if not source or source == src:
                 items += await _thread_items(ctx, me, src)
+        if not source or source == "panel":
+            items += await _sheet_items(ctx, me)
     pairs = [c["pair_id"] for c in spaces]
     for src in ("wideoteka", "klipoteka"):
         if not source or source == src:

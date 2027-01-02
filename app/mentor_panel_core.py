@@ -425,14 +425,24 @@ def viewers(pair_id: str, me: str = "") -> List[Dict[str, Any]]:
 # ─── Mecze pary ─────────────────────────────────────────────────────────────
 
 MATCH_CACHE_S = 60
+# Starsza kopia (do 15 min) idzie od razu, a świeża liczy się w tle (02.01.2027): po minucie bez ruchu każde wejście
+# w panel czekało na cztery źródła meczów dla KAŻDEJ pary - lista par, pulpit i skrzynka stały po kilka sekund.
+MATCH_STALE_S = 15 * 60
 _match_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+_match_loading: Dict[str, "asyncio.Task[List[Dict[str, Any]]]"] = {}
+_match_gen: Dict[str, int] = {}
 
 
 def forget_matches(pair_key: str = "") -> None:
     if pair_key:
         _match_cache.pop(pair_key, None)
+        _match_loading.pop(pair_key, None)
+        _match_gen[pair_key] = _match_gen.get(pair_key, 0) + 1
     else:
         _match_cache.clear()
+        _match_loading.clear()
+        for k in list(_match_gen):
+            _match_gen[k] += 1
 
 
 async def _public_cards(a: str, b: str) -> List[Dict[str, Any]]:
@@ -508,16 +518,13 @@ async def _shared_cards(a: str, b: str) -> List[Dict[str, Any]]:
     return await pair_cards(a, b)
 
 
-async def pair_match_cards(judge_ids: Iterable[str]) -> List[Dict[str, Any]]:
-    """Wszystkie mecze pary (cała historia): hurtownia + monitor okręgu + archiwum + mecze wspólne (`my:`)."""
-    ids = sorted({R.s(j) for j in judge_ids if R.s(j)})
-    if len(ids) != 2:
-        return []
-    key = "|".join(ids)
-    cached = _match_cache.get(key)
-    if cached and time.monotonic() - cached[0] < MATCH_CACHE_S:
-        return [dict(c, home=dict(c["home"]), away=dict(c["away"])) for c in cached[1]]
-    a, b = ids
+def _copy_cards(cards: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [dict(c, home=dict(c["home"]), away=dict(c["away"])) for c in cards]
+
+
+async def _load_match_cards(key: str, a: str, b: str) -> List[Dict[str, Any]]:
+    gen = _match_gen.get(key, 0)
+
     async def load(loader):
         try:
             return await loader(a, b)
@@ -534,10 +541,48 @@ async def pair_match_cards(judge_ids: Iterable[str]) -> List[Dict[str, Any]]:
         cards = await collapse_linked(cards)
     except Exception:  # noqa: BLE001 - scalenie kart nie zabiera listy meczów
         logger.warning("mentor: scalenie kart meczu wspólnego nieudane", exc_info=True)
-    _match_cache[key] = (time.monotonic(), cards)
-    if len(_match_cache) > 500:
-        _match_cache.clear()
-    return [dict(c, home=dict(c["home"]), away=dict(c["away"])) for c in cards]
+    # Lista unieważniona w trakcie liczenia (forget_matches) nie trafia do pamięci - zwracamy ją tylko temu, kto czekał.
+    if _match_gen.get(key, 0) == gen:
+        _match_cache[key] = (time.monotonic(), cards)
+        if len(_match_cache) > 500:
+            _match_cache.clear()
+    return cards
+
+
+def _match_task(key: str, a: str, b: str) -> "asyncio.Task[List[Dict[str, Any]]]":
+    """Jedno liczenie naraz na parę - równoległe wejścia czekają na to samo zamiast odpalać cztery źródła kilka razy."""
+    task = _match_loading.get(key)
+    if task is None or task.done():
+        task = asyncio.ensure_future(_load_match_cards(key, a, b))
+        _match_loading[key] = task
+
+        def _done(t: "asyncio.Task[Any]", k: str = key) -> None:
+            if _match_loading.get(k) is t:
+                _match_loading.pop(k, None)
+            if not t.cancelled() and t.exception() is not None:
+                logger.warning("mentor: mecze pary nieodczytane", exc_info=t.exception())
+
+        task.add_done_callback(_done)
+    return task
+
+
+async def pair_match_cards(judge_ids: Iterable[str]) -> List[Dict[str, Any]]:
+    """Wszystkie mecze pary (cała historia): hurtownia + monitor okręgu + archiwum + mecze wspólne (`my:`)."""
+    ids = sorted({R.s(j) for j in judge_ids if R.s(j)})
+    if len(ids) != 2:
+        return []
+    key = "|".join(ids)
+    a, b = ids
+    cached = _match_cache.get(key)
+    if cached:
+        age = time.monotonic() - cached[0]
+        if age < MATCH_CACHE_S:
+            return _copy_cards(cached[1])
+        if age < MATCH_STALE_S:
+            _match_task(key, a, b)
+            return _copy_cards(cached[1])
+    cards = await asyncio.shield(_match_task(key, a, b))
+    return _copy_cards(cards)
 
 
 def is_postgres() -> bool:
@@ -595,13 +640,22 @@ async def unread_threads(pair_id: str, judge_id: str) -> Dict[str, Optional[str]
                    func.max(mentor_comments.c.created_at).label("last_at"))
             .select_from(mentor_comments.join(mentor_threads, mentor_threads.c.id == mentor_comments.c.thread_id))
             .where(mentor_threads.c.pair_id == pair_id).where(mentor_comments.c.deleted_at.is_(None))
+            .where(mentor_comments.c.removed_at.is_(None))
             .where(mentor_comments.c.author_id != me)
             .group_by(mentor_comments.c.thread_id, mentor_threads.c.match_id)).subquery()
     query = (select(last.c.thread_id, last.c.match_id)
              .select_from(last.outerjoin(mentor_thread_reads, and_(mentor_thread_reads.c.thread_id == last.c.thread_id,
                                                                    mentor_thread_reads.c.judge_id == me)))
              .where(or_(mentor_thread_reads.c.seen_at.is_(None), last.c.last_at > mentor_thread_reads.c.seen_at)))
-    return {r["thread_id"]: r.get("match_id") for r in await rows(query)}
+    found = {r["thread_id"]: r.get("match_id") for r in await rows(query)}
+    if not found:
+        return found
+    # Wyciszone wątki nie świecą - tak samo jak w przestrzeni powiadomień (mentor_inbox.unread_digest), żeby licznik
+    # „nowe” na bilecie pary liczył to, co skrzynka pokazuje.
+    muted = {R.s(p["thread_id"]) for p in await rows(select(mentor_thread_prefs.c.thread_id).where(mentor_thread_prefs.c.judge_id == me)
+                                                       .where(mentor_thread_prefs.c.mode == "mute")
+                                                       .where(mentor_thread_prefs.c.thread_id.in_(list(found))))}
+    return {k: v for k, v in found.items() if R.s(k) not in muted}
 
 
 async def unseen_sheets(pair_key: str, judge_id: str) -> Dict[str, str]:

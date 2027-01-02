@@ -209,3 +209,27 @@ def test_przestrzen_powiadomien(env):
     assert other[0] == 404 and bad[:2] == (422, "INBOX_SOURCE")
     assert sorted((i["source"], i["kind"]) for i in later["items"]) == [("klipoteka", "klip_todo"), ("wideoteka", "thread")]
     assert stranger["items"] == []
+
+
+def test_bilet_pary_liczy_to_co_skrzynka(env):
+    """02.01.2027: „nowe” na bilecie pary = wątki ze skrzynki (bez wyciszonych) + nowe oceny, które skrzynka też pokazuje."""
+    async def go():
+        t1 = await match_thread(env, MENTOR, "Wyciszony")
+        await env.library.set_follow(t1["id"], env.library.FollowBody(mode="mute"), await actor(env, A, which="mentor"))
+        await env.ins("mentor_evaluations", id="ev1", match_id="m1", province="ŚLĄSKIE", pair_key="|".join(sorted(JUDGES)),
+                      author_id=MENTOR, co_author_ids="[]", source="mentoring", status="published", sheet_json="{}",
+                      published_json="{}", points=4.5, letter="B", published_at=datetime.now(timezone.utc))
+        card = next(c for c in (await env.panel.list_pairs(await env.actor(A)))["pairs"] if c["id"] == PAIR)
+        box = await env.inbox.inbox(Response(), pair_id=PAIR, source="panel", real=await actor(env, A))
+        author = await env.inbox.inbox(Response(), pair_id=PAIR, source="panel", real=await actor(env, MENTOR))
+        await env.panel.sheet_seen(PAIR, "m1", await env.actor(A))
+        after = await env.inbox.inbox(Response(), pair_id=PAIR, source="panel", real=await actor(env, A))
+        return card, box, author, after
+
+    card, box, author, after = env.run(go)
+    assert (card["unread_threads"], card["new_sheets"]) == (0, 1)
+    assert [(i["kind"], i["target_id"]) for i in box["items"]] == [("sheet", "ev1")]
+    sheet = box["items"][0]
+    assert sheet["app"] == {"pairId": PAIR, "matchId": "m1", "sheetId": "ev1", "target": "sheet"} and sheet["can_mark_seen"] is True
+    assert sheet["last"]["snippet"] == "forma B · 4,50 pkt" and sheet["authors"][0]["judge_id"] == MENTOR and sheet["match"]["code"] == "ISM/1"
+    assert author["items"] == [] and after["items"] == []
